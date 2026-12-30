@@ -2,7 +2,9 @@
 
 use encoding_rs::*;
 
-use super::super::{Summary, summary_of, text_of};
+use super::super::list::Flags;
+use super::super::read::{Said, said_in};
+use super::super::{Summary, summary_of};
 use super::*;
 
 fn b64(bytes: &[u8]) -> String {
@@ -18,7 +20,7 @@ fn bytes(charset: &'static Encoding, text: &str) -> Vec<u8> {
 
 fn head(raw: &[u8]) -> Summary {
     let end = raw.windows(4).position(|w| w == b"\r\n\r\n").map_or(raw.len(), |at| at + 4);
-    summary_of("a", "INBOX", 1, false, false, 0, None, &raw[..end]).0
+    summary_of("a", "INBOX", 1, 1, Flags::default(), 0, None, &raw[..end]).0
 }
 
 /// A message with its subject, its sender's name, its text and its file's name in one charset, under the name `label`
@@ -43,7 +45,7 @@ fn all_of_it(label: &str, encode: &dyn Fn(&str) -> Vec<u8>, subject: &str, name:
     let raw = message(label, &encode(subject), &encode(name), &encode(body), &encode(file));
     let s = head(&raw);
     assert_eq!((s.subject.as_str(), s.from.as_str()), (subject, format!("{name} <kaigi@example.com>").as_str()), "{label}");
-    let (text, files, _) = text_of(&raw);
+    let Said { text, files, .. } = said_in(&raw);
     assert_eq!((text.trim(), files), (body, vec![file.to_string()]), "{label}");
 }
 
@@ -110,7 +112,7 @@ fn seven_bit_korean_chinese_and_the_later_japanese_are_read() {
     // In a subject and in a file's name too, which the parser alone gives back as one mark for "unreadable".
     let kr = b"\x1b$)C\x0eH8@G\x0f";
     let raw = message("iso-2022-kr", kr, kr, kr, kr);
-    let (text, files, _) = text_of(&raw);
+    let Said { text, files, .. } = said_in(&raw);
     assert_eq!((head(&raw).subject.as_str(), text.trim(), files[0].as_str()), ("회의", "회의", "회의"));
 }
 
@@ -165,7 +167,7 @@ fn bare_headers_and_named_parameters_are_read() {
             let raw = format!(
                 "Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nx\r\n--b\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment;\r\n {parameter}\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERi0=\r\n--b--\r\n"
             );
-            text_of(raw.as_bytes()).1
+            said_in(raw.as_bytes()).files
         };
         if charset != GBK {
             assert_eq!(name(&format!("filename*={label}''{one}{two}")), ["会資料.pdf"], "{label}");
@@ -181,7 +183,7 @@ fn bare_headers_and_named_parameters_are_read() {
         b"\"\r\n\r\nx\r\n--b--\r\n".to_vec(),
     ]
     .concat();
-    assert_eq!(text_of(&raw).1, ["表.pdf"]);
+    assert_eq!(said_in(&raw).files, ["表.pdf"]);
 }
 
 /// The wrong name, or none: what the bytes are is found. And a right name is believed.
@@ -237,7 +239,7 @@ fn a_wrong_or_missing_name_does_not_make_mail_unreadable() {
     let page = [b"<html><head><meta http-equiv=\"Content-Type\" content=\"text/html; charset=euc-jp\"></head><body>".to_vec(), bytes(EUC_JP, "資料"), b"</body></html>".to_vec()].concat();
     assert!(read(None, true, None, &page).contains("資料"));
     let raw = [b"Content-Type: text/html\r\n\r\n".to_vec(), page].concat();
-    assert_eq!(text_of(&raw).0.trim(), "資料");
+    assert_eq!(said_in(&raw).text.trim(), "資料");
     // UTF-16 with its mark.
     let wide: Vec<u8> = [0xfeffu16].into_iter().chain("会議 ok".encode_utf16()).flat_map(u16::to_le_bytes).collect();
     assert_eq!(read(None, false, None, &wide), "会議 ok");
@@ -259,7 +261,7 @@ fn broken_mail_is_read_as_far_as_it_goes() {
         b"",
     ] {
         head(raw);
-        text_of(raw);
+        said_in(raw);
     }
     let long = [b"Subject: ".to_vec(), b"=?a?b?".repeat(200_000), b"\r\n\r\n".to_vec()].concat();
     let started = std::time::Instant::now();

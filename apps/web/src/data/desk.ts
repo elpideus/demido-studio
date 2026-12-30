@@ -39,7 +39,7 @@ export function watchNow() {
     void read()
     for (const kind of [
       'session.created', 'session.deleted', 'session.changed', 'message.added', 'message.again', 'message.done', 'message.stopped', 'message.failed',
-      'permission.asked', 'permission.answered', 'plan.proposed', 'plan.answered', 'linked.message', 'linked.sent', 'linked.chats', 'linked.changed', 'linked.linked', 'linked.removed', 'email.marked', 'email.moved', 'email.deleted',
+      'permission.asked', 'permission.answered', 'plan.proposed', 'plan.answered', 'linked.message', 'linked.sent', 'linked.chats', 'linked.changed', 'linked.linked', 'linked.removed', 'email.marked', 'email.moved', 'email.deleted', 'email.came', 'email.counted', 'email.snoozed', 'email.back', 'email.ruled', 'email.account.removed',
     ]) onCoreEvent(kind, again)
     onMissed(again)
     onCoreEvent('message.steps', (e) => {
@@ -52,7 +52,7 @@ export function watchNow() {
       if (e.subject && phase) useNow.setState((s) => ({ phase: { ...s.phase, [e.subject!]: phase } }))
     })
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') again() })
-    // Mail is fetched without news of it: looked at again now and then, from what the core already has.
+    // What no news tells of (a day that turned): looked at again now and then, from what the core already has.
     setInterval(() => { if (document.visibilityState === 'visible') again() }, 60_000)
   }
   useSettings.subscribe(start)

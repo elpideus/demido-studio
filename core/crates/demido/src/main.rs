@@ -1154,9 +1154,6 @@ async fn run(cli: Cli) -> Result<()> {
                 Held {
                     uid: 1,
                     seen: true,
-                    flagged: false,
-                    deleted: false,
-                    labels: Vec::new(),
                     raw: stand_in::message(
                         "Ada Lovelace <ada@example.org>",
                         "me@example.org",
@@ -1164,6 +1161,7 @@ async fn run(cli: Cli) -> Result<()> {
                         "Mon, 23 Nov 2026 09:00:00 +0000",
                         "The analytical engine weaves algebraic patterns, as the loom weaves flowers.",
                     ),
+                    ..Held::default()
                 },
                 // From a list, whose answers go to the list (`Reply-To`, DECISIONS Y17), not to its sender.
                 Held {
@@ -1223,6 +1221,14 @@ async fn run(cli: Cli) -> Result<()> {
                 b.folders.push(stand_in::Folder { name: "Herons".into(), role: None, held: Vec::new() });
             }
             println!("Mail stand-in: IMAP 127.0.0.1:{imap}, SMTP 127.0.0.1:{smtp}, POP3 127.0.0.1:{pop}; me@example.org, password stand-in-password. Ctrl+C ends it.");
+            // Every line typed here comes as a new mail with that subject, to see what is made of one that just came.
+            let comes = box_.clone();
+            std::thread::spawn(move || {
+                for subject in std::io::stdin().lines().map_while(std::result::Result::ok).filter(|l| !l.trim().is_empty()) {
+                    let date = "Fri, 27 Nov 2026 09:00:00 +0000";
+                    comes.lock().unwrap().comes("INBOX", stand_in::message("Ada Lovelace <ada@example.org>", "me@example.org", subject.trim(), date, "This has just come."));
+                }
+            });
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                 let sent = box_.lock().unwrap().sent.len();

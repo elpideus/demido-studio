@@ -28,8 +28,9 @@ export const isFailure = (t: Toast) => t.glyph === 'task-failed' || t.glyph === 
 const going = new Map<string, { timer: ReturnType<typeof setTimeout> | null; left: number; since: number }>()
 let held = false
 
-/** Gives its id, for `dismissToast` once what it says is no longer so. */
-export function toast(text: string, action?: Toast['action'], glyph?: string, icon?: LucideIcon, title?: string): string {
+/** Gives its id, for `dismissToast` once what it says is no longer so. `lasts`: for how long it is there, in milliseconds, where
+    that is not simply long enough to read it. */
+export function toast(text: string, action?: Toast['action'], glyph?: string, icon?: LucideIcon, title?: string, lasts?: number): string {
   const t: Toast = { id: `toast-${made++}`, title, text, action, glyph, icon }
   if (isFailure(t)) {
     set({ toasts: [...get().toasts.filter((x) => !(isFailure(x) && x.text === text && x.title === title)), t] })
@@ -41,7 +42,7 @@ export function toast(text: string, action?: Toast['action'], glyph?: string, ic
   for (const x of old) letGo(x.id)
   set({ toasts: [...others.filter((x) => !old.includes(x)), t] })
   announce(title ? `${title}: ${text}` : text)
-  going.set(t.id, { timer: null, left: action ? 9000 : 4200, since: 0 })
+  going.set(t.id, { timer: null, left: lasts ?? (action ? 9000 : 4200), since: 0 })
   if (!held) run(t.id)
   return t.id
 }

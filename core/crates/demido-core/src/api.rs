@@ -49,6 +49,7 @@ mod apps;
 mod browser;
 mod charts;
 mod desk;
+mod email;
 mod news;
 mod own_servers;
 mod places;
@@ -134,7 +135,7 @@ impl Core {
         let web =
             Arc::new(crate::web::Web::new(Some(paths.home().join("cache").join("web"))).reading_pdfs_apart(std::env::current_exe().ok()).with_settings(settings.clone()).with_servers(servers.open()));
         let browser = crate::browser::Browser::new(paths.home(), web.clone(), events.clone()).with_profiles(db.clone(), settings.clone()).with_servers(servers.open()).shared();
-        let mail = Arc::new(crate::email::Mail::new(db.clone(), vault.clone(), events.clone()));
+        let mail = Arc::new(crate::email::Mail::new(db.clone(), vault.clone(), events.clone()).with_settings(settings.clone()));
         let bots_db = db.clone();
         let packages = Arc::new(crate::packages::Packages::new(paths.home(), events.clone()));
         let markets = Arc::new(crate::markets::Markets::new(crate::markets::Feeds::default(), db.clone()).with_vault(vault.clone()));
@@ -2217,184 +2218,6 @@ async fn session_browser_picture(State(app): State<App>, Path((id, name)): Path<
     Ok(([(header::CONTENT_TYPE, "image/jpeg"), (header::X_CONTENT_TYPE_OPTIONS, "nosniff")], bytes).into_response())
 }
 
-/// The person's email accounts, the oldest first: the first is the one models use. Never a password.
-#[utoipa::path(get, path = "/api/v1/email/accounts", tag = "email", responses((status = 200, body = Vec<crate::email::Account>)))]
-async fn email_accounts(State(app): State<App>) -> Result<Json<Vec<crate::email::Account>>> {
-    Ok(Json(app.mail.accounts()?))
-}
-
-/// Adds an email account, once it has signed in with the password given (for Gmail, an app password). The
-/// password is kept in the vault and never given back.
-#[utoipa::path(post, path = "/api/v1/email/accounts", tag = "email", request_body = crate::email::NewAccount, responses((status = 200, body = crate::email::Account), (status = 422, body = Problem), (status = 502, body = Problem)))]
-async fn email_account_add(State(app): State<App>, Json(body): Json<crate::email::NewAccount>) -> Result<Json<crate::email::Account>> {
-    Ok(Json(app.mail.add(body).await?))
-}
-
-/// Deletes an email account, its password and what Demido kept of its mail. The mailbox is not touched.
-#[utoipa::path(delete, path = "/api/v1/email/accounts/{id}", tag = "email", params(("id" = String, Path, description = "The account's id")), responses((status = 200, body = crate::email::Account), (status = 404, body = Problem)))]
-async fn email_account_remove(State(app): State<App>, Path(id): Path<String>) -> Result<Json<crate::email::Account>> {
-    Ok(Json(app.mail.remove(&id).await?))
-}
-
-#[derive(Deserialize, utoipa::IntoParams)]
-pub struct MailboxQuery {
-    /// The mailbox: `INBOX` when left out.
-    pub folder: Option<String>,
-    /// `true` asks the server for what is new; otherwise what was kept is given.
-    pub fresh: Option<bool>,
-    /// How many of the newest are listed: 50 when left out. More, to go further back.
-    pub many: Option<usize>,
-}
-
-/// The newest messages of a mailbox, the newest first: what was kept, or with `fresh=true` what the server has
-/// that is new. Read-only: nothing is marked as read.
-#[utoipa::path(get, path = "/api/v1/email/accounts/{id}/messages", tag = "email", params(("id" = String, Path, description = "The account's id"), MailboxQuery), responses((status = 200, body = Vec<crate::email::Summary>), (status = 502, body = Problem)))]
-async fn email_messages(State(app): State<App>, Path(id): Path<String>, Query(q): Query<MailboxQuery>) -> Result<Json<Vec<crate::email::Summary>>> {
-    let folder = q.folder.unwrap_or_else(|| "INBOX".into());
-    let many = q.many.unwrap_or(crate::email::MOST_LISTED);
-    Ok(Json(if q.fresh.unwrap_or(false) { app.mail.refresh_back(&id, &folder, many).await? } else { app.mail.kept_back(&id, &folder, many)? }))
-}
-
-/// One message, opened: its text as text (its pictures never loaded) and the names of its files. Fetched once
-/// with `BODY.PEEK[]`, which does not mark it read.
-#[utoipa::path(get, path = "/api/v1/email/accounts/{id}/messages/{uid}", tag = "email", params(("id" = String, Path, description = "The account's id"), ("uid" = u32, Path, description = "The message's UID"), MailboxQuery), responses((status = 200, body = crate::email::Opened), (status = 404, body = Problem)))]
-async fn email_message(State(app): State<App>, Path((id, uid)): Path<(String, u32)>, Query(q): Query<MailboxQuery>) -> Result<Json<crate::email::Opened>> {
-    Ok(Json(app.mail.open_message(&id, &q.folder.unwrap_or_else(|| "INBOX".into()), uid).await?))
-}
-
-/// Sends a message from an account, as the person wrote it in the window. It cannot be taken back.
-#[utoipa::path(post, path = "/api/v1/email/accounts/{id}/send", tag = "email", params(("id" = String, Path, description = "The account's id")), request_body = crate::email::Outgoing, responses((status = 200, body = bool), (status = 422, body = Problem), (status = 502, body = Problem)))]
-async fn email_send(State(app): State<App>, Path(id): Path<String>, Json(body): Json<crate::email::Outgoing>) -> Result<Json<bool>> {
-    app.mail.send(&id, &body).await?;
-    Ok(Json(true))
-}
-
-/// An account's mailboxes, the inbox first, with what each is for where the server says (Y9).
-#[utoipa::path(get, path = "/api/v1/email/accounts/{id}/folders", tag = "email", params(("id" = String, Path, description = "The account's id")), responses((status = 200, body = Vec<crate::email::Folder>), (status = 502, body = Problem)))]
-async fn email_folders(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Vec<crate::email::Folder>>> {
-    Ok(Json(app.mail.folders(&id).await?))
-}
-
-#[derive(Deserialize, utoipa::IntoParams)]
-pub struct MailSearch {
-    /// The mailbox. Left out: the inbox.
-    pub folder: Option<String>,
-    /// The words to find, in any part of a message.
-    pub q: String,
-}
-
-/// Searches a mailbox on the server: the newest messages that hold the words (Y9).
-#[utoipa::path(get, path = "/api/v1/email/accounts/{id}/search", tag = "email", params(("id" = String, Path, description = "The account's id"), MailSearch), responses((status = 200, body = Vec<crate::email::Summary>), (status = 502, body = Problem)))]
-async fn email_search(State(app): State<App>, Path(id): Path<String>, Query(q): Query<MailSearch>) -> Result<Json<Vec<crate::email::Summary>>> {
-    Ok(Json(app.mail.search(&id, &q.folder.unwrap_or_else(|| "INBOX".into()), &q.q).await?))
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct MailFlags {
-    /// Read (true) or unread (false). Left out: as it is.
-    pub seen: Option<bool>,
-    /// Starred or not. Left out: as it is.
-    pub flagged: Option<bool>,
-}
-
-/// Marks a message read or unread, starred or not, as the person says in the window (Y10).
-#[utoipa::path(post, path = "/api/v1/email/accounts/{id}/messages/{uid}/flags", tag = "email", params(("id" = String, Path, description = "The account's id"), ("uid" = u32, Path, description = "The message's UID"), MailboxQuery), request_body = MailFlags, responses((status = 200, body = bool), (status = 502, body = Problem)))]
-async fn email_flags(State(app): State<App>, Path((id, uid)): Path<(String, u32)>, Query(q): Query<MailboxQuery>, Json(body): Json<MailFlags>) -> Result<Json<bool>> {
-    app.mail.set_flags(&id, &q.folder.unwrap_or_else(|| "INBOX".into()), std::slice::from_ref(&uid), body.seen, body.flagged).await?;
-    Ok(Json(true))
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct MailMove {
-    /// The mailbox it goes to.
-    pub to: String,
-}
-
-/// Moves a message to another mailbox, as the person says in the window (Y11).
-#[utoipa::path(post, path = "/api/v1/email/accounts/{id}/messages/{uid}/move", tag = "email", params(("id" = String, Path, description = "The account's id"), ("uid" = u32, Path, description = "The message's UID"), MailboxQuery), request_body = MailMove, responses((status = 200, body = bool), (status = 422, body = Problem), (status = 502, body = Problem)))]
-async fn email_move(State(app): State<App>, Path((id, uid)): Path<(String, u32)>, Query(q): Query<MailboxQuery>, Json(body): Json<MailMove>) -> Result<Json<bool>> {
-    app.mail.move_message(&id, &q.folder.unwrap_or_else(|| "INBOX".into()), std::slice::from_ref(&uid), &body.to).await?;
-    Ok(Json(true))
-}
-
-/// Deletes a message: into the trash, or from the trash for good (Y11).
-#[utoipa::path(delete, path = "/api/v1/email/accounts/{id}/messages/{uid}", tag = "email", params(("id" = String, Path, description = "The account's id"), ("uid" = u32, Path, description = "The message's UID"), MailboxQuery), responses((status = 200, body = crate::email::Deleted), (status = 502, body = Problem)))]
-async fn email_delete(State(app): State<App>, Path((id, uid)): Path<(String, u32)>, Query(q): Query<MailboxQuery>) -> Result<Json<crate::email::Deleted>> {
-    Ok(Json(app.mail.delete_message(&id, &q.folder.unwrap_or_else(|| "INBOX".into()), std::slice::from_ref(&uid)).await?))
-}
-
-/// Several messages of one mailbox, chosen at once in the window (Y16), and what is done to them.
-#[derive(Deserialize, ToSchema)]
-pub struct MailChosen {
-    /// The mailbox. Left out: the inbox.
-    #[serde(default)]
-    pub folder: Option<String>,
-    pub uids: Vec<u32>,
-    /// For `flags`: read or unread, starred or not; left out, as it is.
-    #[serde(default)]
-    pub seen: Option<bool>,
-    #[serde(default)]
-    pub flagged: Option<bool>,
-    /// For `move`: the mailbox they go to.
-    #[serde(default)]
-    pub to: Option<String>,
-    /// For `labels`: Gmail labels to add and to take off.
-    #[serde(default)]
-    pub add: Vec<String>,
-    #[serde(default)]
-    pub remove: Vec<String>,
-}
-
-/// Marks several messages at once, as the person says in the window (Y16).
-#[utoipa::path(post, path = "/api/v1/email/accounts/{id}/chosen/flags", tag = "email", params(("id" = String, Path, description = "The account's id")), request_body = MailChosen, responses((status = 200, body = bool), (status = 502, body = Problem)))]
-async fn email_chosen_flags(State(app): State<App>, Path(id): Path<String>, Json(body): Json<MailChosen>) -> Result<Json<bool>> {
-    app.mail.set_flags(&id, body.folder.as_deref().unwrap_or("INBOX"), &body.uids, body.seen, body.flagged).await?;
-    Ok(Json(true))
-}
-
-/// Moves several messages at once (Y16).
-#[utoipa::path(post, path = "/api/v1/email/accounts/{id}/chosen/move", tag = "email", params(("id" = String, Path, description = "The account's id")), request_body = MailChosen, responses((status = 200, body = bool), (status = 422, body = Problem), (status = 502, body = Problem)))]
-async fn email_chosen_move(State(app): State<App>, Path(id): Path<String>, Json(body): Json<MailChosen>) -> Result<Json<bool>> {
-    let to = body.to.as_deref().filter(|t| !t.trim().is_empty()).ok_or_else(|| Error::Invalid("Say which mailbox they go to.".into()))?;
-    app.mail.move_message(&id, body.folder.as_deref().unwrap_or("INBOX"), &body.uids, to).await?;
-    Ok(Json(true))
-}
-
-/// Deletes several messages at once: into the trash, or from the trash (and on POP3) for good (Y16).
-#[utoipa::path(post, path = "/api/v1/email/accounts/{id}/chosen/delete", tag = "email", params(("id" = String, Path, description = "The account's id")), request_body = MailChosen, responses((status = 200, body = crate::email::Deleted), (status = 502, body = Problem)))]
-async fn email_chosen_delete(State(app): State<App>, Path(id): Path<String>, Json(body): Json<MailChosen>) -> Result<Json<crate::email::Deleted>> {
-    Ok(Json(app.mail.delete_message(&id, body.folder.as_deref().unwrap_or("INBOX"), &body.uids).await?))
-}
-
-/// Adds Gmail labels to messages and takes others off (Y16). Gives the labels they have now.
-#[utoipa::path(post, path = "/api/v1/email/accounts/{id}/chosen/labels", tag = "email", params(("id" = String, Path, description = "The account's id")), request_body = MailChosen, responses((status = 200, body = Vec<String>), (status = 422, body = Problem), (status = 502, body = Problem)))]
-async fn email_chosen_labels(State(app): State<App>, Path(id): Path<String>, Json(body): Json<MailChosen>) -> Result<Json<Vec<String>>> {
-    Ok(Json(app.mail.set_labels(&id, body.folder.as_deref().unwrap_or("INBOX"), &body.uids, &body.add, &body.remove).await?))
-}
-
-/// Help with writing a message (Y16): one of the person's models writes it from their words, or makes what they
-/// wrote better. Nothing is sent: the text goes back into the writing window.
-#[utoipa::path(post, path = "/api/v1/email/accounts/{id}/help", tag = "email", params(("id" = String, Path, description = "The account's id")), request_body = crate::chat::MailHelp, responses((status = 200, body = crate::chat::MailHelped), (status = 422, body = Problem), (status = 502, body = Problem)))]
-async fn email_help(State(app): State<App>, Path(id): Path<String>, Json(body): Json<crate::chat::MailHelp>) -> Result<Json<crate::chat::MailHelped>> {
-    Ok(Json(app.chat.mail_help(&id, &body).await?))
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct MailAsk {
-    /// What the person asks about the message.
-    pub question: String,
-    /// The model to ask. Left out: the default one.
-    #[serde(default)]
-    pub model: Option<String>,
-}
-
-/// "Ask Demido about this" (Y16): a session of its own, which the model reads the message in through its mail tool
-/// (as someone else's words), and the person's question. Gives the session.
-#[utoipa::path(post, path = "/api/v1/email/accounts/{id}/messages/{uid}/ask", tag = "email", params(("id" = String, Path, description = "The account's id"), ("uid" = u32, Path, description = "The message's UID"), MailboxQuery), request_body = MailAsk, responses((status = 200, body = crate::sessions::Session), (status = 422, body = Problem)))]
-async fn email_ask(State(app): State<App>, Path((id, uid)): Path<(String, u32)>, Query(q): Query<MailboxQuery>, Json(body): Json<MailAsk>) -> Result<Json<crate::sessions::Session>> {
-    Ok(Json(app.chat.ask_about_mail(&id, &q.folder.unwrap_or_else(|| "INBOX".into()), uid, &body.question, body.model.as_deref()).await?))
-}
-
 /// What a question asked from the ask panel is about (IDEAS 66, DECISIONS I26).
 #[derive(Deserialize, ToSchema)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -2403,7 +2226,13 @@ pub enum About {
     /// `whatsapp/<account>:Ana`), and as it is shown.
     Chat { named: String, title: String },
     /// A message of a mail account.
-    Mail { account: String, folder: Option<String>, uid: u32 },
+    Mail {
+        account: String,
+        folder: Option<String>,
+        uid: u32,
+        #[serde(default)]
+        validity: Option<i64>,
+    },
     /// A file of one of the places in Files (a session's folder is `session:<id>`).
     File { place: String, path: String },
     /// The page in front of one of the browser's places: the person's own (`person:<set>`) or a session's.
@@ -2427,7 +2256,7 @@ pub struct AskAbout {
 async fn ask_about(State(app): State<App>, Json(body): Json<AskAbout>) -> Result<Json<crate::sessions::Session>> {
     let model = body.model.as_deref().filter(|m| !m.trim().is_empty());
     let session = match body.about {
-        About::Mail { account, folder, uid } => app.chat.ask_about_mail(&account, &folder.unwrap_or_else(|| "INBOX".into()), uid, &body.question, model).await?,
+        About::Mail { account, folder, uid, validity } => app.chat.ask_about_mail(&account, (folder.as_deref().unwrap_or("INBOX"), validity), uid, &body.question, model).await?,
         About::Chat { named, title } => app.chat.ask_about_chat(&named, &title, &body.question, model).await?,
         About::File { place, path } => {
             let thing = places::file_shown(&app, &place, &path).await?;
@@ -2478,41 +2307,6 @@ fn chart_shown(c: &crate::markets::Candles) -> crate::chat::Thing {
         }
     }
     crate::chat::Thing { kind: "chart", title: format!("{}, every {every}", c.symbol), address: Some(format!("{} · {}", c.symbol, every)), text }
-}
-
-/// One of a message's files, to save (Y13). Never shown as a page: sent as a download, with `nosniff`.
-#[utoipa::path(get, path = "/api/v1/email/accounts/{id}/messages/{uid}/files/{n}", tag = "email", params(("id" = String, Path, description = "The account's id"), ("uid" = u32, Path, description = "The message's UID"), ("n" = usize, Path, description = "The file's place among the message's files, from 0"), MailboxQuery), responses((status = 200, description = "The file"), (status = 404, body = Problem)))]
-async fn email_file(State(app): State<App>, Path((id, uid, n)): Path<(String, u32, usize)>, Query(q): Query<MailboxQuery>) -> Result<Response> {
-    let (name, kind, bytes) = app.mail.file(&id, &q.folder.unwrap_or_else(|| "INBOX".into()), uid, n).await?;
-    let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || ".-_ ".contains(c) { c } else { '_' }).collect();
-    Ok((
-        [
-            (header::CONTENT_TYPE, kind),
-            (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{safe}\"")),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".into()),
-            (header::CONTENT_SECURITY_POLICY, "sandbox".into()),
-        ],
-        bytes,
-    )
-        .into_response())
-}
-
-/// The drafts of an account, kept by Demido (Y14).
-#[utoipa::path(get, path = "/api/v1/email/accounts/{id}/drafts", tag = "email", params(("id" = String, Path, description = "The account's id")), responses((status = 200, body = Vec<crate::email::Draft>)))]
-async fn email_drafts(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Vec<crate::email::Draft>>> {
-    Ok(Json(app.mail.drafts(&id)?))
-}
-
-/// Keeps a draft: a new one (no id), or what one became.
-#[utoipa::path(put, path = "/api/v1/email/accounts/{id}/drafts", tag = "email", params(("id" = String, Path, description = "The account's id")), request_body = crate::email::Draft, responses((status = 200, body = crate::email::Draft)))]
-async fn email_draft_keep(State(app): State<App>, Path(id): Path<String>, Json(body): Json<crate::email::Draft>) -> Result<Json<crate::email::Draft>> {
-    Ok(Json(app.mail.keep_draft(&id, &body).await?))
-}
-
-/// Throws a draft away.
-#[utoipa::path(delete, path = "/api/v1/email/accounts/{id}/drafts/{draft}", tag = "email", params(("id" = String, Path, description = "The account's id"), ("draft" = String, Path, description = "The draft's id")), responses((status = 200, body = bool)))]
-async fn email_draft_forget(State(app): State<App>, Path((id, draft)): Path<(String, String)>) -> Result<Json<bool>> {
-    Ok(Json(app.mail.forget_draft(&id, &draft).await?))
 }
 
 /// The bots for Telegram and Discord, with whether each is paired and running. Never a token.
@@ -5554,7 +5348,7 @@ async fn ui_file(State(app): State<App>, req: Request) -> Response {
 #[derive(OpenApi)]
 #[openapi(
     info(title = "Demido Studio", description = "One API for every client: the window, a browser, the command line, your own programs. Send the key as `Authorization: Bearer <key>`. An error is always `{ error: { code, message } }`."),
-    paths(health, desk::desk_now, desk::desk_used, desk::desk_gone, desk::desk_answered, desk::notices_now, desk::notices_change, search_all::search_all, server_stop, server_restart, updates_now, updates_check, updates_install, updates_back, sign_in_here, sign_in_passkey_start, sign_in_passkey_finish, sign_in_password, pair, unpair, security, passkey_start, passkey_finish, passkey_forget, password_set, password_forget, code_start, code_finish, code_forget, pairing_code, device_forget, browser_sign_out, browsers_sign_out, system, appearance, runtime_status, runtime_available, runtime_install, runtime_stop, runtime_check, runtime_remove, models_list, models_folders, models_folders_set, model_load, model_unload, model_delete, model_context, model_setup, model_settings, model_settings_set, model_settings_reset, model_trial, model_trial_stop, model_trials, model_sight, model_sight_lend, model_sight_decline, model_sight_take_away, model_sight_trial, pictures_seers, charts::chart_draw, setup::setup_plan, setup::setup_start, sessions_list, sessions_search, session_groups, session_group_new, session_group_change, session_group_delete, sessions_naming, sessions_naming_start, sessions_naming_stop, session_name, session_new, session_get, session_change, session_delete, session_say, session_say_again, session_pin, session_task_again, session_stop, session_queue, session_queued_now, session_unqueue, desktop_layout, desktop_layout_keep, themes_list, theme_get, theme_add, theme_audit, theme_remove, window::window_now, window::window_file, window::window_changes, window::window_change_diff, window::window_change_undo, window::window_change_again, window::window_change_failed, window::window_change_forget, window::window_change_review, window::window_use, window::window_open, apps::apps_list, apps::app_check, apps::app_review, apps::app_add, apps::app_get, apps::app_change, apps::app_remove, apps::app_page, apps::app_versions, apps::app_version_use, apps::app_data_keys, apps::app_data_get, apps::app_data_set, apps::app_data_remove, apps::app_ask, apps::app_fetch, wallpaper::wallpaper_list, wallpaper::wallpaper_system_picture, wallpaper::wallpaper_picture, wallpaper::wallpaper_picture_add, wallpaper::wallpaper_picture_from_place, wallpaper::wallpaper_picture_remove, places::places_list, places::place_add, places::vault_new, places::vault_import, places::place_change, places::place_forget, places::place_step, places::place_files, places::place_file, places::place_file_save, places::place_file_compare, places::place_file_new, places::place_folder_new, places::place_file_upload, places::place_file_delete, places::place_files_deleted, places::place_file_put_back, places::place_file_move, places::notes_list, places::note_shown, places::notes_graph, places::notes_tags, places::notes_search, places::note_resolve, session_answer_now, session_servers, session_server_output, session_server_stop, session_compact, session_permission, session_plan, session_picture_new, session_picture, session_undo, message_made, message_made_undo, session_output, session_diff, session_files, session_file_new, session_file_rename, session_file_delete, session_files_deleted, session_file_put_back, session_file, session_file_save, session_file_compare, session_artifacts, session_artifact_keep, session_artifact, session_artifact_version, session_artifact_file, session_artifact_into_folder, hub_search, hub_model, hub_download, hub_downloads, hub_stop, hub_token, hub_token_set, hub_token_remove, search_keys, search_key_set, search_key_remove, tools_installed, tools_check, tools_install, tools_remove, tools_edit, tools_latest, tools_update, tools_look, tools_update_look, tools_lists, tools_list_add, tools_list_remove, tools_listed_look, tools_listed_install, mcp_servers, mcp_server_add, mcp_server_remove, skills_list, skill_add, skill_remove, markets_symbols, markets_search, markets_live, markets_look, markets_candles_older, markets_stocks, markets_stocks_key, markets_stocks_key_remove, markets_candles, markets_built_in, markets_pine_run, markets_pine_write, markets_scripts, markets_script_keep, markets_script_forget, markets_histories, markets_history_download, markets_history_csv, markets_history_forget, markets_alerts, markets_alert_add, markets_alert_change, markets_alert_remove, markets_layouts, markets_layout_keep, markets_layout_forget, agents_roster, agents_trial, characters_list, character_new, character_change, character_delete, character_picture, character_picture_set, character_picture_remove, character_file, character_import, bots_list, bot_add, bot_remove, bot_connect, bot_messages, linked_list, linked_add, linked_answer, linked_remove, linked_secret_start, linked_secret_accept, linked_secret_close, linked_secret_timer, linked_calls, linked_call, linked_call_dh, linked_call_config, linked_call_seen, linked_call_act, linked_call_mute, linked_call_camera, linked_chats, linked_all_read, linked_connect, linked_lines, linked_topics, linked_members, linked_open_direct, linked_comments, linked_comment, linked_gif_search, linked_tenor, linked_sticker_store, linked_sticker_set_add, linked_sticker_fave, linked_gif_save, linked_emoji, linked_emoji_sets, linked_send, linked_upload, linked_file, linked_picture, linked_react, linked_edit, linked_delete, linked_read, linked_typing, linked_chat_change, linked_person, linked_search, linked_change, linked_thumb, linked_forward, linked_pin, linked_star, linked_vote, linked_press, linked_pinned, linked_clear, linked_block, linked_presence, linked_new_chat, linked_contacts, linked_folders, linked_stickers, linked_sticker_set, linked_sticker_file, linked_gifs, linked_starred, linked_stories, linked_story_post, linked_story_delete, linked_story_viewers, linked_story_file, linked_story_seen, linked_story_reply, linked_group_new, linked_group_change, linked_group_link, linked_profile, linked_profile_change, linked_privacy, linked_privacy_change, linked_schedule, linked_scheduled, linked_all_scheduled, linked_unschedule, linked_scheduled_now, email_accounts, email_account_add, email_account_remove, email_messages, email_message, email_send, email_folders, email_search, email_flags, email_move, email_delete, email_chosen_flags, email_chosen_move, email_chosen_delete, email_chosen_labels, email_help, email_ask, ask_about, email_file, email_drafts, email_draft_keep, email_draft_forget, browser_status, browser_latest, browser_install, browser_stop, browser_remove, browser_profiles, browser_profile_add, browser_profile_remove, browser_profile_change, browser::bookmarks_list, browser::bookmark_add, browser::bookmark_change, browser::bookmark_remove, browser::bookmarks_file, browser::bookmarks_bring_in, browser::history_list, browser::history_forget, browser::taken_over, browser::icon, browser::page_pdf, browser::page_picture, browser::site, browser::site_clear, browser::page_log, browser::page_log_console, session_browser_profile, session_browser_profile_set, browser_tabs, browser_place_front, browser_place_tab_new, browser_place_tab_close, browser_place_upload, browser_downloads, browser_download_file, browser_download_forget, session_browser_close, session_browser_picture, vault_get, account_add, account_change, account_key, account_remove, providers_list, provider_models, provider_choose, provider_account, own_servers::own_servers_list, own_servers::own_server_add, own_servers::own_server_where, own_servers::own_server_change, own_servers::own_server_remove, own_servers::own_server_look, own_servers::own_server_model, program_download, program_remove, program_stop, program_latest, program_sign_in, opencode_integrations, opencode_key, opencode_oauth, opencode_oauth_state, opencode_oauth_complete, opencode_oauth_cancel, opencode_remove, voice_status, voice_download, voice::voice_download_stop, voice::voice_remove, voice_sample, voice_read_ready, voice_tidy, sandbox_set_up, schedule_understand, schedules_list, schedule_new, schedule_get, schedule_change, schedule_delete, schedule_run, schedules::schedule_runs, schedules::schedule_skip, schedules::schedule_unskip, schedules::schedules_deleted, schedules::schedule_restore, vault_unlock, vault_lock, vault_passphrase_set, vault_passphrase_remove, vault_systemd_on, vault_systemd_off, usage, provider_limit_set, settings_list, setting_get, setting_set, setting_reset, events_list, events_stream, news::events_socket, link_new),
+    paths(health, desk::desk_now, desk::desk_used, desk::desk_gone, desk::desk_answered, desk::notices_now, desk::notices_change, search_all::search_all, server_stop, server_restart, updates_now, updates_check, updates_install, updates_back, sign_in_here, sign_in_passkey_start, sign_in_passkey_finish, sign_in_password, pair, unpair, security, passkey_start, passkey_finish, passkey_forget, password_set, password_forget, code_start, code_finish, code_forget, pairing_code, device_forget, browser_sign_out, browsers_sign_out, system, appearance, runtime_status, runtime_available, runtime_install, runtime_stop, runtime_check, runtime_remove, models_list, models_folders, models_folders_set, model_load, model_unload, model_delete, model_context, model_setup, model_settings, model_settings_set, model_settings_reset, model_trial, model_trial_stop, model_trials, model_sight, model_sight_lend, model_sight_decline, model_sight_take_away, model_sight_trial, pictures_seers, charts::chart_draw, setup::setup_plan, setup::setup_start, sessions_list, sessions_search, session_groups, session_group_new, session_group_change, session_group_delete, sessions_naming, sessions_naming_start, sessions_naming_stop, session_name, session_new, session_get, session_change, session_delete, session_say, session_say_again, session_pin, session_task_again, session_stop, session_queue, session_queued_now, session_unqueue, desktop_layout, desktop_layout_keep, themes_list, theme_get, theme_add, theme_audit, theme_remove, window::window_now, window::window_file, window::window_changes, window::window_change_diff, window::window_change_undo, window::window_change_again, window::window_change_failed, window::window_change_forget, window::window_change_review, window::window_use, window::window_open, apps::apps_list, apps::app_check, apps::app_review, apps::app_add, apps::app_get, apps::app_change, apps::app_remove, apps::app_page, apps::app_versions, apps::app_version_use, apps::app_data_keys, apps::app_data_get, apps::app_data_set, apps::app_data_remove, apps::app_ask, apps::app_fetch, wallpaper::wallpaper_list, wallpaper::wallpaper_system_picture, wallpaper::wallpaper_picture, wallpaper::wallpaper_picture_add, wallpaper::wallpaper_picture_from_place, wallpaper::wallpaper_picture_remove, places::places_list, places::place_add, places::vault_new, places::vault_import, places::place_change, places::place_forget, places::place_step, places::place_files, places::place_file, places::place_file_save, places::place_file_compare, places::place_file_new, places::place_folder_new, places::place_file_upload, places::place_file_delete, places::place_files_deleted, places::place_file_put_back, places::place_file_move, places::notes_list, places::note_shown, places::notes_graph, places::notes_tags, places::notes_search, places::note_resolve, session_answer_now, session_servers, session_server_output, session_server_stop, session_compact, session_permission, session_plan, session_picture_new, session_picture, session_undo, message_made, message_made_undo, session_output, session_diff, session_files, session_file_new, session_file_rename, session_file_delete, session_files_deleted, session_file_put_back, session_file, session_file_save, session_file_compare, session_artifacts, session_artifact_keep, session_artifact, session_artifact_version, session_artifact_file, session_artifact_into_folder, hub_search, hub_model, hub_download, hub_downloads, hub_stop, hub_token, hub_token_set, hub_token_remove, search_keys, search_key_set, search_key_remove, tools_installed, tools_check, tools_install, tools_remove, tools_edit, tools_latest, tools_update, tools_look, tools_update_look, tools_lists, tools_list_add, tools_list_remove, tools_listed_look, tools_listed_install, mcp_servers, mcp_server_add, mcp_server_remove, skills_list, skill_add, skill_remove, markets_symbols, markets_search, markets_live, markets_look, markets_candles_older, markets_stocks, markets_stocks_key, markets_stocks_key_remove, markets_candles, markets_built_in, markets_pine_run, markets_pine_write, markets_scripts, markets_script_keep, markets_script_forget, markets_histories, markets_history_download, markets_history_csv, markets_history_forget, markets_alerts, markets_alert_add, markets_alert_change, markets_alert_remove, markets_layouts, markets_layout_keep, markets_layout_forget, agents_roster, agents_trial, characters_list, character_new, character_change, character_delete, character_picture, character_picture_set, character_picture_remove, character_file, character_import, bots_list, bot_add, bot_remove, bot_connect, bot_messages, linked_list, linked_add, linked_answer, linked_remove, linked_secret_start, linked_secret_accept, linked_secret_close, linked_secret_timer, linked_calls, linked_call, linked_call_dh, linked_call_config, linked_call_seen, linked_call_act, linked_call_mute, linked_call_camera, linked_chats, linked_all_read, linked_connect, linked_lines, linked_topics, linked_members, linked_open_direct, linked_comments, linked_comment, linked_gif_search, linked_tenor, linked_sticker_store, linked_sticker_set_add, linked_sticker_fave, linked_gif_save, linked_emoji, linked_emoji_sets, linked_send, linked_upload, linked_file, linked_picture, linked_react, linked_edit, linked_delete, linked_read, linked_typing, linked_chat_change, linked_person, linked_search, linked_change, linked_thumb, linked_forward, linked_pin, linked_star, linked_vote, linked_press, linked_pinned, linked_clear, linked_block, linked_presence, linked_new_chat, linked_contacts, linked_folders, linked_stickers, linked_sticker_set, linked_sticker_file, linked_gifs, linked_starred, linked_stories, linked_story_post, linked_story_delete, linked_story_viewers, linked_story_file, linked_story_seen, linked_story_reply, linked_group_new, linked_group_change, linked_group_link, linked_profile, linked_profile_change, linked_privacy, linked_privacy_change, linked_schedule, linked_scheduled, linked_all_scheduled, linked_unschedule, linked_scheduled_now, email::email_accounts, email::email_account_add, email::email_servers, email::email_account_change, email::email_account_remove, email::email_messages, email::email_message, email::email_layout, email::email_source, email::email_unsubscribe, email::email_conversation, email::email_snoozed, email::email_send, email::email_outbox, email::email_out_send, email::email_out_back, email::email_out_went, email::email_folders, email::email_folder_make, email::email_folder_rename, email::email_folder_delete, email::email_folder_empty, email::email_folder_read, email::email_search, email::email_chosen_flags, email::email_chosen_move, email::email_moved_back, email::email_chosen_delete, email::email_chosen_labels, email::email_chosen_snooze, email::email_help, email::email_ask, email::email_file, email::email_drafts, email::email_draft_keep, email::email_draft_forget, email::email_draft_files, email::email_people, email::email_person_keep, email::email_person_forget, email::email_person_treat, email::email_people_out, email::email_people_in, email::email_rules, email::email_rule_keep, email::email_rule_forget, email::email_rule_now, email::email_away, email::email_away_set, ask_about, browser_status, browser_latest, browser_install, browser_stop, browser_remove, browser_profiles, browser_profile_add, browser_profile_remove, browser_profile_change, browser::bookmarks_list, browser::bookmark_add, browser::bookmark_change, browser::bookmark_remove, browser::bookmarks_file, browser::bookmarks_bring_in, browser::history_list, browser::history_forget, browser::taken_over, browser::icon, browser::page_pdf, browser::page_picture, browser::site, browser::site_clear, browser::page_log, browser::page_log_console, session_browser_profile, session_browser_profile_set, browser_tabs, browser_place_front, browser_place_tab_new, browser_place_tab_close, browser_place_upload, browser_downloads, browser_download_file, browser_download_forget, session_browser_close, session_browser_picture, vault_get, account_add, account_change, account_key, account_remove, providers_list, provider_models, provider_choose, provider_account, own_servers::own_servers_list, own_servers::own_server_add, own_servers::own_server_where, own_servers::own_server_change, own_servers::own_server_remove, own_servers::own_server_look, own_servers::own_server_model, program_download, program_remove, program_stop, program_latest, program_sign_in, opencode_integrations, opencode_key, opencode_oauth, opencode_oauth_state, opencode_oauth_complete, opencode_oauth_cancel, opencode_remove, voice_status, voice_download, voice::voice_download_stop, voice::voice_remove, voice_sample, voice_read_ready, voice_tidy, sandbox_set_up, schedule_understand, schedules_list, schedule_new, schedule_get, schedule_change, schedule_delete, schedule_run, schedules::schedule_runs, schedules::schedule_skip, schedules::schedule_unskip, schedules::schedules_deleted, schedules::schedule_restore, vault_unlock, vault_lock, vault_passphrase_set, vault_passphrase_remove, vault_systemd_on, vault_systemd_off, usage, provider_limit_set, settings_list, setting_get, setting_set, setting_reset, events_list, events_stream, news::events_socket, link_new),
     tags((name = "server", description = "Is it there, and letting a browser in"), (name = "system", description = "This computer"), (name = "runtime", description = "The program that runs models: what is installed, what is offered, installing it"), (name = "models", description = "The models on this computer: loading and unloading them"), (name = "providers", description = "Models elsewhere: the keys Demido keeps for them, choosing them, and what they cost"), (name = "sessions", description = "Conversations with a model: what was said, saying something, stopping an answer"), (name = "voice", description = "Voice mode: its files, downloaded on demand, and spoken conversations"), (name = "tools", description = "Tools other people write: packages of a WebAssembly component, checked against their publisher's signature, run with only what they ask for"), (name = "markets", description = "Prices from public feeds, indicators worked out here, and a Pine-compatible engine of Demido's own. Nothing places an order"), (name = "bots", description = "Bots for Telegram and Discord: the person talks to Demido from the chat app, and only they are answered"), (name = "linked", description = "The person's own WhatsApp, Telegram and Discord accounts: their chats, read and sent from in the window"), (name = "email", description = "The person's own mail accounts: reading by IMAP, which marks nothing, and sending by SMTP"), (name = "browser", description = "Demido's browser, which a model drives: its copy, downloaded on demand, and the pages open in it"), (name = "schedules", description = "Work done with nobody there: schedules and monitors, each a session of its own, and their runs"), (name = "files", description = "Files and vaults: the folders the person added, the vaults (read as Obsidian's), and what is in them"), (name = "apps", description = "Apps a model makes when asked, or the person adds from a file: pages in a frame of their own, with what the person grants them"), (name = "window", description = "Changes to Demido's window that a model makes while it runs, when the person asks: what the window uses, undoing and using again"), (name = "settings", description = "Every setting"), (name = "events", description = "The log of what happened"))
 )]
 struct Doc;
@@ -5728,26 +5522,8 @@ pub fn router(app: App) -> Router {
         .route("/linked/{id}/people/{who}/direct", post(linked_open_direct))
         .route("/linked/{id}/chats/{chat}/messages/{msg}/comments", get(linked_comments).post(linked_comment))
         .route("/linked/{id}/chats/{chat}/send", post(linked_send))
-        .route("/email/accounts", get(email_accounts).post(email_account_add))
-        .route("/email/accounts/{id}", axum::routing::delete(email_account_remove))
-        .route("/email/accounts/{id}/messages", get(email_messages))
-        .route("/email/accounts/{id}/messages/{uid}", get(email_message).delete(email_delete))
-        .route("/email/accounts/{id}/messages/{uid}/flags", post(email_flags))
-        .route("/email/accounts/{id}/messages/{uid}/move", post(email_move))
-        .route("/email/accounts/{id}/messages/{uid}/files/{n}", get(email_file))
-        .route("/email/accounts/{id}/folders", get(email_folders))
-        .route("/email/accounts/{id}/search", get(email_search))
-        .route("/email/accounts/{id}/chosen/flags", post(email_chosen_flags))
-        .route("/email/accounts/{id}/chosen/move", post(email_chosen_move))
-        .route("/email/accounts/{id}/chosen/delete", post(email_chosen_delete))
-        .route("/email/accounts/{id}/chosen/labels", post(email_chosen_labels))
-        .route("/email/accounts/{id}/help", post(email_help))
-        .route("/email/accounts/{id}/messages/{uid}/ask", post(email_ask))
+        .merge(email::routes())
         .route("/ask", post(ask_about))
-        .route("/email/accounts/{id}/drafts", get(email_drafts).put(email_draft_keep))
-        .route("/email/accounts/{id}/drafts/{draft}", axum::routing::delete(email_draft_forget))
-        // Up to 25 MB of files, in base64 (Y13).
-        .route("/email/accounts/{id}/send", post(email_send).layer(axum::extract::DefaultBodyLimit::max(40_000_000)))
         .route("/browser", get(browser_status).post(browser_install).delete(browser_remove))
         .route("/browser/profiles", get(browser_profiles).post(browser_profile_add))
         .route("/browser/profiles/{id}", axum::routing::patch(browser_profile_change).delete(browser_profile_remove))
@@ -5956,6 +5732,7 @@ pub fn router(app: App) -> Router {
         .route("/authority.pem", get(authority))
         .route("/authority.crt", get(authority))
         .route("/page-frame", get(|| async { crate::ui::page_frame() }))
+        .route("/mail-frame", get(|| async { crate::email::frame() }))
         .route("/programs/approve/{token}", post(program_approve).get(program_approve_stream))
         .fallback(ui_file)
         .layer(middleware::from_fn_with_state(app.clone(), guard))
@@ -6207,6 +5984,9 @@ async fn serve_from_here(opts: Options) -> Result<()> {
             kept_running("alerts", "The price alerts", crate::markets::alerts::LOOK_EVERY, events.clone(), round).await;
         })
     };
+    // Mail goes at its time and comes back from a snooze, and new mail is noticed (DECISIONS Y22, Y25, Y31).
+    let mail_sent = tokio::spawn(core.mail.clone().keep_time());
+    let mail_noticed = tokio::spawn(core.mail.clone().keep_looking());
     // Every six hours: tools that update by themselves, when the person turned that on (DECISIONS C21).
     let tools_updated = {
         let (chat, events) = (core.chat.clone(), core.events.clone());
@@ -6306,6 +6086,8 @@ async fn serve_from_here(opts: Options) -> Result<()> {
         schedules_kept.abort();
         alerts_kept.abort();
         markets_live.abort();
+        mail_sent.abort();
+        mail_noticed.abort();
         notices_told.abort();
         tools_updated.abort();
         trying.abort();

@@ -1043,13 +1043,13 @@ impl Chat {
         }
     }
 
-    /// The account models use, when there is one and the person lets models use their mail: the first.
+    /// The account models use, when there is one and the person lets models use their mail: the one they put first.
     pub(crate) fn mail_account(&self) -> Option<(Arc<crate::email::Mail>, crate::email::Account)> {
         if !self.settings.value::<bool>("email.models").unwrap_or(true) {
             return None;
         }
         let mail = self.mail.clone()?;
-        let account = mail.accounts().ok()?.into_iter().next()?;
+        let account = mail.accounts_for_models().ok()?.into_iter().next()?;
         Some((mail, account))
     }
 

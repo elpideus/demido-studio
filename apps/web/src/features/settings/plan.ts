@@ -8,6 +8,7 @@ import {
   FileKey, FileText, FlaskConical, FolderCog, FolderDown, FolderOpen, Gauge, GitFork, Globe, History, House, IdCard, Image, Keyboard, KeyRound, Languages, LayoutPanelLeft, ListChecks, ListTodo, Mail, MailOpen,
   MemoryStick, MessageCircle, MessageSquare, Mic, Monitor, MonitorUp, MoveRight, Network, NotebookText, Palette, PanelsTopLeft, Pencil, PenLine, Pin, Power, RefreshCw, Replace, Rocket, Ruler, Scaling,
   ScanEye, ScrollText, Search, SearchCheck, Server, Shield, ShieldCheck, SlidersHorizontal, Sparkles, SquareTerminal, Sun, SwatchBook, Tag, Timer, Users, Wrench,
+  MessagesSquare, Undo2,
 } from 'lucide-react'
 
 export interface Category {
@@ -122,7 +123,7 @@ export const SIGNS: Record<string, LucideIcon> = {
   'web.use': Globe, 'web.name': IdCard, 'web.local': Network, 'web.engines': Search, 'web.exa': Search, 'web.duckduckgo': Search, 'web.mwmbl': Search, 'web.wikipedia': BookOpen, 'web.language': Languages,
   'web.brave': KeyRound, 'web.exaKey': KeyRound, 'web.tavily': KeyRound, 'web.searxng': Server, 'web.browser': AppWindow, 'browser.profile': Users, 'browser.robots': Eye,
   'email.models': Mail, 'linked.models': MessageCircle, 'linked.humanPace': PenLine, 'notes.vault': NotebookText, 'apps.model': Cpu, 'voice.tidy': Pencil,
-  'markets.candles': ChartCandlestick, 'markets.colours': SwatchBook, 'voice.bargeIn': Mic, 'email.read_on_open': MailOpen,
+  'markets.candles': ChartCandlestick, 'markets.colours': SwatchBook, 'voice.bargeIn': Mic, 'email.read_on_open': MailOpen, 'email.as_text': FileText, 'email.check': RefreshCw, 'email.tell': BellRing, 'email.undoSeconds': Undo2, 'email.pictures': Image, 'email.conversations': MessagesSquare,
   'desktop.startWithComputer': Power, 'desktop.askKey': Keyboard, 'server.address': Network, 'server.startWithComputer': Power, 'server.remote': MonitorUp, 'server.names': IdCard, 'server.tls': FileBadge, 'server.acmeEmail': Mail, 'server.tlsCert': FileBadge,
   'server.tlsKey': FileKey, 'updates.check': CalendarClock, 'updates.auto': Download, 'updates.channel': GitFork, 'updates.open': RefreshCw, 'events.keepDays': History,
 }

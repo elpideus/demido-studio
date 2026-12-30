@@ -10,12 +10,39 @@ use serde_json::json;
 
 use super::Chat;
 use super::apps::Apart;
-use crate::email::{Account, Mail, Opened, OutFile, Summary};
+use crate::email::{Account, In, Mail, Opened, OutFile, Summary};
 use crate::sessions::Session;
 use crate::{Error, Result};
 
-/// Where a message is: its account, its mailbox and its UID.
-pub(crate) type Where = (String, String, u32);
+/// Where a message is: its account, its mailbox and its UID, and how the mailbox was numbered then, where that is known:
+/// under another numbering the UID is another message's (Y27).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Where {
+    pub account: String,
+    pub folder: String,
+    pub uid: u32,
+    pub validity: Option<i64>,
+}
+
+impl Where {
+    fn at(&self) -> In<'_> {
+        In { folder: &self.folder, validity: self.validity }
+    }
+
+    fn of(s: &Summary) -> Self {
+        Self { account: s.account.clone(), folder: s.folder.clone(), uid: s.uid, validity: Some(s.validity) }
+    }
+
+    /// As a session keeps it. One kept by an earlier Demido says nothing of the numbering.
+    fn read(kept: &str) -> Option<Self> {
+        let with = |(account, folder, uid, validity)| Self { account, folder, uid, validity };
+        serde_json::from_str(kept).map(with).or_else(|_| serde_json::from_str(kept).map(|(a, f, u)| with((a, f, u, None)))).ok()
+    }
+
+    fn written(&self) -> Result<String> {
+        Ok(serde_json::to_string(&(&self.account, &self.folder, self.uid, self.validity))?)
+    }
+}
 
 /// The files of a name under a folder, a few folders deep, links not followed.
 fn named_under(dir: &std::path::Path, name: &str, depth: usize, found: &mut Vec<std::path::PathBuf>) {
@@ -71,6 +98,9 @@ pub struct MailHelp {
     pub of: Option<String>,
     #[serde(default)]
     pub uid: Option<u32>,
+    /// How that mailbox was numbered when it was listed.
+    #[serde(default)]
+    pub validity: Option<i64>,
 }
 
 /// What the model wrote.
@@ -99,15 +129,16 @@ fn written(reply: &str) -> String {
 }
 
 impl Chat {
-    /// The account a model's mail tool means: by its name or its address (or a part of either), or else the first.
+    /// The account a model's mail tool means: by its name or its address (or a part of either), or else the one the person
+    /// put first. Those they keep from models are not among them (Y21).
     /// `Err`: why there is none, in words for the model.
     pub(crate) fn mail_account_named(&self, named: Option<&str>) -> std::result::Result<(Arc<Mail>, Account, Vec<Account>), String> {
         if !self.settings.value::<bool>("email.models").unwrap_or(true) {
             return Err("the person does not let models use their mail (Settings, Email)".into());
         }
         let mail = self.mail.clone().ok_or("the person has no email account in Demido")?;
-        let accounts = mail.accounts().map_err(|e| e.to_string())?;
-        let first = accounts.first().cloned().ok_or("the person has no email account in Demido")?;
+        let accounts = mail.accounts_for_models().map_err(|e| e.to_string())?;
+        let first = accounts.first().cloned().ok_or("the person has no email account in Demido that models may use")?;
         let account = match named.map(str::trim).filter(|n| !n.is_empty()) {
             None => first,
             Some(n) => {
@@ -132,9 +163,7 @@ impl Chat {
     pub(crate) fn listed_mail(&self, session: &str, number: usize) -> std::result::Result<Where, String> {
         let listed = self.mail_listed.lock().unwrap_or_else(|e| e.into_inner());
         let list = listed.get(session).ok_or("list or search the mail first: list_mail or search_mail")?;
-        list.get(number.wrapping_sub(1))
-            .map(|s| (s.account.clone(), s.folder.clone(), s.uid))
-            .ok_or_else(|| format!("there is no message number {number}: what you were shown numbers 1 to {}", list.len()))
+        list.get(number.wrapping_sub(1)).map(Where::of).ok_or_else(|| format!("there is no message number {number}: what you were shown numbers 1 to {}", list.len()))
     }
 
     /// The message a model means (Y17): by its number in what it was shown, or by words of its subject or sender
@@ -168,14 +197,14 @@ impl Chat {
         };
         let s = found.ok_or_else(|| format!("no message you were shown, nor in the inbox, has \"{said}\" in its subject or sender: look with search_mail first"))?;
         let account = mail.account(&s.account).map_err(|e| e.to_string())?;
-        let opened = mail.open_message(&s.account, &s.folder, s.uid).await.map_err(|e| e.to_string())?;
+        let opened = mail.open_message(&s.account, Where::of(&s).at(), s.uid).await.map_err(|e| e.to_string())?;
         Ok((account, opened))
     }
 
     /// The message a session is about, when the person asked about one ("Ask Demido about this").
     fn mail_asked_about(&self, session: &str) -> Option<Where> {
         let shown = self.sessions.shown(session).ok()?.into_iter().find(|s| s.kind == "mail")?;
-        serde_json::from_str(shown.address.as_deref()?).ok()
+        Where::read(shown.address.as_deref()?)
     }
 
     /// What a session's model was shown of the mail, or else the first account's inbox, as it is kept (Y4): a model
@@ -185,8 +214,8 @@ impl Chat {
         if self.listed_mail(session, 1).is_ok() {
             return;
         }
-        if let Some((at, folder, uid)) = self.mail_asked_about(session) {
-            if let Ok(opened) = mail.open_message(&at, &folder, uid).await {
+        if let Some(w) = self.mail_asked_about(session) {
+            if let Ok(opened) = mail.open_message(&w.account, w.at(), w.uid).await {
                 self.remember_mail(session, std::slice::from_ref(&opened.summary));
             }
             return;
@@ -203,9 +232,9 @@ impl Chat {
     /// The message a model means by its number, opened (Y17), and the account it is in.
     pub(crate) async fn mail_numbered(&self, session: &str, mail: &Mail, first: &Account, number: usize) -> std::result::Result<(Account, Opened), String> {
         self.mail_shown_or_inbox(session, mail, first).await;
-        let (at, folder, uid) = self.listed_mail(session, number)?;
-        let account = mail.account(&at).map_err(|e| e.to_string())?;
-        let opened = mail.open_message(&at, &folder, uid).await.map_err(|e| e.to_string())?;
+        let w = self.listed_mail(session, number)?;
+        let account = mail.account(&w.account).map_err(|e| e.to_string())?;
+        let opened = mail.open_message(&w.account, w.at(), w.uid).await.map_err(|e| e.to_string())?;
         Ok((account, opened))
     }
 
@@ -242,7 +271,7 @@ impl Chat {
     pub(crate) async fn reply_reading(&self, session: &str, said: &str, everyone: bool) -> std::result::Result<(Account, Opened, Vec<String>, Vec<String>), String> {
         let (mail, first, _) = self.mail_account_named(None)?;
         let (account, opened) = self.mail_meant(session, &mail, &first, said).await?;
-        let (to, cc) = crate::email::answer_to(&opened, &account.address, everyone);
+        let (to, cc) = crate::email::answer_to(&opened, &account.own(), everyone);
         if to.is_empty() {
             return Err(format!("\"{}\" says no one an answer could go to", opened.summary.subject));
         }
@@ -325,7 +354,7 @@ impl Chat {
             return Err(Error::Invalid("Claude Code and OpenCode work in a session of their own: choose a model on this computer or at a provider for this.".into()));
         }
         let answered = match (help.folder.as_deref(), help.uid) {
-            (Some(folder), Some(uid)) => Some(mail.open_message(help.of.as_deref().unwrap_or(account_id), folder, uid).await?),
+            (Some(folder), Some(uid)) => Some(mail.open_message(help.of.as_deref().unwrap_or(account_id), In { folder, validity: help.validity }, uid).await?),
             _ => None,
         };
         let system = format!(
@@ -359,7 +388,7 @@ impl Chat {
     /// "Ask Demido about this" (Y16): a session of its own, whose model is shown the message as the first of its mail
     /// (`read_mail(1)` reads it, as someone else's words), and the person's question. Nothing of the message is put in
     /// the person's own words, where what it says could pass for theirs: not its subject, nor who it says it is from.
-    pub async fn ask_about_mail(self: &Arc<Self>, account_id: &str, folder: &str, uid: u32, question: &str, model: Option<&str>) -> Result<Session> {
+    pub async fn ask_about_mail(self: &Arc<Self>, account_id: &str, at: impl Into<In<'_>>, uid: u32, question: &str, model: Option<&str>) -> Result<Session> {
         let question = question.trim();
         if question.is_empty() {
             return Err(Error::Invalid("Say what you want to know about it.".into()));
@@ -372,15 +401,19 @@ impl Chat {
         }
         let mail = self.mail.clone().ok_or_else(|| Error::Invalid("Email is not set up here.".into()))?;
         let account = mail.account(account_id)?;
-        let opened = mail.open_message(account_id, folder, uid).await?;
-        let place = serde_json::to_string(&(&account.id, folder, uid))?;
+        // An account kept from models is kept from them here too.
+        if account.models == "never" {
+            return Err(Error::Invalid(format!("Models may not use {}: change that in Email, in the account's settings, first.", account.address)));
+        }
+        let opened = mail.open_message(account_id, at, uid).await?;
+        let place = Where::of(&opened.summary).written()?;
         let subject: String = opened.summary.subject.chars().take(60).collect();
         let session = self.start(Some(&format!("About: {subject}")), model).await?;
         self.remember_mail(&session.id, std::slice::from_ref(&opened.summary));
         self.sessions.show(&session.id, "mail", &opened.summary.subject, Some(&place), "")?;
         let said = format!("{question}\n\n(This is about an email in my mail. It is message 1 of what you have been shown: read it with read_mail(1).)");
         self.say_watched(&session.id, &said, false, true, &[])?;
-        self.events.append("email.asked", Some(&account.id), json!({ "session": session.id, "folder": folder, "uid": uid }))?;
+        self.events.append("email.asked", Some(&account.id), json!({ "session": session.id, "folder": opened.summary.folder, "uid": uid }))?;
         self.sessions.get(&session.id)
     }
 }

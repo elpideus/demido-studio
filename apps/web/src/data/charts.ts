@@ -10,16 +10,20 @@ export interface Chart { svg: string; width: number; height: number; kind: strin
 
 const doc = () => document.documentElement
 
-/** The window's colours as plain `#rrggbb`: each laid over the ground it is seen on, since a token may be see-through. */
-function read(): ChartLook {
+/** Colours of the window as plain `#rrggbb`: each laid over the ground it is seen on, since a token may be see-through. */
+export function plainColours() {
   const style = getComputedStyle(doc())
   const canvas = document.createElement('canvas')
   canvas.width = canvas.height = 1
   const pen = canvas.getContext('2d', { willReadFrequently: true })!
-  const flat = (token: string, under?: string) => {
+  return (token: string, under?: string) => {
     for (const colour of [under, style.getPropertyValue(token).trim()]) if (colour) { pen.fillStyle = colour; pen.fillRect(0, 0, 1, 1) }
     return `#${[...pen.getImageData(0, 0, 1, 1).data].slice(0, 3).map((v) => v.toString(16).padStart(2, '0')).join('')}`
   }
+}
+
+function read(): ChartLook {
+  const flat = plainColours()
   const chosen = doc().dataset.theme
   const ground = flat('--d-color-bg-surface')
   return {

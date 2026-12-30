@@ -657,8 +657,7 @@ impl Bots {
             if let Some(last) = messages.iter().rev().find(|m| m.role == "assistant")
                 && self.turns().sent.insert(session.to_string(), last.id.clone()).as_ref() != Some(&last.id)
             {
-                let text = if last.content.trim().is_empty() { "(Demido gave no answer.)".to_string() } else { last.content.clone() };
-                self.tell(to, text).await;
+                self.tell(to, said_of(&last.state, &last.content, last.problem.as_deref())).await;
             }
             return;
         }
@@ -689,6 +688,20 @@ impl Bots {
     }
 }
 
+/// What a bot says of an answer: its words, and where it did not come to its end, why. The owner reads it far from Demido's
+/// window, where that is said otherwise.
+fn said_of(state: &str, words: &str, problem: Option<&str>) -> String {
+    let words = words.trim_end();
+    let why = match (state, problem) {
+        ("failed", Some(why)) => format!("Demido could not {}: {}", if words.is_empty() { "answer" } else { "finish this answer" }, why.trim()),
+        ("failed", None) => format!("Demido could not {}.", if words.is_empty() { "answer" } else { "finish this answer" }),
+        ("stopped", _) => "This answer was stopped in Demido.".to_string(),
+        _ if words.is_empty() => "Demido had nothing to say to that.".to_string(),
+        _ => return words.to_string(),
+    };
+    if words.is_empty() { why } else { format!("{words}\n\n{why}") }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -703,5 +716,14 @@ mod tests {
         assert_eq!(pieces("short", 100), ["short"]);
         assert!(pieces("   ", 100).is_empty());
         assert!(where_from("telegram").contains("Telegram") && where_from("telegram").contains("4096 characters"));
+    }
+
+    #[test]
+    fn an_answer_that_did_not_come_to_its_end_says_why() {
+        assert_eq!(said_of("done", "Fish and frogs.\n", None), "Fish and frogs.");
+        assert_eq!(said_of("failed", "", Some("The model could not be started.")), "Demido could not answer: The model could not be started.");
+        assert_eq!(said_of("failed", "Fish and", Some("The connection broke.")), "Fish and\n\nDemido could not finish this answer: The connection broke.");
+        assert_eq!(said_of("stopped", "Fish", None), "Fish\n\nThis answer was stopped in Demido.");
+        assert_eq!(said_of("done", " ", None), "Demido had nothing to say to that.");
     }
 }

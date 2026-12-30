@@ -543,13 +543,13 @@ impl Everything {
             .map(|(m, text)| {
                 let from = person_of(&m.from);
                 let account = accounts.iter().find(|a| a.id == m.account && accounts.len() > 1).map(|a| a.address.as_str());
-                let folder = (!m.folder.eq_ignore_ascii_case("INBOX")).then(|| m.folder.rsplit('/').next().unwrap_or(&m.folder));
+                let folder = (!m.folder.eq_ignore_ascii_case("INBOX")).then(|| m.folder.rsplit(['/', '.']).next().unwrap_or(&m.folder));
                 let within = account.into_iter().chain(folder).collect::<Vec<_>>().join(" · ");
                 let named = by_name(q, &m.subject, &format!("{} {}", m.from, m.to));
                 Hit {
                     kind: "mail".into(),
                     key: format!("mail:{}:{}:{}", m.account, m.folder, m.uid),
-                    title: m.subject,
+                    title: crate::email::titled(&m.subject),
                     who: Some(from),
                     within: Some(within).filter(|w| !w.is_empty()),
                     text: text.filter(|t| q.bits_in(&fold(t)) != 0).map(|t| piece(q, &t)),

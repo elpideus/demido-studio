@@ -38,11 +38,12 @@ copies it downloads for itself (never ones installed on the system), signed in w
 is shown and their questions are put to you.
 
 **Around it.** Voice mode, reading answers aloud and dictation, all on this computer. Email (IMAP, POP3 and SMTP,
-Gmail by app password). WhatsApp, Telegram and Discord with your own account or a bot, with a model beside the chat
-that drafts and improves what you write. Markets: live prices, Demido's own chart and indicators, a Pine-compatible engine
-with strategies and backtesting on downloaded history, alerts and layouts. Files and an Obsidian-compatible vault
-with its graph. Schedules and monitors that run with nobody there. Characters. Tools other people write (WebAssembly
-packages checked against their publisher's signature, MCP servers, skills).
+Gmail by app password): conversations, mail shown as it was made without letting it call home, snooze, undo, sending
+later, people, folders and rules. WhatsApp, Telegram and Discord with your own account or a bot, with a model beside
+the chat that drafts and improves what you write. Markets: live prices, Demido's own chart and indicators, a
+Pine-compatible engine with strategies and backtesting on downloaded history, alerts and layouts. Files and an
+Obsidian-compatible vault with its graph. Schedules and monitors that run with nobody there. Characters. Tools other
+people write (WebAssembly packages checked against their publisher's signature, MCP servers, skills).
 
 **The window.** A desktop of windows you can drag, pin and resize, with themes that can move things, wallpapers, apps
 a model makes for you, and changes to Demido's own window made by a model when you ask, each with Undo. It is a web

@@ -73,7 +73,7 @@ pub struct KeyFacts {
     /// `keyring` (the system's own), `file` (`vault-keys.json`, readable only by this user) or `locked` (the file,
     /// locked: `vault-keys.locked`).
     pub kept_in: String,
-    /// Its last four characters, so the person can tell which key it is.
+    /// Its last four characters, so the person can tell which key it is. Empty for a password, whose end nobody needs to see.
     pub ends_with: String,
     /// Milliseconds since 1970.
     pub added_at: i64,
@@ -417,10 +417,12 @@ impl Vault {
             )));
         };
         let value = value.trim();
-        if value.chars().count() < SHORTEST_LOOKED_FOR {
+        // A mail account's password is whatever its provider takes: short, with spaces, in any letters.
+        let password = name.starts_with("email.") && !value.is_empty() && value.len() <= 4096 && !value.chars().any(char::is_control);
+        if !password && value.chars().count() < SHORTEST_LOOKED_FOR {
             return Err(Error::Invalid(format!("That is too short to be a key: a key is at least {SHORTEST_LOOKED_FOR} characters.")));
         }
-        if value.len() > 4096 || !value.chars().all(|c| c.is_ascii_graphic()) {
+        if !password && (value.len() > 4096 || !value.chars().all(|c| c.is_ascii_graphic())) {
             return Err(Error::Invalid("That is not a key: a key is one word of letters, digits and signs, with no spaces.".into()));
         }
         let _one = self.writing.lock().unwrap_or_else(|e| e.into_inner());
@@ -464,7 +466,8 @@ impl Vault {
         if kept_in != "keyring" && before.as_ref().is_some_and(|b| b.kept_in == "keyring") {
             self.forget_in_keyring(name);
         }
-        let facts = KeyFacts { name: name.into(), label: label.into(), kept_in: kept_in.into(), ends_with: last_four(value), added_at: now_ms() };
+        let facts =
+            KeyFacts { name: name.into(), label: label.into(), kept_in: kept_in.into(), ends_with: if name.starts_with("email.") { String::new() } else { last_four(value) }, added_at: now_ms() };
         index.keys.retain(|k| k.name != name);
         index.keys.push(facts.clone());
         index.keys.sort_by(|a, b| a.name.cmp(&b.name));

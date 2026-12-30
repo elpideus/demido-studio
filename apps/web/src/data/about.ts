@@ -14,7 +14,7 @@ import { readSession } from './real-sessions'
 
 export type About =
   | { kind: 'chat'; named: string; title: string }
-  | { kind: 'mail'; account: string; folder?: string; uid: number }
+  | { kind: 'mail'; account: string; folder?: string; uid: number; validity?: number }
   | { kind: 'file'; place: string; path: string }
   | { kind: 'page'; owner: string }
   | { kind: 'chart'; symbol: string; interval: number }

@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>A message</title>
+<style>
+:root { color-scheme: light; --ink: #1b1b1f; --link: #0b57d0; --line: #c8c8d0 }
+:root.dark { color-scheme: dark }
+:root.paper { background: #fff }
+html, body { height: auto !important; min-height: 0 !important; overflow-y: hidden !important }
+body { margin: 0; font: 14px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif; color: var(--ink); overflow-wrap: break-word }
+#mail { container-type: inline-size; display: flow-root; overflow-x: auto; overflow-y: hidden }
+a { color: var(--link) }
+img { max-width: 100% }
+img[width] { height: auto }
+img[data-away] { display: inline-block; box-sizing: border-box; min-width: 12px; min-height: 12px; outline: 1px dashed var(--line); outline-offset: -1px; font-size: 12px; opacity: .75; overflow: hidden }
+pre { white-space: pre-wrap }
+blockquote { margin: 0 0 0 2px; padding-left: 12px; border-left: 2px solid var(--line) }
+[hidden] { display: none !important }
+#more { all: unset; display: inline-flex; align-items: center; margin: 8px 0; padding: 0 10px; height: 22px; border-radius: 11px; font: 600 13px/1 system-ui, sans-serif; color: var(--ink); background: color-mix(in srgb, var(--ink) 10%, transparent); cursor: pointer }
+#more:hover { background: color-mix(in srgb, var(--ink) 18%, transparent) }
+#more:focus-visible, a:focus-visible { outline: 2px solid var(--link); outline-offset: 2px }
+#head { display: none }
+@media print {
+  :root { background: #fff }
+  #head { display: block; margin: 0 0 16px; padding: 0 0 12px; border-bottom: 1px solid #bbb; font: 12px/1.5 system-ui, sans-serif; color: #111 }
+  #head h1 { margin: 0 0 8px; font-size: 18px; line-height: 1.3 }
+  #more { display: none }
+}
+</style>
+<style id="own"></style>
+</head>
+<body>
+<div id="head"></div>
+<div id="mail"></div>
+<script>
+'use strict'
+/* A mail's own layout, drawn apart from Demido (DECISIONS Y29). The mail runs nothing here: the core took every script
+   out of it, and this page's policy runs only this one, known by its fingerprint. It is a page of no address, so it can
+   reach neither Demido nor the internet; it tells the window that holds it how tall it is, which link was pressed and
+   which key, and nothing else. */
+const mail = document.getElementById('mail'), own = document.getElementById('own'), root = document.documentElement
+const say = m => parent.postMessage({ mail: m }, '*')
+let dark = false, painted = [], tall = 0, words = { more: 'Show the earlier messages', less: 'Hide the earlier messages' }
+
+/* ----- the colours of a dark window ----------------------------------------------------------------------------- */
+/* Each colour is judged by how light it is: light paper becomes dark, dark words become light, and what is dark paper or
+   a colour of its own stays. Pictures are left as they are, and so is what is written on a picture. */
+const linear = c => (c /= 255) <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4
+function read(colour) {
+  const m = /^rgba?\(([\d.]+)[, ]+([\d.]+)[, ]+([\d.]+)(?:[,/ ]+([\d.]+)(%?))?\)$/.exec(colour)
+  if (!m) return null
+  const [r, g, b] = [linear(+m[1]), linear(+m[2]), linear(+m[3])]
+  const l = Math.cbrt(.4122214708 * r + .5363325363 * g + .0514459929 * b), a = Math.cbrt(.2119034982 * r + .6806995451 * g + .1073969566 * b), c = Math.cbrt(.0883024619 * r + .2817188376 * g + .6299787005 * b)
+  const A = 1.9779984951 * l - 2.428592205 * a + .4505937099 * c, B = .0259040371 * l + .7827717662 * a - .808675766 * c
+  return { l: .2104542553 * l + .793617785 * a - .0040720468 * c, c: Math.hypot(A, B), h: Math.atan2(B, A) * 180 / Math.PI, a: m[4] === undefined ? 1 : +m[4] / (m[5] ? 100 : 1) }
+}
+const write = ({ l, c, h, a }) => `oklch(${l.toFixed(3)} ${c.toFixed(3)} ${h.toFixed(1)} / ${a})`
+const SURFACE = .22
+const paper = k => k.l <= .45 ? k : { ...k, l: SURFACE + (1 - k.l) * (.45 - SURFACE) / .55, c: k.c * .7 }
+function ink(k, under) {
+  if (Math.abs(k.l - under) >= .42) return k
+  return under < .6 ? { ...k, l: Math.min(.95, Math.max(.93 - k.l * .25, under + .45)), c: k.c * .8 } : { ...k, l: Math.max(.12, under - .55) }
+}
+
+function unpaint() {
+  for (const [el, style] of painted) style === null ? el.removeAttribute('style') : el.setAttribute('style', style)
+  painted = []
+}
+
+function paint() {
+  unpaint()
+  const all = [document.body, ...mail.querySelectorAll('*')]
+  root.classList.toggle('dark', dark && all.length < 8000)
+  root.classList.toggle('paper', !dark && root.dataset.theme === 'dark')
+  if (!root.classList.contains('dark')) return
+  const seen = new Map(), todo = []
+  for (const el of all) {
+    if (el === mail || el.id === 'more') continue
+    const s = getComputedStyle(el), up = seen.get(el.parentElement === mail ? document.body : el.parentElement) || { under: SURFACE, picture: false }
+    const bg = read(s.backgroundColor), set = [], now = { under: up.under, picture: up.picture }
+    if (up.picture || s.backgroundImage !== 'none') {
+      // Words on a picture stay as they were made for it; those with no colour of their own are dark, as on paper.
+      now.picture = true
+      if (!up.picture) set.push(['color', s.color === getComputedStyle(root).getPropertyValue('--ink') ? '#1b1b1f' : s.color])
+      if (bg && bg.a > .5) now.under = bg.l
+    } else {
+      if (bg && bg.a > .05) {
+        const k = paper(bg)
+        if (k !== bg) set.push(['background-color', write(k)])
+        if (bg.a > .5) now.under = k.l
+      }
+      const c = read(s.color)
+      if (c) { const k = ink(c, now.under); if (k !== c) set.push(['color', write(k)]) }
+      for (const side of ['top', 'right', 'bottom', 'left']) {
+        if (s[`border-${side}-style`] === 'none' || parseFloat(s[`border-${side}-width`]) === 0) continue
+        const k = read(s[`border-${side}-color`])
+        if (k && k.a > .05 && k.l > .6) set.push([`border-${side}-color`, write({ ...paper(k), l: .36 })])
+      }
+    }
+    seen.set(el, now)
+    if (set.length) todo.push([el, set])
+  }
+  // Written only after all was read: what is above decides what is in it.
+  for (const [el, set] of todo) {
+    painted.push([el, el.getAttribute('style')])
+    for (const [name, value] of set) el.style.setProperty(name, value, 'important')
+  }
+}
+
+/* ----- the messages before this one ------------------------------------------------------------------------------ */
+const QUOTE = '.gmail_quote_container, .gmail_quote, blockquote[type=cite], .moz-cite-prefix, .yahoo_quoted, .protonmail_quote, #divRplyFwdMsg, #appendonsend, #isForwardContent, #isReplyContent'
+function fold() {
+  const quote = mail.querySelector(QUOTE)
+  if (!quote) return
+  const after = []
+  for (let at = quote; at !== mail; at = at.parentElement) for (let n = at.nextSibling; n; n = n.nextSibling) after.push(n)
+  // Everything below these is the message answered; below any other, words are the answer's own, written underneath.
+  const rest = /^(divRplyFwdMsg|appendonsend)$/.test(quote.id)
+  const words_ = n => (n.textContent || '').trim()
+  if (!rest && after.some(n => words_(n) && !(n.nodeType === 1 && (n.matches(QUOTE) || n.tagName === 'BLOCKQUOTE')))) return
+  const before = document.createRange()
+  before.setStart(mail, 0)
+  before.setEndBefore(quote)
+  if (!before.toString().trim()) return
+  const folded = [quote, ...after].map(n => {
+    if (n.nodeType === 1) return n
+    const span = document.createElement('span')
+    n.replaceWith(span)
+    span.append(n)
+    return span
+  })
+  const more = document.createElement('button')
+  more.id = 'more'
+  more.type = 'button'
+  more.textContent = '\u2022\u2022\u2022'
+  const show = open => {
+    for (const n of folded) n.hidden = !open
+    more.setAttribute('aria-expanded', open)
+    more.title = open ? words.less : words.more
+    more.setAttribute('aria-label', more.title)
+  }
+  quote.before(more)
+  show(false)
+  more.addEventListener('click', () => { show(more.getAttribute('aria-expanded') !== 'true'); measure() })
+}
+
+/* ----- its size -------------------------------------------------------------------------------------------------- */
+/* A mail made for a wider window is drawn smaller, down to a size that can still be read; then it scrolls sideways. */
+function fit() {
+  mail.style.zoom = ''
+  const wide = mail.scrollWidth, room = mail.clientWidth
+  if (room > 0 && wide > room + 1) mail.style.zoom = Math.max(.6, room / wide)
+}
+function measure() {
+  const now = Math.ceil(document.body.getBoundingClientRect().height)
+  if (now !== tall) say({ tall: tall = now })
+}
+new ResizeObserver(measure).observe(document.body)
+let room = 0
+addEventListener('resize', () => { if (innerWidth !== room) { room = innerWidth; fit(); measure() } })
+
+/* ----- what the window says --------------------------------------------------------------------------------------- */
+function show(d) {
+  words = d.words || words
+  root.dataset.theme = d.theme
+  for (const [name, value] of Object.entries(d.tones || {})) root.style.setProperty(`--${name}`, value)
+  unpaint()
+  own.textContent = d.css
+  mail.innerHTML = d.html
+  fold()
+  dark = d.theme === 'dark' && !d.own
+  paint()
+  room = innerWidth
+  fit()
+  measure()
+  for (const picture of mail.querySelectorAll('img')) picture.addEventListener('load', () => { fit(); measure() }, { once: true })
+  say({ shown: true })
+}
+function print_(d) {
+  const head = document.getElementById('head')
+  const title = document.createElement('h1')
+  title.textContent = document.title = d.title
+  head.replaceChildren(title, ...d.lines.map(line => Object.assign(document.createElement('div'), { textContent: line })))
+  const was = dark
+  dark = false
+  paint()
+  root.classList.remove('paper')
+  addEventListener('afterprint', () => { dark = was; paint(); say({ printed: true }) }, { once: true })
+  print()
+}
+addEventListener('message', e => {
+  if (e.source !== parent || !e.data) return
+  if (e.data.show) show(e.data.show)
+  if (e.data.print) print_(e.data.print)
+})
+
+/* ----- what the person does --------------------------------------------------------------------------------------- */
+const linkAt = e => e.target instanceof Element ? e.target.closest('[data-to]') : null
+const press = e => {
+  const link = linkAt(e)
+  if (e.target instanceof Element && e.target.closest('a')) e.preventDefault()
+  if (!link || (e.type === 'auxclick' && e.button !== 1)) return
+  const to = link.dataset.to
+  if (to.startsWith('#')) {
+    const name = decodeURIComponent(to.slice(1)), at = name && [...mail.querySelectorAll('[id], [name]')].find(n => n.id === name || n.getAttribute('name') === name)
+    if (at) say({ scroll: at.getBoundingClientRect().top })
+    return
+  }
+  say({ open: to, words: link.textContent.trim().slice(0, 300) })
+}
+addEventListener('click', press)
+addEventListener('auxclick', press)
+let over = null
+const hover = to => { if (to !== over) say({ over: over = to }) }
+addEventListener('mouseover', e => hover(linkAt(e)?.dataset.to ?? null))
+addEventListener('focusin', e => hover(linkAt(e)?.dataset.to ?? null))
+document.addEventListener('mouseleave', () => hover(null))
+addEventListener('blur', () => hover(null))
+addEventListener('pointerdown', () => say({ down: true }))
+addEventListener('keydown', e => {
+  if (e.key === 'Tab' || e.ctrlKey || e.metaKey || e.altKey || (e.key === 'Enter' && document.activeElement !== document.body)) return
+  if (document.activeElement?.id === 'more' && e.key === ' ') return
+  if ([' ', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(e.key)) e.preventDefault()
+  say({ key: e.key, shift: e.shiftKey })
+})
+say({ ready: true })
+</script>
+</body>
+</html>

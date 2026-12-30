@@ -70,7 +70,7 @@ describe('the Settings screen', () => {
       for (const s of screen.queryAllByRole('switch')) names.add(s.getAttribute('aria-label')!)
     }
     // Those the core did not name are not shown, though a section has a place for them.
-    expect([...names].sort()).toEqual(['A new one', 'Desktop of windows', 'Mark a message read when I open it', 'Stop when I speak', 'Unload when idle'])
+    expect([...names].sort()).toEqual(['A new one', 'Desktop of windows', 'Mark a message read when I open it', 'Show mail as text', 'Stop when I speak', 'Unload when idle'])
     expect(screen.queryByText('Not built yet')).toBeNull()
   })
 })

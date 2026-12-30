@@ -811,7 +811,7 @@ impl Chat {
                                     args.insert("cc".into(), json!(cc.join(", ")));
                                 }
                                 args.insert("subject".into(), json!(crate::email::re(&opened.summary.subject)));
-                                args.insert("from".into(), json!(account.address));
+                                args.insert("from".into(), json!(account.written_to(&opened).unwrap_or(account.address)));
                                 args.insert("answering".into(), json!(opened.summary.from));
                             });
                         }
@@ -1562,6 +1562,7 @@ impl Chat {
                                             Ok(files) => {
                                                 let (in_reply_to, references) = crate::email::thread(&opened);
                                                 let out = crate::email::Outgoing {
+                                                    from: from.written_to(&opened),
                                                     to: named("to").unwrap_or_default(),
                                                     cc: named("cc").unwrap_or_default(),
                                                     subject: named("subject").unwrap_or_else(|| crate::email::re(&opened.summary.subject)),
@@ -1569,15 +1570,16 @@ impl Chat {
                                                     in_reply_to,
                                                     references,
                                                     files,
+                                                    answers: Some(crate::email::Answers::to(&opened, "reply")),
                                                     ..crate::email::Outgoing::default()
                                                 };
                                                 let with =
                                                     if out.files.is_empty() { String::new() } else { format!(", with {}", out.files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(", ")) };
                                                 let cc = if out.cc.is_empty() { String::new() } else { format!(", Cc {}", out.cc) };
-                                                mail.send(&from.id, &out)
-                                                    .await
-                                                    .map_err(|e| e.to_string())
-                                                    .map(|_| tools::Done { gave: format!("Sent from {} to {}{cc}{with}: \"{}\", in its thread.", from.address, out.to, out.subject), changed: None })
+                                                mail.send(&from.id, &out).await.map_err(|e| e.to_string()).map(|_| tools::Done {
+                                                    gave: format!("Sent from {} to {}{cc}{with}: \"{}\", in its thread.", out.from.as_deref().unwrap_or(&from.address), out.to, out.subject),
+                                                    changed: None,
+                                                })
                                             }
                                         },
                                     }
@@ -1608,7 +1610,7 @@ impl Chat {
                                             };
                                             match which {
                                                 Err(why) => Err(why),
-                                                Ok(n) => match mail.file(&at.id, &opened.summary.folder, opened.summary.uid, n).await {
+                                                Ok(n) => match mail.file(&at.id, crate::email::In::of(&opened.summary), opened.summary.uid, n).await {
                                                     Err(e) => Err(e.to_string()),
                                                     Ok((name, _, bytes)) => {
                                                         let safe: String = name.chars().map(|c| if c == '/' || c == '\\' || c.is_control() { '_' } else { c }).collect();

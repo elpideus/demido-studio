@@ -261,8 +261,10 @@ def address_of(name, n):
     return f"{name} <person{n}@example.org>"
 
 
-def mail(n, when, subject, sender, to, body, html=None, files=(), reply=None, message_id=None, cc=None):
+def mail(n, when, subject, sender, to, body, html=None, files=(), reply=None, message_id=None, cc=None, more=None):
     m = EmailMessage()
+    for name, value in (more or {}).items():
+        m[name] = value
     m["From"], m["To"], m["Date"] = sender, to, formatdate(when / 1000, localtime=False)
     if cc:
         m["Cc"] = cc
@@ -284,11 +286,12 @@ NEWSLETTER = """<html><body style="margin:0;background:#f4efe6;font-family:Georg
 <table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center">
 <table width="600" style="background:#fff" cellpadding="24">
 <tr><td style="background:#2f5d46;color:#fff;font-size:28px">The Slow Gardener &middot; No. {n}</td></tr>
-<tr><td><h2>{title}</h2><p>{long}</p>
+<tr><td><img src="https://pictures.example.net/frost-{n}.jpg" width="552" height="180" alt="Frost on a cabbage"><img src="https://count.example.net/open?who=me&amp;n={n}" width="1" height="1" alt="">
+<h2>{title}</h2><p>{long}</p>
 <table width="100%" cellpadding="6" style="border-collapse:collapse" border="1"><tr><th>Sow</th><th>Plant out</th><th>Pick</th></tr>
 <tr><td>Broad beans</td><td>Leeks</td><td>Chard</td></tr><tr><td>Sweet peas</td><td>Garlic</td><td>Kale</td></tr></table>
 <p><a href="https://example.org/slow-gardener/{n}" style="background:#c8553d;color:#fff;padding:12px 20px;text-decoration:none">Read the rest</a></p></td></tr>
-<tr><td style="font-size:12px;color:#888">You get this because you asked at the spring fair. <a href="https://example.org/leave">Leave the list</a></td></tr>
+<tr><td style="font-size:12px;color:#888">You get this because you asked at the spring fair. <a href="https://news.example.net/leave">Leave the list</a>, or write to us at <a href="https://elsewhere.example.com/go">example.org/contact</a></td></tr>
 </table></td></tr></table></body></html>"""
 
 
@@ -312,7 +315,7 @@ def fill_mailbox(port, folders, me):
             subject = SUBJECTS[(n * 5) % len(SUBJECTS)]
             topic = subject.lower()
             body = MAIL_BODIES[n % len(MAIL_BODIES)].format(topic=topic, who=who.split()[0], long=c.LONG_LINE)
-            sender, to, cc, html, files, reply, mid = address_of(who, n % 40), me, None, None, [], None, None
+            sender, to, cc, html, files, reply, mid, more = address_of(who, n % 40), me, None, None, [], None, None, None
             if folder == "Sent":
                 sender, to = me, address_of(who, n % 40)
             news = n % 9 == 0 and folder != "Sent"
@@ -333,6 +336,7 @@ def fill_mailbox(port, folders, me):
                 sender, subject, reply = "The Slow Gardener <news@example.net>", f"The Slow Gardener, No. {n}: frost, and what to do", None
                 body = f"THE SLOW GARDENER, NO. {n}\n\nBefore the frost\n\n{c.LONG_LINE}\n\nSow: broad beans, sweet peas\nPlant out: leeks, garlic\nPick: chard, kale\n\nRead the rest: https://example.org/slow-gardener/{n}\n\nYou get this because you asked at the spring fair.\n"
                 html = NEWSLETTER.format(n=n, title="Before the frost", long=c.LONG_LINE)
+                more = {"List-Unsubscribe": "<https://news.example.net/leave>, <mailto:leave@example.net?subject=leave>"}
             if AWKWARD and i % 3 == 0:
                 subject = c.AWKWARD[i % len(c.AWKWARD)]
                 sender = f'"{c.AWKWARD[(i + 1) % len(c.AWKWARD)].replace(chr(34), "")}" <odd{i}@example.org>'
@@ -341,8 +345,8 @@ def fill_mailbox(port, folders, me):
                 files = [(c.LONG_NOSPACE + ".png", "image/png", c.scene(2400, 90, i))]
             if i == count - 3 and folder == "INBOX":
                 to, cc = ", ".join(address_of(p, k) for k, p in enumerate(c.PEOPLE[:14])), ", ".join(address_of(p, k) for k, p in enumerate(c.PEOPLE[14:22]))
-            flags = "" if folder == "INBOX" and i >= count - few(7, 1) else "(\\Seen)"
-            got, _ = box.append(folder, flags or None, imaplib.Time2Internaldate(when / 1000), mail(n, when, subject, sender, to, body, html, files, reply, mid, cc))
+            flags = "" if folder == "INBOX" and i >= count - few(7, 1) else "(\\Seen \\Answered)" if folder == "INBOX" and i % 8 == 3 else "(\\Seen $Forwarded)" if folder == "INBOX" and i % 19 == 4 else "(\\Seen)"
+            got, _ = box.append(folder, flags or None, imaplib.Time2Internaldate(when / 1000), mail(n, when, subject, sender, to, body, html, files, reply, mid, cc, more))
             if got != "OK":
                 sys.exit(f"seed.py: the mail stand-in would not take a message into {folder}")
     box.select("INBOX")
@@ -370,6 +374,19 @@ def api_mail(api):
             for to, subject, text in [("Priya Nair <person3@example.org>", "About Saturday", "Hello Priya,\n\nI can do the morning but not the"),
                                       ("", "Ladder", "Notes to myself: ask about the ladder.")][: few(2, 1)]:
                 api("PUT", f"/email/accounts/{got['id']}/drafts", {"to": to, "subject": odd(subject, 2), "text": text}, must=False)
+            home = f"/email/accounts/{got['id']}"
+            api("PUT", home, {"name": "Sam Okoye", "signature": "Sam Okoye\nPlot 14, the far gate"}, must=False)
+            for name, within in [("Garden", None), ("Beans", "Garden"), ("Receipts", None)][: few(3, 1)]:
+                api("POST", f"{home}/folders", {"name": odd(name, 1), "within": within}, must=False)
+            # One is put off until the morning, one is to be sent then, and somebody is in the person's own list.
+            morning = NOW + 15 * 3_600_000
+            put_off = [m for m in listed if m.get("seen")][few(4, 0) :][:1]
+            if put_off:
+                api("POST", f"{home}/chosen/snooze", {"folder": "INBOX", "validity": put_off[0].get("validity"), "uids": [put_off[0]["uid"]], "until": morning}, must=False)
+            api("POST", f"{home}/send", {"to": "Priya Nair <person3@example.org>", "subject": odd("The ladder", 1), "text": "Hello Priya,\n\nThe ladder is yours for the week.\n\nSam\n", "at": morning}, must=False)
+            for name, person, note in [("Priya Nair", 3, "Keeps the key to the shed"), ("Tom Alder", 8, "")]:
+                api("PUT", "/email/people", {"person": {"name": odd(name, 2), "address": f"person{person}@example.org", "note": note}}, must=False)
+            api("PUT", "/email/rules", {"id": "", "account": None, "from": "news@example.net", "to": "", "subject": "", "words": "", "has_files": False, "move_to": None, "read": False, "star": True, "on": True, "used": 0, "used_at": None}, must=False)
 
 
 # -------------------------------------------------- messaging

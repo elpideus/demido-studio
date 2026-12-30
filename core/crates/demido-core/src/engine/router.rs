@@ -259,7 +259,10 @@ impl Router {
     #[allow(clippy::too_many_arguments)]
     pub async fn start(launcher: &dyn Launcher, work: &Path, root: &Path, runtime: &Installed, models_dir: &Path, presets: &Path, margin_mb: u64, closing: &AtomicBool) -> Result<Self> {
         let Some(server) = runtime.server.clone() else {
-            return Err(Error::Other(format!("{} holds no serving program.", runtime.name)));
+            return Err(Error::Other(format!(
+                "The model runtime, {}, is not whole: the program in it that runs models is missing. Remove it and install it again, on the Setup screen.",
+                runtime.name
+            )));
         };
         std::fs::create_dir_all(work)?;
         let (port, key) = (free_port()?, new_key());

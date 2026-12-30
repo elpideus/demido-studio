@@ -840,6 +840,100 @@ const MIGRATIONS: &[&str] = &[
      ) STRICT;
      CREATE INDEX browser_icons_by_id ON browser_icons (id);
      ALTER TABLE browser_profiles ADD COLUMN alone INTEGER NOT NULL DEFAULT 0;",
+    // 49: mail as a mail program has it (DECISIONS Y21 to Y36). Folders by the names people read, beside the server's own
+    // writing of them (`wire`), with true counts. What a list shows without a message being opened. What is being sent
+    // (`email_outbox`): each mail by a key of its own, which is its `Message-ID`, with its time and what became of it.
+    // Its files, and a draft's, are in `email_files`, by the mail's or the draft's id.
+    "ALTER TABLE email_accounts ADD COLUMN name TEXT NOT NULL DEFAULT '';       -- the sender's name, as others see it
+     ALTER TABLE email_accounts ADD COLUMN signature TEXT NOT NULL DEFAULT '';
+     ALTER TABLE email_accounts ADD COLUMN also TEXT NOT NULL DEFAULT '';       -- its other addresses, with commas
+     ALTER TABLE email_drafts ADD COLUMN sent_from TEXT NOT NULL DEFAULT '';    -- one of those; empty: the account's own
+     ALTER TABLE email_accounts ADD COLUMN models INTEGER NOT NULL DEFAULT 1;   -- 0: never; 1: when it is named; 2: first
+     ALTER TABLE email_accounts ADD COLUMN checked_at INTEGER;
+     ALTER TABLE email_accounts ADD COLUMN problem TEXT;                        -- why the last look at it failed
+     ALTER TABLE email_messages ADD COLUMN answered INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE email_messages ADD COLUMN forwarded INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE email_messages ADD COLUMN preview TEXT;
+     ALTER TABLE email_messages ADD COLUMN has_files INTEGER;                   -- NULL: not known yet
+     ALTER TABLE email_messages ADD COLUMN snoozed_until INTEGER;
+     ALTER TABLE email_messages ADD COLUMN back_at INTEGER;                     -- when it came back from a snooze
+     ALTER TABLE email_messages ADD COLUMN thread TEXT;                         -- the first message of its conversation
+     ALTER TABLE email_messages ADD COLUMN unsubscribe TEXT;                    -- its List-Unsubscribe, as JSON
+     UPDATE email_messages SET thread = coalesce(CASE WHEN json_valid(refs) THEN json_extract(refs, '$[0]') END, message_id);
+     CREATE INDEX email_messages_by_thread ON email_messages (account, thread);
+     CREATE TABLE email_layouts (                                               -- a mail's own HTML, once it was opened
+        account      TEXT NOT NULL,
+        folder       TEXT NOT NULL,
+        uid_validity INTEGER NOT NULL,
+        uid          INTEGER NOT NULL,
+        html         TEXT NOT NULL,             -- empty: it has none
+        pictures     TEXT NOT NULL,             -- JSON: the pictures that came with it, by their Content-ID
+        PRIMARY KEY (account, folder, uid_validity, uid),
+        FOREIGN KEY (account, folder, uid_validity, uid) REFERENCES email_messages (account, folder, uid_validity, uid) ON DELETE CASCADE ON UPDATE CASCADE
+     ) STRICT;
+     CREATE TABLE email_folders (
+        account      TEXT NOT NULL REFERENCES email_accounts (id) ON DELETE CASCADE,
+        name         TEXT NOT NULL,
+        wire         TEXT NOT NULL,
+        role         TEXT,
+        delim        TEXT,
+        place        INTEGER NOT NULL DEFAULT 0,
+        unseen       INTEGER,
+        total        INTEGER,
+        uid_validity INTEGER,
+        uid_next     INTEGER,
+        counted_at   INTEGER,
+        PRIMARY KEY (account, name)
+     ) STRICT, WITHOUT ROWID;
+     ALTER TABLE email_drafts ADD COLUMN answers TEXT;                          -- JSON: the message it answers or passes on
+     CREATE TABLE email_outbox (
+        id         TEXT PRIMARY KEY,
+        account    TEXT NOT NULL REFERENCES email_accounts (id) ON DELETE CASCADE,
+        message_id TEXT NOT NULL,
+        mail       TEXT NOT NULL,               -- JSON: what was written, without its files
+        state      TEXT NOT NULL,               -- waiting, sending, sent, unknown, failed or held
+        due_at     INTEGER NOT NULL,
+        later      INTEGER NOT NULL,            -- the person set a time for it
+        late       INTEGER NOT NULL DEFAULT 0,
+        made_at    INTEGER NOT NULL,
+        tried_at   INTEGER,
+        tries      INTEGER NOT NULL DEFAULT 0,
+        looked     INTEGER NOT NULL DEFAULT 0,  -- how often it was looked for in Sent
+        problem    TEXT
+     ) STRICT;
+     CREATE TABLE email_files (
+        owner        TEXT NOT NULL,
+        place        INTEGER NOT NULL,
+        name         TEXT NOT NULL,
+        content_type TEXT NOT NULL,
+        bytes        BLOB NOT NULL,
+        PRIMARY KEY (owner, place)
+     ) STRICT;
+     CREATE TABLE email_people (
+        address  TEXT PRIMARY KEY,               -- in small letters
+        name     TEXT NOT NULL DEFAULT '',
+        note     TEXT NOT NULL DEFAULT '',
+        mine     INTEGER NOT NULL DEFAULT 0,     -- in the person's own list
+        written  INTEGER NOT NULL DEFAULT 0,     -- how many mails went to them from Demido
+        last_at  INTEGER,
+        pictures INTEGER NOT NULL DEFAULT 0,     -- remote pictures in their mail are loaded
+        blocked  INTEGER NOT NULL DEFAULT 0
+     ) STRICT, WITHOUT ROWID;
+     CREATE TABLE email_pictures (               -- remote pictures the person asked for
+        address TEXT PRIMARY KEY,
+        kind    TEXT NOT NULL,
+        bytes   BLOB NOT NULL,
+        kept_at INTEGER NOT NULL
+     ) STRICT;
+     CREATE TABLE email_rules (
+        id      TEXT PRIMARY KEY,
+        account TEXT REFERENCES email_accounts (id) ON DELETE CASCADE,  -- NULL: every account
+        place   INTEGER NOT NULL,
+        rule    TEXT NOT NULL,                   -- JSON: what it looks for and what it does
+        is_on   INTEGER NOT NULL DEFAULT 1,
+        used    INTEGER NOT NULL DEFAULT 0,
+        used_at INTEGER
+     ) STRICT;",
 ];
 
 pub struct Db {

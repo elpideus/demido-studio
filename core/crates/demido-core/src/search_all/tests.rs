@@ -201,6 +201,13 @@ async fn every_word_must_be_there_wherever_it_is_and_capitals_and_accents_do_not
     assert_eq!(titles(&of(&w.deep("Perche piovè").await, "message")), ["Mara"]);
     assert_eq!(titles(&of(&w.deep("CITTA").await, "note")), ["Città"]);
     assert_eq!(titles(&of(&w.deep("zoe caffe").await, "mail")), ["Il caffè"]);
+    // One that was never opened is found by its first words, which the list knows.
+    w.db.with(|c| c.execute("UPDATE email_messages SET preview = 'The grinder is mended.' WHERE uid = 3", [])).unwrap();
+    w.mail("home", "INBOX", 4, "Zoë <zoe@mail.example>", "Re: ", Some("The kettle too."), 1, "<d>");
+    assert_eq!(titles(&of(&w.deep("kettle").await, "mail")), ["Re: (no subject)"]);
+    let deep = w.deep("grinder").await;
+    let mended = of(&deep, "mail");
+    assert_eq!((titles(&mended), mended[0].text.as_deref()), (vec!["Il caffè".into()], Some("The grinder is mended.")));
     // A phrase, and a word that must not be there.
     assert_eq!(titles(&of(&w.deep("\"two rooms\"").await, "message")), ["Mara"]);
     assert!(of(&w.deep("\"rooms two\"").await, "message").is_empty());

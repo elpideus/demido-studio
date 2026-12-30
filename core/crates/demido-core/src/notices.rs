@@ -29,7 +29,24 @@ const TAKEN_OFF: &str = "notices.taken_off";
 const SEEN: &str = "notices.seen";
 const QUIET: &str = "notices.quiet";
 /// These, and what is worth reading again later.
-const ALL: [&str; 11] = [CLEARED, TAKEN_OFF, SEEN, QUIET, "permission.asked", "plan.proposed", "schedule.ran", "markets.alert", "linked.missed", "job.failing", "job.mended"];
+const ALL: [&str; 16] = [
+    CLEARED,
+    TAKEN_OFF,
+    SEEN,
+    QUIET,
+    "permission.asked",
+    "plan.proposed",
+    "schedule.ran",
+    "markets.alert",
+    "linked.missed",
+    "job.failing",
+    "job.mended",
+    "email.came",
+    "email.back",
+    "email.out",
+    "email.sent",
+    "email.account.state",
+];
 /// How many of the last things that happened are looked through: weeks of them, in some tens of milliseconds. A notice
 /// from before that is in the log only, and so is what was done with it.
 const FAR_BACK: i64 = 50_000;
@@ -48,7 +65,8 @@ pub struct Notice {
     pub seq: i64,
     pub at: i64,
     /// `question`, `plan`, `schedule`, `failed` (a schedule that failed, did not run or paused itself, or a job of Demido's
-    /// own that keeps failing), `mended` (that job goes well again), `price`, `call` or `missed_call`.
+    /// own that keeps failing), `mended` (that job goes well again), `price`, `call`, `missed_call`, `mail` (new, or back from
+    /// being put off) or `mail_out` (one that did not go, or went late).
     pub kind: String,
     /// What it is about: a session, a schedule, a symbol, a person.
     pub title: String,
@@ -134,6 +152,46 @@ fn of_a_run(d: &Value) -> Option<(&'static str, String, String)> {
     Some((kind, title, format!("{text}{changed}").trim().to_string()))
 }
 
+/// What the person's mail says (Y31): what came, as they want to be told of it, and what they put off until now; a mail
+/// that did not go, that nobody knows of, or that went late; a password that is refused. What they see happen, sent as it
+/// should be, is not told.
+fn of_mail(kind: &str, account: &str, d: &Value) -> Option<(&'static str, String, String, String)> {
+    let folder = text_of(d, "folder");
+    match kind {
+        "email.came" if d["told"] == true => {
+            let newest = &d["newest"][0];
+            let (from, subject) = (sender(&text_of(newest, "from")), text_of(newest, "subject"));
+            let subject = crate::email::titled(&subject);
+            let more = d["count"].as_u64().unwrap_or(1).saturating_sub(1);
+            let text = if more == 0 { subject } else { format!("{subject}, and {more} more") };
+            Some(("mail", from, text, mail_path(account, &folder, newest)))
+        }
+        "email.back" => Some(("mail", sender(&text_of(d, "from")), format!("Back, as you asked: {}", crate::email::titled(&text_of(d, "subject"))), mail_path(account, &folder, d))),
+        "email.out" => {
+            let why = text_of(d, "problem");
+            let text = match d["state"].as_str()? {
+                "failed" | "held" => format!("Not sent. {why}"),
+                "unknown" => format!("It is not known whether it went. {why}"),
+                _ => return None,
+            };
+            Some(("mail_out", format!("Your mail to {}", others(&text_of(d, "to"))), text, "/email/outbox".into()))
+        }
+        "email.sent" if d["late"] == true => Some((
+            "mail_out",
+            format!("Your mail to {}", others(&text_of(d, "to"))),
+            "Sent late: the computer was off or asleep, or Demido was not running, at the time you set.".into(),
+            "/email".into(),
+        )),
+        "email.account.state" if d["refused"] == true => Some((
+            "failed",
+            text_of(d, "address"),
+            "The mail server refused the password, so this account is no longer looked at. Give the new one in Email.".into(),
+            format!("/email/{}", part(account)),
+        )),
+        _ => None,
+    }
+}
+
 /// Where a job of Demido's own can be seen at work (`jobs.rs`), by its name there.
 fn place_of_a_job(name: &str) -> &'static str {
     match name {
@@ -141,6 +199,7 @@ fn place_of_a_job(name: &str) -> &'static str {
         "alerts" => "/markets",
         "model care" => "/models",
         "tool updates" => "/tools",
+        "mail" | "mail out" => "/email",
         _ => "/settings",
     }
 }
@@ -216,6 +275,10 @@ impl Notices {
                 let problem = text_of(d, "problem");
                 let text = format!("This keeps failing. {}. Demido goes on trying, and says when it works again.", problem.trim_end_matches('.'));
                 Some(notice("failed", text_of(d, "what"), text, place_of_a_job(about).into(), false))
+            }
+            kind if kind.starts_with("email.") => {
+                let (kind, title, text, path) = of_mail(kind, about, d)?;
+                Some(notice(kind, title, text, path, false))
             }
             "job.mended" => Some(notice("mended", text_of(d, "what"), "Working again.".into(), place_of_a_job(about).into(), false)),
             "linked.missed" => {
@@ -293,6 +356,26 @@ impl Notices {
     }
 }
 
+/// Who a mail is from, as it is said: the name, or else the address.
+fn sender(from: &str) -> String {
+    let name = from.split_once('<').map_or(from, |(name, _)| name).trim().trim_matches('"').trim();
+    let name = if name.is_empty() { from.trim_matches(['<', '>', ' ']) } else { name };
+    if name.is_empty() { "Nobody named".into() } else { name.to_string() }
+}
+
+/// Whom a mail goes to, in few words: the first of them, and how many more.
+fn others(to: &str) -> String {
+    let all = crate::email::each(to);
+    let first = all.first().map(|t| sender(t)).unwrap_or_default();
+    if all.len() > 1 { format!("{first} and {} more", all.len() - 1) } else { first }
+}
+
+/// A mail's address in the window (I40).
+fn mail_path(account: &str, folder: &str, m: &Value) -> String {
+    let folder = if folder.is_empty() { "INBOX" } else { folder };
+    format!("/email/{}/{}?m={}", part(account), part(folder), part(&format!("{account}/{folder}/{}", m["uid"].as_u64().unwrap_or(0))))
+}
+
 /// A chat's address in the window (I40).
 fn chat_path(service: &str, account: &str, chat: &str) -> String {
     format!("/messages/{}?account={}&chat={}", part(service), part(account), part(chat))
@@ -328,6 +411,20 @@ mod tests {
         assert_eq!(chat_path("whatsapp", "a", "39 1@s.net&message=x#/settings"), "/messages/whatsapp?account=a&chat=39%201%40s.net%26message%3Dx%23%2Fsettings");
         assert_eq!(part("https://evil.example/?d=1"), "https%3A%2F%2Fevil.example%2F%3Fd%3D1");
         assert_eq!(part("BTC/EUR"), "BTC%2FEUR");
+    }
+
+    #[test]
+    fn mail_is_told_when_it_is_news_and_leads_to_itself() {
+        let came =
+            |told: bool, count: u32| json!({ "folder": "INBOX", "count": count, "told": told, "newest": [{ "from": "\"Keller, Anna\" <anna@mail.example>", "subject": "Lunch?m=x&y", "uid": 7 }] });
+        let (kind, title, text, path) = of_mail("email.came", "ab12", &came(true, 3)).unwrap();
+        assert_eq!((kind, title.as_str(), text.as_str(), path.as_str()), ("mail", "Keller, Anna", "Lunch?m=x&y, and 2 more", "/email/ab12/INBOX?m=ab12%2FINBOX%2F7"));
+        assert_eq!(of_mail("email.came", "ab12", &came(false, 3)), None, "not what the person does not want to hear of");
+        let out = |state: &str| of_mail("email.out", "ab12", &json!({ "state": state, "to": "Ada <ada@x.example>, bo@x.example, cy@x.example", "problem": "The server said no." }));
+        assert!(["waiting", "sending", "sent", "taken back"].iter().all(|s| out(s).is_none()));
+        let (_, title, text, path) = out("unknown").unwrap();
+        assert_eq!((title.as_str(), text.as_str(), path.as_str()), ("Your mail to Ada and 2 more", "It is not known whether it went. The server said no.", "/email/outbox"));
+        assert!(of_mail("email.sent", "ab12", &json!({ "late": false, "to": "a@x.example" })).is_none() && of_mail("email.sent", "ab12", &json!({ "late": true, "to": "a@x.example" })).is_some());
     }
 
     #[test]

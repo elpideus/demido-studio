@@ -1,6 +1,6 @@
 /* What Demido tells the person, and the notices that went by (DECISIONS I48). What is worth telling, and where it leads,
    is said by the core; here it is shown once, and the list is kept as the core has it. */
-import { PhoneCall, PhoneMissed, TrendingUp, type LucideIcon } from 'lucide-react'
+import { Mail, MailWarning, PhoneCall, PhoneMissed, TrendingUp, type LucideIcon } from 'lucide-react'
 import { create } from 'zustand'
 import { coreGet, coreSend, onCoreEvent, onMissed } from './core'
 import { useTalk } from './desk'
@@ -24,6 +24,8 @@ const KINDS: Record<string, Kind> = {
   price: { glyph: 'task-done', icon: TrendingUp, open: 'Open the chart' },
   call: { glyph: 'task-needs-input', icon: PhoneCall, tone: 'caution', open: 'Open the chat' },
   missed_call: { glyph: 'task-needs-input', icon: PhoneMissed, open: 'Open the chat' },
+  mail: { glyph: 'task-needs-input', icon: Mail, open: 'Read it' },
+  mail_out: { glyph: 'task-needs-input', icon: MailWarning, tone: 'caution', open: 'Look at it' },
 }
 /** How a notice is drawn. One of a kind this window does not know yet still says its words and leads somewhere. */
 export const kindOf = (n: Notice): Kind => KINDS[n.kind] ?? { glyph: 'task-done', open: 'Open' }

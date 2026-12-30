@@ -99,7 +99,7 @@ export const BUILT_IN: OwnGroup[] = [
   {
     id: 'mail', name: 'Your mail', icon: Mail, in: 'Outside', settings: ['email.models'], off: (v) => v('email.models') === false, needs: 'mail', words: 'email inbox gmail send reply',
     about: 'Reads your mail, and writes in your name.',
-    notes: ['Reading marks nothing as read, moves nothing and deletes nothing.', 'You are shown the whole message when you are asked.'],
+    notes: ['Reading marks nothing as read, moves nothing and deletes nothing.', 'You are shown the whole message when you are asked.', 'Which account they use, and which they never see, is in the settings of each account in Email.'],
     tools: [
       { name: 'list_mail', label: 'See what is in a folder', does: 'Who wrote, when, and about what.', reach: 'Mail' },
       { name: 'search_mail', label: 'Search your mail', does: 'The messages that hold some words.', reach: 'Mail' },

@@ -119,18 +119,20 @@ pub(super) async fn desk_now(State(app): State<App>) -> Result<Json<DeskNow>> {
     let mailboxes: BTreeMap<_, _> = app.mail.accounts()?.into_iter().map(|a| (a.id, a.address)).collect();
     for u in app.mail.unseen()? {
         *unread.entry("mail".to_string()).or_insert(0) += u.count;
+        // What is not read is further back than the list goes: counted, and nothing newer to show.
+        let Some(newest) = u.newest else { continue };
         news.push(Need {
             kind: "mail".into(),
             account: mailboxes.get(&u.account).cloned(),
             of: u.account,
             chat: None,
             service: None,
-            folder: Some(u.folder),
-            uid: Some(u.uid),
-            title: name_of(&u.from),
-            text: u.subject,
+            folder: Some(newest.folder),
+            uid: Some(newest.uid),
+            title: name_of(&newest.from),
+            text: crate::email::titled(&newest.subject),
             count: u.count,
-            at: u.at,
+            at: newest.at,
         });
     }
     let now = crate::now_ms();

@@ -253,9 +253,9 @@ fn unread_of(list: Vec<Summary>, mark: &Value) -> Vec<Summary> {
 
 async fn mail(chat: &Chat, session: &str, only: Option<&str>, mark: Option<&Value>, now: i64) -> std::result::Result<Fresh, NotRead> {
     let (mail, _) = chat.mail_account().ok_or_else(|| "Models may not read your mail, or there is no mail account in Demido (Settings, Email)".to_string())?;
-    let accounts: Vec<Account> = mail.accounts()?.into_iter().filter(|a| only.is_none_or(|id| a.id == id)).collect();
+    let accounts: Vec<Account> = mail.accounts_for_models()?.into_iter().filter(|a| only.is_none_or(|id| a.id == id)).collect();
     if accounts.is_empty() {
-        return Err("The mail account it reads is not in Demido any more".to_string().into());
+        return Err("The mail account it reads is not in Demido any more, or is kept from models".to_string().into());
     }
     let mut marks = serde_json::Map::new();
     let mut all: Vec<Summary> = Vec::new();
@@ -283,7 +283,7 @@ async fn mail(chat: &Chat, session: &str, only: Option<&str>, mark: Option<&Valu
 
 /// What a message says, without what it quotes of those before it. One that cannot be opened is still named.
 async fn text_of(mail: &Mail, m: &Summary) -> String {
-    let Ok(opened) = mail.open_message(&m.account, &m.folder, m.uid).await else { return String::new() };
+    let Ok(opened) = mail.open_message(&m.account, crate::email::In::of(m), m.uid).await else { return String::new() };
     let mut text = opened.text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('>')).collect::<Vec<_>>().join("\n");
     if !opened.files.is_empty() {
         text = format!("(Files with it: {})\n{text}", cut(&opened.files.join(", "), 200));
@@ -586,7 +586,7 @@ mod tests {
             date: Some(date),
             seen,
             size: 1,
-            flagged: false,
+            ..Summary::default()
         }
     }
 

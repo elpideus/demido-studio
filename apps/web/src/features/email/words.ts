@@ -4,11 +4,27 @@ import type { LucideIcon } from 'lucide-react'
 import { AlertOctagon, Archive, FileText, Folder as FolderIcon, Inbox, Mails, Send, Star, Tag, Trash2 } from 'lucide-react'
 import { longTime } from '@/ui/format'
 
-export interface Summary { account: string; folder: string; uid: number; from: string; to: string; cc: string; subject: string; date: number | null; seen: boolean; size: number; flagged: boolean }
-export interface Opened extends Summary { text: string; files: string[]; message_id: string | null; references: string[]; labels: string[]; reply_to?: string }
-export interface Folder { name: string; role: string | null }
-/** Where a message is: its number counts only within its folder. */
-export type At = Pick<Summary, 'account' | 'folder' | 'uid'>
+export interface Summary {
+  account: string; folder: string; uid: number
+  /** How its folder was numbered when it was listed: its number means it only together with this (DECISIONS Y27). */
+  validity?: number
+  from: string; to: string; cc: string; subject: string; date: number | null; seen: boolean; size: number; flagged: boolean
+  answered?: boolean; forwarded?: boolean; has_files?: boolean
+  /** The first words of its text. `null`: not known yet. */
+  preview?: string | null
+  /** Put off until then, and when it came back from that. */
+  snoozed_until?: number | null; back_at?: number | null
+  /** Those with the same one are a conversation. */
+  thread?: string | null
+}
+/** How to get off a mailing list: a page, or an address to write to. `at_once`: the page does it without being opened. */
+export interface Unsubscribe { page: string | null; mail: string | null; at_once: boolean }
+export interface Opened extends Summary { text: string; files: string[]; message_id: string | null; references: string[]; labels: string[]; reply_to?: string; /** It has a layout of its own (letter.tsx). */ layout?: boolean; unsubscribe?: Unsubscribe | null }
+/** `unseen`, `total`: how many are not read, and how many there are, as its server counts them. `delim`: what parts its name
+    from the folder it is in. */
+export interface Folder { name: string; role: string | null; unseen?: number | null; total?: number | null; delim?: string | null }
+/** Where a message is: its number counts only within its folder, as that was numbered. */
+export type At = Pick<Summary, 'account' | 'folder' | 'uid' | 'validity'>
 
 export const idOf = (m: At) => `${m.account}/${m.folder}/${m.uid}`
 /** The other way round. A folder's name may have strokes of its own. */
@@ -25,7 +41,9 @@ export const ROLES: Record<string, { label: string; icon: LucideIcon }> = {
   all: { label: 'All mail', icon: Mails }, drafts: { label: 'Drafts on the server', icon: FileText }, junk: { label: 'Junk', icon: AlertOctagon }, trash: { label: 'Trash', icon: Trash2 },
 }
 export const INBOX: Folder = { name: 'INBOX', role: 'inbox' }
-export const labelOf = (f: Folder) => (f.role && ROLES[f.role] ? ROLES[f.role]!.label : f.name.replace(/^\[(Gmail|Google Mail)\]\//, ''))
+export const labelOf = (f: Folder) => (f.role && ROLES[f.role] ? ROLES[f.role]!.label : (f.delim && f.delim !== '/' ? f.name.split(f.delim).join('/') : f.name).replace(/^\[(Gmail|Google Mail)\]\//, ''))
+/** A folder's own name, without those it is in. */
+export const lastName = (f: Folder) => (f.delim ? f.name.split(f.delim).at(-1)! : f.name)
 export const iconOf = (f: Folder, labels = false): LucideIcon => (f.role ? ROLES[f.role]?.icon : undefined) ?? (labels ? Tag : FolderIcon)
 /** Gmail's own labels begin with a stroke (`\Inbox`); the others are the person's. */
 export const labelName = (l: string) => (l.startsWith('\\') ? l.slice(1) : l)
@@ -34,7 +52,12 @@ export const labelName = (l: string) => (l.startsWith('\\') ? l.slice(1) : l)
 
 export const base = (account: string) => `/email/accounts/${encodeURIComponent(account)}`
 export const inFolder = (folder: string) => `?folder=${encodeURIComponent(folder)}`
-export const fileUrl = (m: At, n: number) => `/api/v1${base(m.account)}/messages/${m.uid}/files/${n}${inFolder(m.folder)}`
+/** A message by its number, and how its folder was numbered then: the core says so when that has changed since. */
+export const whereIn = (m: At) => `${inFolder(m.folder)}${m.validity ? `&validity=${m.validity}` : ''}`
+export const messagePath = (m: At, what = '') => `${base(m.account)}/messages/${m.uid}${what}${whereIn(m)}`
+export const fileUrl = (m: At, n: number) => `/api/v1${messagePath(m, `/files/${n}`)}`
+/** The whole message as it was sent. */
+export const sourceUrl = (m: At) => `/api/v1${messagePath(m, '/source')}`
 
 /* ───────── people ───────── */
 
@@ -55,6 +78,10 @@ export function people(line: string): Person[] {
     return { name: name!.replace(/^["']|["']$/g, '').replace(/\\(.)/g, '$1').trim(), address: address.trim() }
   })
 }
+/** Whether a mail can be sent to it, as far as its look tells. */
+export const isAddress = (text: string) => /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@.,;<>]{2,}$/.test(text.trim())
+/** Every address that is the person's, in these accounts. */
+export const ownOf = (...accounts: { address: string; also?: string[] }[]): Set<string> => new Set(accounts.flatMap((a) => [a.address, ...(a.also ?? [])]).map((a) => a.toLowerCase()))
 export const addressOf = (who: string) => people(who)[0]?.address ?? who.trim()
 /** Who it is, in as few words as say it: the name, or the address where there is none. */
 export const nameOf = (who: string) => { const p = people(who)[0]; return p ? p.name || p.address : '' }
@@ -66,31 +93,54 @@ export function namesOf(line: string, most = 2): string {
 /** As it is written in To: a name with a comma in it needs its quotes. */
 export const written = (p: Person) => (p.name ? `${/[,;<>"@]/.test(p.name) ? `"${p.name.replace(/"/g, '')}"` : p.name} <${p.address}>` : p.address)
 
+/** People as the line they are written in, each closed by a comma: the box they are typed in shows those as whole. */
+export const joined = (all: Person[]) => (all.length ? `${all.map(written).join(', ')}, ` : '')
+/** A line that was written before, whole: only its last one may still be half typed. */
+export const closed = (line: string) => { const all = people(line); return all.every((p) => isAddress(p.address)) ? joined(all) : line }
+
 /* ───────── answering ───────── */
 
 export const quote = (m: Opened) => `\n\nOn ${m.date ? longTime(m.date) : 'an earlier day'}, ${m.from} wrote:\n${m.text.split('\n').map((l) => `> ${l}`).join('\n')}`
 export const passedOn = (m: Opened) => `\n\n---------- Forwarded message ----------\nFrom: ${m.from}\nDate: ${m.date ? longTime(m.date) : 'not said'}\nSubject: ${m.subject}\nTo: ${m.to}\n\n${m.text}`
 export const re = (subject: string, mark: 'Re' | 'Fwd') => (new RegExp(`^${mark}:`, 'i').test(subject.trim()) ? subject : `${mark}: ${subject}`)
 
+/** What is put under a mail, by the convention every mail program knows: a line of two strokes and a space. */
+export const SIGNED = '\n\n-- \n'
+/** A text with another signature in the place of the one it has: above what it quotes, as answers are written. */
+export function signed(text: string, was: string, now: string): string {
+  const old = was.trim() ? SIGNED + was.trim() : '', next = now.trim() ? SIGNED + now.trim() : ''
+  if (old && text.includes(old)) return text.replace(old, () => next)
+  const at = text.search(QUOTED)
+  return at < 0 ? text.trimEnd() + next : text.slice(0, at) + next + text.slice(at)
+}
+/** Where what is quoted or passed on begins, in a mail that is being written. */
+export const QUOTED = /\n\n(On [^\n]* wrote:\n|---------- Forwarded message ----------\n)/
+
+/** What answering and passing on put before a subject, in the languages mail comes in. */
 const MARKS = /^\s*(?:(?:re|aw|sv|vs|antw|fwd?|wg|tr|rv|r|i)(?:\[\d+\])?\s*:\s*)+/i
-/** A subject to show: something is always said, also of an answer to a message that had none. */
 /** An account's name or address within a sentence or a menu: a very long one would be most of it. */
 export const calledIn = (label: string, most = 40) => ([...label].length > most ? `${[...label].slice(0, most - 1).join('').trimEnd()}…` : label)
+/** A subject to show: something is always said, also of an answer to a message that had none. */
 export const titleOf = (subject: string) => { const s = subject.trim(); return !s ? '(no subject)' : s.replace(MARKS, '').trim() ? s : `${s} (no subject)` }
-/** A subject without what answering and passing on put before it. */
-export const bare = (subject: string) => subject.replace(MARKS, '').replace(/\s+/g, ' ').trim().toLocaleLowerCase()
-
-/** The messages that belong with this one: the same subject, at least one of them an answer, and somebody in both besides the
-    person. The core does not say which conversation a listed message is of, so this is told by what they say. */
-export function together(m: Summary, pool: readonly Summary[], mine: ReadonlySet<string>): Summary[] {
-  const about = bare(m.subject)
-  if (!about) return []
-  const who = (x: Summary) => [x.from, x.to, x.cc].flatMap(people).map((p) => p.address.toLowerCase()).filter((a) => !mine.has(a))
-  const near = new Set(who(m))
-  const found = new Map<string, Summary>()
-  for (const x of pool) if (x.account === m.account && idOf(x) !== idOf(m) && bare(x.subject) === about && who(x).some((a) => near.has(a))) found.set(idOf(x), x)
-  const all = [...found.values()]
-  return [m, ...all].some((x) => MARKS.test(x.subject)) ? all.sort((a, b) => (a.date ?? 0) - (b.date ?? 0)) : []
+/** The rows of a list: each a message, or a conversation of several under the newest of them that is listed. */
+export interface Row { m: Summary; all: Summary[] }
+export function inRows(list: readonly Summary[], together: boolean): Row[] {
+  if (!together) return list.map((m) => ({ m, all: [m] }))
+  const rows: Row[] = [], of = new Map<string, Row>()
+  for (const m of list) {
+    const key = m.thread ? `${m.account}/${m.thread}` : null, had = key ? of.get(key) : undefined
+    if (had) { had.all.push(m); continue }
+    const row = { m, all: [m] }
+    rows.push(row)
+    if (key) of.set(key, row)
+  }
+  return rows
+}
+/** Who wrote in a conversation, the first first, each once: "Anna, Ben, you". */
+export function voices(all: readonly Summary[], mine: ReadonlySet<string>, most = 3): string {
+  const names = [...new Map([...all].sort((a, b) => (a.date ?? 0) - (b.date ?? 0)).map((m) => { const p = people(m.from)[0]; return [p?.address.toLowerCase() ?? '', p] as const })).entries()]
+    .map(([address, p]) => (mine.has(address) ? 'you' : (p?.name && !/@/.test(p.name) ? p.name.replace(/^.*,\s*/, '').split(/\s+/)[0]! : p?.name || p?.address) || '(no sender)'))
+  return names.length > most ? `${names[0]} … ${names.slice(-most + 1).join(', ')}` : names.join(', ')
 }
 
 /* ───────── a message's text ───────── */

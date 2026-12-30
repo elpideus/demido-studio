@@ -7,15 +7,17 @@ import { toast } from '@/data/toasts'
 import { useChoices, type Choice } from '@/desktop/change-this'
 import { Button, Icon, Select, Signal, Tip } from '@/ui'
 import { isSend } from '@/ui/keys'
+import { QUOTED, SIGNED } from './words'
 import type { Written } from './writing'
 
 /** The model asked last, kept in this browser. */
 const HELPER = 'demido.emailHelp'
 
-/** What the person writes, and what follows it that is not theirs to rewrite: the message answered, quoted, or
+/** What the person writes, and what follows it that is not to be rewritten: their signature, and the message answered or
     forwarded below (as `quote` and Forward put it). */
 export function ownPart(text: string): [string, string] {
-  const at = text.search(/\n\n(On [^\n]* wrote:\n|---------- Forwarded message ----------\n)/)
+  const quoted = text.search(QUOTED), own = quoted < 0 ? text : text.slice(0, quoted), sign = own.lastIndexOf(SIGNED)
+  const at = sign >= 0 ? sign : quoted
   return at < 0 ? [text, ''] : [text.slice(0, at), text.slice(at)]
 }
 
@@ -38,6 +40,8 @@ export function Helper({ c, onWritten, onClose }: { c: Written; onWritten: (give
   const [ask, setAsk] = useState('')
   const [busy, setBusy] = useState(false)
   const some = Boolean(ownPart(c.text)[0].trim())
+  // What is passed on is in the text already.
+  const about = c.answers?.how === 'reply' ? c.answers : null
   // Closed while the model writes: its words are not wanted any more.
   const here = useRef(true)
   useEffect(() => { here.current = true; return () => { here.current = false } }, [])
@@ -51,7 +55,7 @@ export function Helper({ c, onWritten, onClose }: { c: Written; onWritten: (give
       const done = await coreSend<{ text: string; model: string }>('POST', `/email/accounts/${encodeURIComponent(c.account)}/help`, {
         model: chosen.id, ask: how, to: c.to, subject: c.subject, text: own,
         // Written from another account, it still answers a message of this one.
-        of: c.about?.account ?? null, folder: c.about?.folder ?? null, uid: c.about?.uid ?? null,
+        of: about?.account ?? null, folder: about?.folder ?? null, uid: about?.uid ?? null, validity: about?.validity ?? null,
       })
       if (here.current) onWritten(c.text, `${done.text}${below}`, chosen.label)
     } catch (e) {
@@ -74,7 +78,7 @@ export function Helper({ c, onWritten, onClose }: { c: Written; onWritten: (give
         <span className="mail__gap" />
         <Select label="The model that writes" value={chosen?.id ?? ''} onChange={setModel} options={choices.map((m) => ({ value: m.id, label: m.label }))} />
       </div>
-      <p className="d-type-caption d-text-tertiary">{c.about ? 'It reads the message you answer, as someone else’s words. ' : ''}Nothing is sent: you read it first.</p>
+      <p className="d-type-caption d-text-tertiary">{about ? 'It reads the message you answer, as someone else’s words. ' : ''}Nothing is sent: you read it first.</p>
     </div>
   )
 }
