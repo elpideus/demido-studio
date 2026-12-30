@@ -438,8 +438,8 @@ mod tests {
         }
         assert_eq!(written("the call from +49 151 2345 6789 and 4915123456789@s.whatsapp.net ended"), "the call from [hidden] and [hidden] ended");
         assert_eq!(written(&format!("Read of {}: denied (os error 13)", inside("a b/c"))), "Read of [a path]: denied (os error 13)");
-        // Where Demido itself is, without the person's name.
-        assert_eq!(written(&format!("Files: {}", home.display())), format!("Files: {}", home.display().to_string().replacen(&person, "~", 1)));
+        // Where Demido itself is, without the person's name. (The Mac's folder for passing things has a name like a key's.)
+        assert_eq!(written(&format!("Files: {}", home.display())), format!("Files: {}", without_secrets(&home.display().to_string()).replacen(&person, "~", 1)));
         for plain in [
             "2026-12-30T01:02:03.456789Z  INFO Demido 0.1.0 is listening on http://127.0.0.1:7341",
             "error sending request for url (https://api.telegram.org/bot123456789:[hidden]/getUpdates)",

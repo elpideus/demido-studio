@@ -174,7 +174,7 @@ jobs:
         # Demido, and what they start has it from them, as what Demido starts does.
         run: |
           DEMIDO_EXPECT_NO_PROFILE=1 cargo test --manifest-path core/Cargo.toml --locked -p demido-core --lib a_browser_the_system_does_not_know
-          printf 'abi <abi/4.0>,\nprofile demido-tests "%s/core/target/debug/{,deps/}*" flags=(unconfined) {\n  userns,\n}\n' "$PWD" | sudo tee /etc/apparmor.d/demido-tests
+          printf 'abi <abi/4.0>,\nprofile demido-tests "%s/core/target/debug/**" flags=(unconfined) {\n  userns,\n}\n' "$PWD" | sudo tee /etc/apparmor.d/demido-tests
           sudo apparmor_parser -r -T -W /etc/apparmor.d/demido-tests
       - name: Tests
         run: cargo test --manifest-path core/Cargo.toml --locked
