@@ -25,23 +25,29 @@
     "linux": {
       "deb": {
         "depends": [
-          "bubblewrap"
-        ]
+          "bubblewrap",
+          "ca-certificates"
+        ],
+        "postInstallScript": "installer/postinst",
+        "preRemoveScript": "installer/prerm"
       },
       "rpm": {
         "depends": [
-          "bubblewrap"
+          "bubblewrap",
+          "ca-certificates"
         ]
       }
     },
     "windows": {
       "nsis": {
-        "installMode": "currentUser"
+        "installMode": "currentUser",
+        "installerHooks": "installer/hooks.nsh"
       }
     },
     "macOS": {
       "signingIdentity": "-",
-      "minimumSystemVersion": "11.0"
+      "minimumSystemVersion": "11.0",
+      "entitlements": "Entitlements.plist"
     },
     "publisher": "The Demido Studio authors"
   }

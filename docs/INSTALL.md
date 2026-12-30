@@ -71,6 +71,15 @@ chmod +x demido-studio-desktop-*-linux-x64.AppImage
 ./demido-studio-desktop-*-linux-x64.AppImage
 ```
 
+**Ubuntu 24.04 and later** let a program shut others in only when the system has a rule for it. The `.deb` brings that rule. For the
+server, add it yourself, once, and start Demido again; it allows this one program that one thing:
+
+```bash
+sudo ./demido sandbox allow
+```
+
+With the AppImage, Demido shows you the exact line to run when a model first needs it.
+
 ## The server
 
 Unpack the archive and start the program in it:
@@ -117,7 +126,8 @@ card) and a first model chosen for your computer. Nothing is downloaded before y
 
 ## Removing it
 
-Remove the app as you remove any other. Your conversations, models and settings stay, in one folder:
+Remove the app as you remove any other. On Windows the setup also offers to take away the sandbox's own user, if you set it up. Your
+conversations, models and settings stay, in one folder, unless you tick "Delete the application data" on Windows:
 
 | System | Folder |
 |---|---|

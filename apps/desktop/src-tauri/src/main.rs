@@ -78,13 +78,37 @@ fn core_program() -> PathBuf {
     if let Some(given) = std::env::var_os("DEMIDO_CORE") {
         return given.into();
     }
-    std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join(name))).filter(|p| p.is_file()).unwrap_or_else(|| PathBuf::from(name))
+    let beside = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join(name))).filter(|p| p.is_file()).unwrap_or_else(|| PathBuf::from(name));
+    // An AppImage is there only while this window is; the core goes on (F5). It keeps itself in Demido's folder and is
+    // started from there. When it cannot, there is no room for it to work either: it says so itself when it is started.
+    if std::env::var_os("APPIMAGE").is_none() {
+        return beside;
+    }
+    let kept = command(&beside).arg("keep-in-folder").stderr(Stdio::null()).output().ok().filter(|out| out.status.success());
+    kept.map(|out| PathBuf::from(String::from_utf8_lossy(&out.stdout).trim())).filter(|p| p.is_file()).unwrap_or(beside)
+}
+
+/// What starting an AppImage put in the environment for the window's sake names the image's own folder, which is gone when
+/// the window is closed. The core, and all it starts, gets the rest only.
+#[cfg(any(target_os = "linux", test))]
+fn without_the_image(image: &str, value: &str) -> Option<String> {
+    let left: Vec<&str> = value.split(':').filter(|part| !part.starts_with(image)).collect();
+    (left.iter().any(|part| !part.is_empty())).then(|| left.join(":"))
 }
 
 /// The program, with no console window of its own on Windows and nothing to read.
 pub(crate) fn command(program: &Path) -> Command {
     let mut c = Command::new(program);
     c.stdin(Stdio::null());
+    #[cfg(target_os = "linux")]
+    if let Some(image) = std::env::var("APPDIR").ok().filter(|dir| dir.len() > 1 && std::env::var_os("APPIMAGE").is_some()) {
+        for (name, value) in std::env::vars().filter(|(_, value)| value.contains(&image)) {
+            match without_the_image(&image, &value) {
+                Some(left) => c.env(name, left),
+                None => c.env_remove(name),
+            };
+        }
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -96,8 +120,11 @@ pub(crate) fn command(program: &Path) -> Command {
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// The installer's copy of the window's files, if this is an installed app.
+/// The installer's copy of the window's files, if this is an installed app. A core kept in Demido's folder has its own.
 fn ui_folder(app: &AppHandle) -> Option<PathBuf> {
+    if std::env::var_os("APPIMAGE").is_some() {
+        return None;
+    }
     app.path().resource_dir().ok().map(|d| d.join("ui")).filter(|d| d.join("index.html").is_file())
 }
 
@@ -422,6 +449,16 @@ mod tests {
         let s = Shell::new(PathBuf::new());
         *s.address.lock().unwrap() = address.map(str::to_string);
         s
+    }
+
+    /// The core outlives an AppImage's folder: nothing it is given may name it.
+    #[test]
+    fn the_core_is_given_nothing_that_names_the_images_folder() {
+        let image = "/tmp/.mount_DemidoX";
+        assert_eq!(without_the_image(image, "/tmp/.mount_DemidoX/usr/bin:/usr/local/bin:/usr/bin").as_deref(), Some("/usr/local/bin:/usr/bin"));
+        assert_eq!(without_the_image(image, "/tmp/.mount_DemidoX/usr/lib/gtk-3.0"), None);
+        assert_eq!(without_the_image(image, "/tmp/.mount_DemidoX/usr/share:"), None);
+        assert_eq!(without_the_image(image, "/home/me/bin").as_deref(), Some("/home/me/bin"));
     }
 
     #[test]

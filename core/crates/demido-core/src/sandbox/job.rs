@@ -5,13 +5,16 @@
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next};
-use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, TerminateJobObject};
+use windows_sys::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
+    TerminateJobObject,
+};
 use windows_sys::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
 
 /// What a process is started with so that it waits to be put into its job (`CREATE_SUSPENDED`).
 pub(super) const STARTED_WAITING: u32 = windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
 
-pub(super) struct Job(HANDLE);
+pub(crate) struct Job(HANDLE);
 
 // A job's handle may be used from any thread.
 unsafe impl Send for Job {}
@@ -38,8 +41,26 @@ impl Job {
         job
     }
 
+    /// Puts a program of Demido's own into a job that Windows ends with Demido, however that ends: the job's only handle is
+    /// this one, and closing it ends what is inside. `None` when it could not be made.
+    pub(crate) fn ends_with_us(process: HANDLE) -> Option<Job> {
+        // SAFETY: as in `holding`; the limits are plain data that outlive the call.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return None;
+            }
+            let job = Job(job);
+            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let size = std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
+            let held = SetInformationJobObject(job.0, JobObjectExtendedLimitInformation, &limits as *const _ as *const std::ffi::c_void, size) != 0 && AssignProcessToJobObject(job.0, process) != 0;
+            held.then_some(job)
+        }
+    }
+
     /// Ends everything in the job.
-    pub(super) fn end(&self) {
+    pub(crate) fn end(&self) {
         // SAFETY: the handle is this job's, open until Drop.
         unsafe {
             TerminateJobObject(self.0, 1);
@@ -49,7 +70,8 @@ impl Job {
 
 impl Drop for Job {
     fn drop(&mut self) {
-        // SAFETY: the handle is this job's, and is closed once. What is in the job goes on running.
+        // SAFETY: the handle is this job's, and is closed once. What is in the job goes on running, unless the job was made
+        // to end with it (`ends_with_us`).
         unsafe {
             CloseHandle(self.0);
         }

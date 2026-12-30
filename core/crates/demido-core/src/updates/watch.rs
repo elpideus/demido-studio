@@ -72,8 +72,9 @@ pub fn on_its_own(program: &Path, args: &[String]) -> Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
-        command.creation_flags(0x0000_0008 | 0x0000_0200 | 0x0800_0000);
+        // CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW. Not DETACHED_PROCESS: with no console at all, Windows would open a
+        // window for each program the server starts (the model runtime, the voice engine). They share this hidden one.
+        command.creation_flags(0x0000_0200 | 0x0800_0000);
     }
     command
 }

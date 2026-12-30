@@ -1,0 +1,7 @@
+#!/bin/sh
+# Before the package is removed: the profile `demido sandbox allow` wrote goes with it.
+set -e
+if [ "$1" = remove ] && [ -f /etc/apparmor.d/demido ]; then
+  apparmor_parser -R /etc/apparmor.d/demido 2>/dev/null || true
+  rm -f /etc/apparmor.d/demido
+fi

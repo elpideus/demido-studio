@@ -282,6 +282,14 @@ fn only_a_server_of_its_own_folder_with_the_key_updates_itself() {
     // The desktop app's core: no window's files beside it.
     std::fs::create_dir_all(home.join("app")).unwrap();
     assert_eq!(updates(home.join("app/demido"), Some("k")).how().0, "desktop");
+    // On Windows the window's files are beside it, and the app's own program; out of an AppImage, a mark says whose it is.
+    for (place, beside) in [("windows", if cfg!(windows) { "demido-desktop.exe" } else { "demido-desktop" }), ("kept", OF_THE_APP)] {
+        std::fs::create_dir_all(home.join(place).join("ui")).unwrap();
+        std::fs::write(home.join(place).join("ui/index.html"), "").unwrap();
+        assert_eq!(updates(home.join(place).join("demido"), Some("k")).how().0, "itself");
+        std::fs::write(home.join(place).join(beside), "").unwrap();
+        assert_eq!(updates(home.join(place).join("demido"), Some("k")).how().0, "desktop", "{place}");
+    }
     // Without the key.
     assert_eq!(updates(home.join("app/demido"), None).how().0, "unsigned");
 }

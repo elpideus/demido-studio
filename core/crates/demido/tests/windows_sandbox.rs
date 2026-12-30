@@ -120,4 +120,16 @@ async fn a_program_runs_as_the_sandboxes_own_user_and_changes_nothing_outside_it
     assert_eq!(windows::owner_of(&folder.join("made.txt")).as_deref(), Some(me.as_str()));
     let entries = std::process::Command::new("icacls").arg(&folder).output().unwrap();
     assert!(!String::from_utf8_lossy(&entries.stdout).contains("DemidoSandbox"), "{}", String::from_utf8_lossy(&entries.stdout));
+
+    // Taken off this computer (F53): no user, no rules, no place, and it is no sandbox any more.
+    windows::remove().expect("removed, as the administrator the checks' machine runs as");
+    let said = |script: &str| {
+        String::from_utf8_lossy(&std::process::Command::new("powershell").args(["-NoProfile", "-Command", script]).env_remove("PSModulePath").output().unwrap().stdout).trim().to_string()
+    };
+    assert_eq!(said("(Get-LocalUser | Where-Object Name -eq 'DemidoSandbox' | Measure-Object).Count"), "0");
+    assert_eq!(said("(Get-NetFirewallRule | Where-Object Name -like 'DemidoSandbox*' | Measure-Object).Count"), "0");
+    assert!(!windows::place().exists());
+    assert_eq!(Sandbox::find_for(&home, Some(PathBuf::from(env!("CARGO_BIN_EXE_demido")))).kind, "none");
+    // Once more: nothing there is nothing wrong.
+    windows::remove().unwrap();
 }

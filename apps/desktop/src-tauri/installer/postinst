@@ -1,0 +1,7 @@
+#!/bin/sh
+# After the package is installed on Debian or Ubuntu (DECISIONS F53). Ubuntu, since 24.04, lets a program make its sandbox
+# only when it has a profile: Demido writes its own. Anywhere else this does nothing.
+set -e
+if [ "$1" = configure ]; then
+  /usr/bin/demido sandbox allow || true
+fi

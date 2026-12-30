@@ -764,6 +764,55 @@ const WFP_FILTERS: [windows_sys::core::GUID; 4] = [
     windows_sys::core::GUID::from_u128(0x4c7e_2f41_9b3a_4d6e_8a0f_d3e1_6b9c_2a5b),
 ];
 
+/// The Windows Filtering Platform's word for what it refused.
+fn refused(what: &str, code: u32) -> String {
+    format!("The Windows Filtering Platform refused {what} (error {code:#x}).")
+}
+
+/// Takes Demido's filters away and has `new` put others there, all of it or nothing. As an administrator.
+fn filters_as(new: impl FnOnce(HANDLE) -> Result<(), String>) -> Result<(), String> {
+    use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::*;
+
+    let mut engine: HANDLE = std::ptr::null_mut();
+    // SAFETY: the local engine, Windows's own authentication; the handle is closed below.
+    let opened = unsafe { FwpmEngineOpen0(std::ptr::null(), windows_sys::Win32::System::Rpc::RPC_C_AUTHN_WINNT, std::ptr::null(), std::ptr::null(), &mut engine) };
+    if opened != ERROR_SUCCESS {
+        return Err(format!("The Windows Filtering Platform could not be opened (error {opened:#x}): is this an administrator?"));
+    }
+    struct Engine(HANDLE);
+    impl Drop for Engine {
+        fn drop(&mut self) {
+            // SAFETY: opened by FwpmEngineOpen0, closed once.
+            unsafe { FwpmEngineClose0(self.0) };
+        }
+    }
+    let engine = Engine(engine);
+    // SAFETY: an open engine.
+    let began = unsafe { FwpmTransactionBegin0(engine.0, 0) };
+    if began != ERROR_SUCCESS {
+        return Err(refused("to begin", began));
+    }
+    // What an earlier setup left, if anything.
+    for key in &WFP_FILTERS {
+        // SAFETY: an open engine and a key; not found is fine.
+        unsafe { FwpmFilterDeleteByKey0(engine.0, key) };
+    }
+    // SAFETY: as above.
+    unsafe { FwpmSubLayerDeleteByKey0(engine.0, &WFP_SUBLAYER) };
+    match new(engine.0) {
+        Ok(()) => {
+            // SAFETY: an open engine with a transaction under way.
+            let committed = unsafe { FwpmTransactionCommit0(engine.0) };
+            if committed != ERROR_SUCCESS { Err(refused("to keep the filters", committed)) } else { Ok(()) }
+        }
+        Err(e) => {
+            // SAFETY: as above.
+            unsafe { FwpmTransactionAbort0(engine.0) };
+            Err(e)
+        }
+    }
+}
+
 /// Every TCP or UDP connection the sandbox's user makes or accepts is blocked by the Windows Filtering Platform itself, which
 /// the firewall is built on: Windows Firewall's rules leave loopback alone (research note 29: a block rule did not
 /// stop the user reaching a server on 127.0.0.1), a filter does not. Four filters (connecting and accepting, IPv4
@@ -790,35 +839,7 @@ pub fn shut_every_connection(user_sid: &str) -> Result<(), String> {
     let _freed = Freed(sd);
     let mut blob = FWP_BYTE_BLOB { size: sd_size, data: sd as *mut u8 };
 
-    let mut engine: HANDLE = std::ptr::null_mut();
-    // SAFETY: the local engine, Windows's own authentication; the handle is closed below.
-    let opened = unsafe { FwpmEngineOpen0(std::ptr::null(), windows_sys::Win32::System::Rpc::RPC_C_AUTHN_WINNT, std::ptr::null(), std::ptr::null(), &mut engine) };
-    if opened != ERROR_SUCCESS {
-        return Err(format!("The Windows Filtering Platform could not be opened (error {opened:#x}): is this an administrator?"));
-    }
-    struct Engine(HANDLE);
-    impl Drop for Engine {
-        fn drop(&mut self) {
-            // SAFETY: opened by FwpmEngineOpen0, closed once.
-            unsafe { FwpmEngineClose0(self.0) };
-        }
-    }
-    let engine = Engine(engine);
-    let failed = |what: &str, code: u32| format!("The Windows Filtering Platform refused {what} (error {code:#x}).");
-    // SAFETY: an open engine.
-    let began = unsafe { FwpmTransactionBegin0(engine.0, 0) };
-    if began != ERROR_SUCCESS {
-        return Err(failed("to begin", began));
-    }
-    let mut all = || -> Result<(), String> {
-        // What an earlier setup left, if anything.
-        for key in &WFP_FILTERS {
-            // SAFETY: an open engine and a key; not found is fine.
-            unsafe { FwpmFilterDeleteByKey0(engine.0, key) };
-        }
-        // SAFETY: as above.
-        unsafe { FwpmSubLayerDeleteByKey0(engine.0, &WFP_SUBLAYER) };
-
+    filters_as(|engine| {
         let (mut name, mut about) = (wide("Demido Studio sandbox"), wide("The programs a model runs: no TCP or UDP connection at all, this computer's own included."));
         // SAFETY: plain data; every pointer set below outlives the call that reads it.
         let mut sublayer: FWPM_SUBLAYER0 = unsafe { std::mem::zeroed() };
@@ -827,9 +848,9 @@ pub fn shut_every_connection(user_sid: &str) -> Result<(), String> {
         sublayer.flags = FWPM_SUBLAYER_FLAG_PERSISTENT;
         sublayer.weight = u16::MAX;
         // SAFETY: a filled sublayer, and no descriptor of its own (the default).
-        let added = unsafe { FwpmSubLayerAdd0(engine.0, &sublayer, std::ptr::null_mut()) };
+        let added = unsafe { FwpmSubLayerAdd0(engine, &sublayer, std::ptr::null_mut()) };
         if added != ERROR_SUCCESS {
-            return Err(failed("Demido's sublayer", added));
+            return Err(refused("Demido's sublayer", added));
         }
         let layers = [FWPM_LAYER_ALE_AUTH_CONNECT_V4, FWPM_LAYER_ALE_AUTH_CONNECT_V6, FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4, FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6];
         for (key, layer) in WFP_FILTERS.iter().zip(layers) {
@@ -861,25 +882,13 @@ pub fn shut_every_connection(user_sid: &str) -> Result<(), String> {
             filter.filterCondition = conditions.as_mut_ptr();
             filter.action.r#type = FWP_ACTION_BLOCK;
             // SAFETY: a filled filter whose pointers (condition, blob, names) live until the call returns.
-            let added = unsafe { FwpmFilterAdd0(engine.0, &filter, std::ptr::null_mut(), std::ptr::null_mut()) };
+            let added = unsafe { FwpmFilterAdd0(engine, &filter, std::ptr::null_mut(), std::ptr::null_mut()) };
             if added != ERROR_SUCCESS {
-                return Err(failed("a filter", added));
+                return Err(refused("a filter", added));
             }
         }
         Ok(())
-    };
-    match all() {
-        Ok(()) => {
-            // SAFETY: an open engine with a transaction under way.
-            let committed = unsafe { FwpmTransactionCommit0(engine.0) };
-            if committed != ERROR_SUCCESS { Err(failed("to keep the filters", committed)) } else { Ok(()) }
-        }
-        Err(e) => {
-            // SAFETY: as above.
-            unsafe { FwpmTransactionAbort0(engine.0) };
-            Err(e)
-        }
-    }
+    })
 }
 
 // ---------- demido sandbox-setup, once, as an administrator ----------
@@ -912,15 +921,13 @@ New-NetFirewallRule -Name 'DemidoSandboxIn' -DisplayName 'Demido Studio sandbox:
 "SID=$sid"
 "#;
 
-/// Sets the sandbox up, for the person whose SID is `person`, keeping what it made in their Demido folder.
-/// Runs as an administrator, which may be someone other than the person.
-pub fn setup(home: &Path, person: &str) -> Result<(), String> {
+/// Runs a script in Windows PowerShell, with `given` on its standard input, and gives back what it printed; or its first
+/// words of what went wrong.
+fn powershell(script: &str, given: Option<&str>) -> Result<String, String> {
     use std::io::Write;
-    let password = format!("{}{}aZ7!", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
     let system = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-    let powershell = system.join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-    let mut child = std::process::Command::new(&powershell)
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", SETUP])
+    let mut child = std::process::Command::new(system.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
         // Started from PowerShell 7, the variable names 7's modules, which Windows PowerShell cannot load
         // ("ConvertTo-SecureString was found in the module …, but the module could not be loaded").
         .env_remove("PSModulePath")
@@ -929,15 +936,56 @@ pub fn setup(home: &Path, person: &str) -> Result<(), String> {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| format!("PowerShell could not be started: {e}"))?;
-    if let Some(mut input) = child.stdin.take() {
-        let _ = writeln!(input, "{password}");
+    if let (Some(mut input), Some(given)) = (child.stdin.take(), given) {
+        let _ = writeln!(input, "{given}");
     }
     let out = child.wait_with_output().map_err(|e| format!("PowerShell did not finish: {e}"))?;
     if !out.status.success() {
         let said = String::from_utf8_lossy(&out.stderr);
         return Err(said.trim().lines().find(|l| !l.trim().is_empty()).unwrap_or("PowerShell failed without saying why").trim().to_string());
     }
-    let printed = String::from_utf8_lossy(&out.stdout);
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// What setup made, taken away: the user with its profile, the firewall's rules, and its line off the sign-in screen.
+const REMOVE: &str = r#"
+$ErrorActionPreference = 'Stop'
+$name = 'DemidoSandbox'
+foreach ($rule in 'DemidoSandboxOut', 'DemidoSandboxIn') { Remove-NetFirewallRule -Name $rule -ErrorAction SilentlyContinue }
+$list = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon\SpecialAccounts\UserList'
+Remove-ItemProperty $list -Name $name -ErrorAction SilentlyContinue
+$user = Get-LocalUser -Name $name -ErrorAction SilentlyContinue
+if ($user) {
+  Get-CimInstance Win32_UserProfile -Filter "SID='$($user.SID.Value)'" -ErrorAction SilentlyContinue | Remove-CimInstance -ErrorAction SilentlyContinue
+  Remove-LocalUser -Name $name
+}
+"#;
+
+/// Takes the sandbox off this computer: its user, its rules, its place. Runs as an administrator.
+pub fn remove() -> Result<(), String> {
+    powershell(REMOVE, None)?;
+    filters_as(|_| Ok(()))?;
+    match std::fs::remove_dir_all(place()) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{} could not be removed: {e}", place().display())),
+        _ => Ok(()),
+    }
+}
+
+/// As `start_setup`, the other way: the person's folders are given back first, and what Demido kept of the sandbox goes last.
+pub fn start_removal(home: &Path) -> Result<(), String> {
+    for folder in kept_out(home) {
+        let_back_in(home, &folder)?;
+    }
+    as_administrator(home, "sandbox-setup --remove", "removed")?;
+    let _ = std::fs::remove_file(kept_path(home));
+    Ok(())
+}
+
+/// Sets the sandbox up, for the person whose SID is `person`, keeping what it made in their Demido folder.
+/// Runs as an administrator, which may be someone other than the person.
+pub fn setup(home: &Path, person: &str) -> Result<(), String> {
+    let password = format!("{}{}aZ7!", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
+    let printed = powershell(SETUP, Some(&password))?;
     let sid = printed.lines().find_map(|l| l.trim().strip_prefix("SID=")).ok_or("the user was made, and its SID could not be read")?.to_string();
     // Loopback too, which the firewall's rules leave alone (IDEAS 148). Without it, no sandbox.
     shut_every_connection(&sid)?;
@@ -961,13 +1009,20 @@ pub fn setup(home: &Path, person: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Starts setup as an administrator: Windows asks the person (or someone who may) first. Waits for it.
+/// Starts setup as an administrator, and sees that it left what is needed.
 pub fn start_setup(home: &Path) -> Result<(), String> {
+    as_administrator(home, "sandbox-setup", "set up")?;
+    ready(home).map(|_| ())
+}
+
+/// Starts one of this program's commands as an administrator: Windows asks the person (or someone who may) first. Waits for
+/// it. `done`: what the sandbox is after it, in the words of a failure.
+fn as_administrator(home: &Path, command: &str, done: &str) -> Result<(), String> {
     use windows_sys::Win32::UI::Shell::{SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
     let me = std::env::current_exe().map_err(|e| format!("this program cannot be found: {e}"))?;
     let failed = home.join("sandbox").join("setup-failed.txt");
     let _ = std::fs::remove_file(&failed);
-    let parameters = format!("sandbox-setup --home \"{}\" --for {}", home.display(), own_sid()?);
+    let parameters = format!("{command} --home \"{}\" --for {}", home.display(), own_sid()?);
     let (verb, file, parameters) = (wide("runas"), wide(&me), wide(parameters));
     // SAFETY: the strings outlive the call; the process handle is closed by Handle.
     unsafe {
@@ -981,9 +1036,9 @@ pub fn start_setup(home: &Path) -> Result<(), String> {
         if ShellExecuteExW(&mut info) == 0 {
             const ERROR_CANCELLED: u32 = 1223;
             return Err(if GetLastError() == ERROR_CANCELLED {
-                "Windows asked for an administrator, and was told no: the sandbox was not set up.".into()
+                format!("Windows asked for an administrator, and was told no: the sandbox was not {done}.")
             } else {
-                last_error("Starting the sandbox's setup")
+                last_error("Starting it as an administrator")
             });
         }
         let process = Handle(info.hProcess);
@@ -991,16 +1046,16 @@ pub fn start_setup(home: &Path) -> Result<(), String> {
         let mut code = 1u32;
         GetExitCodeProcess(process.0, &mut code);
         if code != 0 {
-            return Err(std::fs::read_to_string(&failed).unwrap_or_else(|_| format!("The sandbox's setup failed (exit code {code}).")));
+            return Err(std::fs::read_to_string(&failed).unwrap_or_else(|_| format!("The sandbox was not {done} (exit code {code}).")));
         }
     }
-    ready(home).map(|_| ())
+    Ok(())
 }
 
 /// `demido sandbox-setup`'s own end: what went wrong is left where `start_setup` reads it, since nobody sees
 /// this program's output.
-pub fn setup_and_tell(home: &Path, person: &str) -> i32 {
-    match setup(home, person) {
+pub fn setup_and_tell(home: &Path, person: &str, remove_it: bool) -> i32 {
+    match if remove_it { remove() } else { setup(home, person) } {
         Ok(()) => 0,
         Err(why) => {
             let _ = std::fs::create_dir_all(home.join("sandbox"));

@@ -32,7 +32,7 @@ use super::orders::Reply;
 use super::{Heard, Line, NewChat, Order, ReadTo, Step};
 use crate::{Error, Result};
 
-const NAME: &str = if cfg!(windows) { "demido-whatsapp.exe" } else { "demido-whatsapp" };
+pub(crate) const NAME: &str = if cfg!(windows) { "demido-whatsapp.exe" } else { "demido-whatsapp" };
 
 /// Where the helper is: beside the `demido` program; in a development build, also in its own workspace's build.
 pub fn helper_beside(exe: Option<PathBuf>) -> Option<PathBuf> {

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- What the signed app and the core inside it may do under macOS's hardened runtime (DECISIONS F53), which refuses all of it
+     otherwise, whatever Info.plist says. None of these needs a paid certificate.
+     - The microphone and the camera: voice mode, dictation, calls. macOS still asks the person.
+     - Programs made while running: the window's own scripts, and WASM tools, which Wasmtime compiles. -->
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.device.audio-input</key>
+	<true/>
+	<key>com.apple.security.device.camera</key>
+	<true/>
+	<key>com.apple.security.cs.allow-jit</key>
+	<true/>
+	<key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+	<true/>
+</dict>
+</plist>

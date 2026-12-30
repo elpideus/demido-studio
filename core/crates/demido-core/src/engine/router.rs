@@ -59,35 +59,62 @@ impl Launcher for ProcessLauncher {
         let mut command = crate::runtime::command(&plan.root, &plan.server, &plan.lib_dirs);
         command.args(&plan.args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         let child = command.spawn().map_err(|e| Error::Other(format!("The model runtime could not be started: {e}")))?;
-        Ok(Box::new(Process(child)))
+        #[cfg(windows)]
+        let job = {
+            use std::os::windows::io::AsRawHandle;
+            crate::sandbox::job::Job::ends_with_us(child.as_raw_handle() as _)
+        };
+        Ok(Box::new(Process {
+            child,
+            #[cfg(windows)]
+            job,
+        }))
     }
 }
 
-struct Process(std::process::Child);
+struct Process {
+    child: std::process::Child,
+    /// The runtime and the model processes it starts: Windows ends them with Demido, so that a crash leaves none holding
+    /// the graphics card.
+    #[cfg(windows)]
+    job: Option<crate::sandbox::job::Job>,
+}
 
 impl Running for Process {
     fn alive(&mut self) -> bool {
-        matches!(self.0.try_wait(), Ok(None))
+        matches!(self.child.try_wait(), Ok(None))
     }
 
+    /// Asked, not killed: the router ends its own model processes when it is asked to end. Windows has no such request for a
+    /// program without a window: there the router is ended with everything it started, once its models were unloaded.
+    #[cfg(unix)]
     fn stop(&mut self) {
         if !self.alive() {
             return;
         }
-        // Asked, not killed: the router ends its own model processes when it is asked to end.
-        ask_to_end(self.0.id());
+        ask_to_end(self.child.id());
         let until = Instant::now() + Duration::from_secs(5);
         while self.alive() && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(25));
         }
         if self.alive() {
-            self.0.kill().ok();
+            self.child.kill().ok();
         }
-        self.0.wait().ok();
+        self.child.wait().ok();
+    }
+
+    #[cfg(not(unix))]
+    fn stop(&mut self) {
+        #[cfg(windows)]
+        if let Some(job) = &self.job {
+            job.end();
+        }
+        self.child.kill().ok();
+        self.child.wait().ok();
     }
 
     fn pid(&self) -> Option<u32> {
-        Some(self.0.id())
+        Some(self.child.id())
     }
 }
 
@@ -97,23 +124,18 @@ impl Drop for Process {
     }
 }
 
-/// Asks a process to end and lets it tidy up (SIGTERM). Windows has no such request for a program without a
-/// window; there the caller ends it the hard way, after its models were unloaded one by one.
+/// Asks a process to end and lets it tidy up (SIGTERM).
+#[cfg(unix)]
 fn ask_to_end(pid: u32) {
-    #[cfg(unix)]
-    {
-        let _ = std::process::Command::new("kill").args(["-TERM", &pid.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status();
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pid;
-    }
+    let _ = std::process::Command::new("kill").args(["-TERM", &pid.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status();
 }
 
 /// Ends a router that an earlier Demido left running (it was killed, or crashed), so it stops holding memory.
-/// Only a process that is named in the note and really is the runtime's program is touched.
+/// Only a process that is named in the note and really is the runtime's program is touched. On Windows none is left: it ended
+/// with that Demido.
 pub(super) fn end_leftover(work: &Path) {
     let note = work.join(NOTE);
+    #[cfg_attr(not(unix), expect(unused_variables))]
     let Some(pid) = std::fs::read(&note).ok().and_then(|text| serde_json::from_slice::<Value>(&text).ok()).and_then(|v| v["pid"].as_u64()) else { return };
     #[cfg(unix)]
     {
@@ -122,10 +144,6 @@ pub(super) fn end_leftover(work: &Path) {
             tracing::warn!("A model runtime from an earlier run was still there (process {pid}). Ending it.");
             ask_to_end(pid as u32);
         }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pid; // Not built for Windows.
     }
     std::fs::remove_file(note).ok();
 }

@@ -79,6 +79,7 @@ pub mod search_all;
 pub mod servers;
 pub mod sessions;
 pub mod settings;
+pub mod settled;
 pub mod sight;
 pub mod signin;
 pub mod spawn;

@@ -125,13 +125,13 @@ jobs:
           cmp tools/word-count/package/tool.wasm "$RUNNER_TEMP/tool.wasm"
       - name: A sandbox, so that the sandbox is tested (Linux)
         if: runner.os == 'Linux'
-        # bubblewrap is what Demido shuts a program in. Ubuntu (since 24.04) does not let ordinary programs make the
-        # namespaces it needs unless told to; a person's own computer is asked the same once, by the installer.
+        # bubblewrap is what Demido shuts a program in, under the rules this Ubuntu has of its own: nothing is switched off for
+        # it here that a person would have to switch off too (DECISIONS F53).
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq bubblewrap
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bwrap --version
+          sysctl kernel.apparmor_restrict_unprivileged_userns || true
           echo "DEMIDO_EXPECT_SANDBOX=1" >> "$GITHUB_ENV"
       - name: A sandbox, so that the sandbox is tested (macOS)
         if: runner.os == 'macOS'

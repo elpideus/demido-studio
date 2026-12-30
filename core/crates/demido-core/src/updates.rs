@@ -269,6 +269,10 @@ impl Server for NoServer {
     }
 }
 
+/// The file beside a core the desktop app put in Demido's folder (out of an AppImage, which is gone once the app is closed):
+/// it is the app's, and updated with it.
+pub const OF_THE_APP: &str = "of-the-desktop-app";
+
 /// What a version says of itself when it is tried. An interface between versions: every later Demido answers `update
 /// --trial` with it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -406,7 +410,9 @@ impl Updates {
         if self.key.is_none() {
             return ("unsigned", Some("This build was made without the project's release key, so it cannot check what it would install, and installs nothing.".into()));
         }
-        if !folder.join("ui").join("index.html").is_file() {
+        // On Windows the window's files are beside the app's core too, as they are beside a server of its own.
+        let app = folder.join(if cfg!(windows) { "demido-desktop.exe" } else { "demido-desktop" });
+        if app.is_file() || folder.join(OF_THE_APP).is_file() || !folder.join("ui").join("index.html").is_file() {
             return ("desktop", Some("The desktop app updates Demido, with itself: from its tray.".into()));
         }
         // It can only replace what it may write.

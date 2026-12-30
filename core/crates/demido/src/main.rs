@@ -128,6 +128,9 @@ enum Command {
         /// The SID of the person it is set up for.
         #[arg(long = "for")]
         person: String,
+        /// Take what setup made off this computer instead.
+        #[arg(long)]
+        remove: bool,
     },
     /// Runs a command in the sandbox on Windows, as the person: what the server starts for each command.
     #[command(name = "sandbox-launch", hide = true)]
@@ -140,6 +143,10 @@ enum Command {
         #[arg(long)]
         script: String,
     },
+    /// Keeps this program and its window in Demido's folder and says where: what the desktop app asks when it runs from an
+    /// AppImage, which is gone once it is closed, while the server goes on.
+    #[command(name = "keep-in-folder", hide = true)]
+    KeepInFolder,
     /// Starts a command as the sandbox's user, with a write-restricted token: what `sandbox-launch` starts.
     #[command(name = "sandbox-runner", hide = true)]
     SandboxRunner {
@@ -279,8 +286,8 @@ enum Command {
         /// `off` or `on`. The changes stay, listed in the Changes window.
         what: String,
     },
-    /// The sandbox's reach into your other folders, on Windows (IDEAS 147). On Linux and macOS a program sees
-    /// only its session's folder already.
+    /// The sandbox the programs of a model run in: allow it where Ubuntu does not, and on Windows its reach into your other
+    /// folders (IDEAS 147) and taking it away. On Linux and macOS a program sees only its session's folder already.
     Sandbox {
         #[command(subcommand)]
         command: SandboxCommand,
@@ -773,6 +780,15 @@ enum SandboxCommand {
     LetIn { folder: PathBuf },
     /// The folders kept from the sandbox.
     KeptOut,
+    /// Take the sandbox off this Windows computer: the user Demido made for it, its firewall rules and its folder. Windows
+    /// asks for an administrator. Programs of a model then have no sandbox, until it is set up again.
+    Remove {
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Let this Demido make its sandbox on Ubuntu 24.04 and later, which allow that only to programs they know: writes a
+    /// small AppArmor profile for this program. Run it once with sudo.
+    Allow,
 }
 
 #[derive(Subcommand)]
@@ -976,6 +992,20 @@ fn main() -> ExitCode {
 const ROOM: usize = 8 * 1024 * 1024;
 
 async fn async_main(cli: Cli) -> ExitCode {
+    // As root, when the desktop app is installed: root gets no folder of Demido's for it.
+    #[cfg(target_os = "linux")]
+    if let Command::Sandbox { command: SandboxCommand::Allow } = cli.command {
+        return match std::env::current_exe().map_err(|e| e.to_string()).and_then(|me| demido_core::sandbox::allow(&me)) {
+            Ok(done) => {
+                println!("{done}");
+                ExitCode::SUCCESS
+            }
+            Err(why) => {
+                eprintln!("demido: {why}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if matches!(cli.command, Command::SandboxSetup { .. } | Command::SandboxLaunch { .. } | Command::SandboxRunner { .. }) {
         sandbox_command(cli.command);
     }
@@ -1004,7 +1034,7 @@ fn sandbox_command(command: Command) -> ! {
     {
         use demido_core::sandbox::windows;
         let ended = match command {
-            Command::SandboxSetup { home, person } => std::process::exit(windows::setup_and_tell(&home, &person)),
+            Command::SandboxSetup { home, person, remove } => std::process::exit(windows::setup_and_tell(&home, &person, remove)),
             Command::SandboxLaunch { home, folder, script } => windows::unhex(&script).map(|s| String::from_utf8_lossy(&s).into_owned()).and_then(|script| windows::launch(&home, &folder, &script)),
             Command::SandboxRunner { sid, script } => windows::unhex(&script).map(|s| String::from_utf8_lossy(&s).into_owned()).and_then(|script| windows::run_restricted(&sid, &script)),
             _ => Err("not a sandbox command".into()),
@@ -1303,6 +1333,10 @@ async fn run(cli: Cli) -> Result<()> {
             } else {
                 update(&paths, check, yes, without_waiting, announcement, json).await?;
             }
+        }
+        Command::KeepInFolder => {
+            let ui = demido_core::ui::Ui::find(None).dir.context("the window's files are not with this program")?;
+            println!("{}", demido_core::settled::keep(paths.home(), &std::env::current_exe()?, &ui)?.display());
         }
         Command::Restart => start_again(&paths)?,
         Command::Stop { when_idle } => {
@@ -2144,7 +2178,7 @@ fn sandbox_folders(paths: &Paths, command: SandboxCommand) -> Result<()> {
     #[cfg(not(windows))]
     {
         let _ = (paths, command);
-        println!("Only on Windows: on Linux and macOS a program a model runs sees only its session's folder already.");
+        println!("Not on this system: a program a model runs sees only its session's folder here already.");
         Ok(())
     }
     #[cfg(windows)]
@@ -2152,6 +2186,12 @@ fn sandbox_folders(paths: &Paths, command: SandboxCommand) -> Result<()> {
         use demido_core::sandbox::windows;
         let home = paths.home();
         match command {
+            SandboxCommand::Allow => println!("Only on Linux. On Windows the sandbox is set up from Demido's settings."),
+            SandboxCommand::Remove { yes: false } => println!("This takes the user {}, its firewall rules and its folder off this computer. To do it: demido sandbox remove --yes", windows::USER),
+            SandboxCommand::Remove { yes: true } => {
+                windows::start_removal(home).map_err(|e| anyhow!(e))?;
+                println!("The sandbox is off this computer.");
+            }
             SandboxCommand::KeptOut => {
                 let list = windows::kept_out(home);
                 if list.is_empty() {
