@@ -32,7 +32,7 @@ use super::history::is_channel;
 use super::orders::{Reply, given_up};
 use super::sends::{Like, Look, not_found_again, nth_random_id};
 use super::{Heard, Line, NewChat};
-use crate::{Error, Result};
+use crate::{Error, Result, refused};
 
 pub fn chat_id(peer: PeerId) -> String {
     peer.bot_api_dialog_id_unchecked().to_string()
@@ -43,8 +43,11 @@ pub(super) fn net<E: std::fmt::Display + 'static>(e: E) -> Error {
     match asked.and_then(too_fast) {
         Some(wait) => Error::too_fast("Telegram", wait),
         // It said nothing: the connection broke, or never came to be.
-        None if matches!(asked, Some(InvocationError::Io(_) | InvocationError::Transport(_) | InvocationError::Dropped(_))) => Error::Net(format!("Telegram could not be reached ({e}).")),
-        None => Error::Net(format!("Telegram said no ({e}).")),
+        None => Error::Net(match asked {
+            Some(InvocationError::Rpc(r)) => refused::telegram(&r.name, r.code),
+            Some(e @ (InvocationError::Io(_) | InvocationError::Transport(_) | InvocationError::Dropped(_))) => return refused::not_reached("Telegram", e),
+            _ => refused::telegram(&e.to_string(), 0),
+        }),
     }
 }
 
@@ -68,9 +71,7 @@ fn went_or_not(e: InvocationError) -> Error {
     match e {
         InvocationError::Rpc(ref r) if r.code.abs() < 500 => net(e),
         InvocationError::Session(_) | InvocationError::InvalidDc | InvocationError::Authentication(_) => net(e),
-        _ => Error::Unsure(format!(
-            "The connection to Telegram broke while the message was being sent ({e}), so it is not known whether it arrived. Look in the chat. If you send it again from here, it still arrives only once."
-        )),
+        _ => refused::broke_sending("Telegram", &e.to_string(), "Look in the chat. If you send it again from here, it still arrives only once."),
     }
 }
 
@@ -964,14 +965,25 @@ fn many_in(got: &tl::enums::messages::Messages) -> usize {
     }
 }
 
+/// A forum's General topic: every other one has the number of the message it began with.
+const GENERAL: i32 = 1;
+
+/// Whether Telegram knows no thread by the number it was asked for.
+fn no_thread(e: &InvocationError) -> bool {
+    matches!(e, InvocationError::Rpc(r) if matches!(r.name.as_str(), "MSG_ID_INVALID" | "MESSAGE_ID_INVALID" | "TOPIC_ID_INVALID"))
+}
+
 /// A page of a chat, the oldest first: its newest messages, or those before one; and whether there may be more before it.
 /// With `general`, only those in no topic of the forum it is.
 async fn page(client: &Client, me: &str, peer: PeerRef, before: i32, read_up_to: i32, general: bool) -> Result<Value> {
-    // Most of a forum's messages may be in its topics: ten pages are read for one of the General topic.
+    // Most of a forum's messages may be in its topics: ten pages are read for one of the General topic, and more, up to a
+    // hundred, while there is nothing of it at all: an empty page would be taken for the topic's end.
     let most = if general { PAGE * 10 } else { PAGE };
-    let mut messages = client.iter_messages(peer).offset_id(before).limit(most);
+    let farthest = if general { PAGE * 100 } else { PAGE };
+    let mut messages = client.iter_messages(peer).offset_id(before).limit(farthest);
     let (mut lines, mut read) = (Vec::new(), 0);
     while lines.len() < PAGE
+        && (read < most || lines.is_empty())
         && let Some(m) = messages.next().await.map_err(net)?
     {
         read += 1;
@@ -1638,7 +1650,7 @@ async fn ask_secret(client: &Client, known: &Known, what: &Value, done: &Reply<V
                 client.invoke(&m::SendEncryptedService { peer, random_id, data }).await
             } else if let Some(path) = what["file"]["path"].as_str() {
                 // The file is already encrypted by the core; Telegram is told its fingerprint, never its key.
-                let uploaded = client.upload_file(path).await.map_err(|e| Error::Net(format!("The file could not be uploaded ({e}).")))?;
+                let uploaded = client.upload_file(path).await.map_err(|e| refused::not_uploaded("Telegram", &e))?;
                 let key_fingerprint = what["file"]["fingerprint"].as_i64().unwrap_or(0) as i32;
                 let file: tl::enums::InputEncryptedFile = match uploaded.raw {
                     tl::enums::InputFile::File(f) => tl::types::InputEncryptedFileUploaded { id: f.id, parts: f.parts, md5_checksum: f.md5_checksum, key_fingerprint }.into(),
@@ -1796,7 +1808,7 @@ async fn upload(client: &Client, f: &serde_json::Map<String, Value>) -> Result<t
     let word = |key: &str| f.get(key).and_then(Value::as_str);
     let number = |key: &str| f.get(key).and_then(Value::as_i64).unwrap_or(0) as i32;
     let path = word("path").ok_or_else(|| Error::Invalid("no file".into()))?;
-    let file = client.upload_file(path).await.map_err(|e| Error::Net(format!("The file could not be uploaded ({e}).")))?.raw;
+    let file = client.upload_file(path).await.map_err(|e| refused::not_uploaded("Telegram", &e))?.raw;
     let mime = word("mime").unwrap_or("application/octet-stream");
     let duration = Duration::from_secs(f.get("seconds").and_then(Value::as_u64).unwrap_or(0));
     let (w, h) = (number("width"), number("height"));
@@ -1988,12 +2000,12 @@ pub async fn ask(client: &Client, known: &Known, me: &str, what: &Value, done: &
             let peer = known.peer(&chat)?;
             let topic: i32 = text(what, "topic").parse().map_err(|_| Error::Invalid("No such topic.".into()))?;
             let read = tl::functions::messages::ReadDiscussion { peer: input_peer(peer), msg_id: topic, read_max_id: text(what, "id").parse().unwrap_or(0) };
-            if let Err(e) = client.invoke(&read).await {
-                // The General topic is not a thread Telegram reads this way everywhere: the group is read instead.
-                if topic != 1 {
-                    return Err(net(e));
-                }
-                client.mark_as_read(peer).await.map_err(net)?;
+            match client.invoke(&read).await {
+                Ok(_) => {}
+                // Where Telegram has no thread for the General topic, only the whole group could be read, and what is new in
+                // the other topics would be read with it, unseen: it stays unread there.
+                Err(e) if topic == GENERAL && no_thread(&e) => {}
+                Err(e) => return Err(net(e)),
             }
             Ok(json!({}))
         }
@@ -2032,7 +2044,7 @@ pub async fn ask(client: &Client, known: &Known, me: &str, what: &Value, done: &
                 }
                 // The General topic, where Telegram keeps it as the group's own history: its messages are those in
                 // no other topic.
-                Err(_) if topic == 1 => page(client, me, peer, before, up_to, true).await,
+                Err(e) if topic == GENERAL && no_thread(&e) => page(client, me, peer, before, up_to, true).await,
                 Err(e) => Err(net(e)),
             }
         }
@@ -2437,7 +2449,7 @@ pub async fn ask(client: &Client, known: &Known, me: &str, what: &Value, done: &
         "story_post" => {
             let f = what["file"].as_object().ok_or_else(|| Error::Invalid("A Telegram story is a photo or a video.".into()))?;
             let path = f.get("path").and_then(Value::as_str).ok_or_else(|| Error::Invalid("no file".into()))?;
-            let uploaded = client.upload_file(path).await.map_err(|e| Error::Net(format!("The file could not be uploaded ({e}).")))?;
+            let uploaded = client.upload_file(path).await.map_err(|e| refused::not_uploaded("Telegram", &e))?;
             let media: tl::enums::InputMedia = if f.get("kind").and_then(Value::as_str) == Some("video") {
                 let (w, h) = (f.get("width").and_then(Value::as_i64).unwrap_or(0) as i32, f.get("height").and_then(Value::as_i64).unwrap_or(0) as i32);
                 let duration = Duration::from_secs(f.get("seconds").and_then(Value::as_u64).unwrap_or(0));
@@ -2645,7 +2657,7 @@ pub async fn ask(client: &Client, known: &Known, me: &str, what: &Value, done: &
                     client.invoke(&tl::functions::photos::UpdateProfilePhoto { fallback: false, bot: None, id: tl::enums::InputPhoto::Empty }).await.map_err(net)?;
                 }
                 Some(path) => {
-                    let uploaded = client.upload_file(path).await.map_err(|e| Error::Net(format!("The picture could not be uploaded ({e}).")))?;
+                    let uploaded = client.upload_file(path).await.map_err(|e| refused::not_uploaded("Telegram", &e))?;
                     client
                         .invoke(&tl::functions::photos::UploadProfilePhoto { fallback: false, bot: None, file: Some(uploaded.raw), video: None, video_start_ts: None, video_emoji_markup: None })
                         .await
@@ -2781,7 +2793,7 @@ mod tests {
         let said = |code: i32, what: &str| InvocationError::Rpc(tl::types::RpcError { error_code: code, error_message: what.into() }.into());
         assert!(matches!(net(said(420, "FLOOD_WAIT_420")), Error::TooFast { wait, .. } if wait == Duration::from_secs(420)));
         assert!(matches!(went_or_not(said(420, "SLOWMODE_WAIT_30")), Error::TooFast { wait, .. } if wait == Duration::from_secs(30)));
-        assert!(matches!(net(said(400, "PEER_ID_INVALID")), Error::Net(why) if why.contains("said no")));
+        assert!(matches!(net(said(400, "PEER_ID_INVALID")), Error::Net(why) if why == "You are not in this chat any more, or it is gone."));
         assert!(matches!(net(InvocationError::Io(std::io::Error::from_raw_os_error(111))), Error::Net(why) if why.contains("could not be reached")));
         assert!(matches!(went_or_not(said(500, "RPC_CALL_FAIL")), Error::Unsure(_)));
     }

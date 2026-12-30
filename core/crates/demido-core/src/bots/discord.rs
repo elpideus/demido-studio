@@ -19,7 +19,7 @@ use tokio_rustls::rustls;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::{Came, Incoming};
-use crate::{Error, Result};
+use crate::{Error, Result, refused};
 
 pub const API: &str = "https://discord.com/api/v10";
 /// Direct messages only (1 << 12).
@@ -33,7 +33,7 @@ pub struct Client {
 }
 
 fn said(e: reqwest::Error) -> Error {
-    Error::Net(format!("Discord could not be reached ({}).", e.without_url()))
+    refused::not_reached("Discord", &e.without_url())
 }
 
 impl Client {
@@ -53,12 +53,12 @@ impl Client {
             Went::TooFast(wait) => return Err(Error::too_fast("Discord", wait)),
         };
         if got.status() == 401 {
-            return Err(Error::Invalid("Discord says this is not a bot's token (401). Copy it again from the Developer Portal, under Bot.".into()));
+            return Err(Error::Invalid("Discord says this is not a bot's token. Copy it again from the Developer Portal, under Bot.".into()));
         }
         let status = got.status();
         let body: Value = got.json().await.map_err(said)?;
         if !status.is_success() {
-            return Err(Error::Net(format!("Discord said no ({status}): {}", body["message"].as_str().unwrap_or("no reason given"))));
+            return Err(Error::Net(refused::discord(status.as_u16(), &body)));
         }
         Ok(body)
     }
@@ -167,12 +167,12 @@ pub(crate) async fn send_once(request: reqwest::RequestBuilder) -> Result<Value>
                 return Err(match status.as_u16() {
                     // An earlier try may have arrived all the same.
                     _ if unsure => unsure_words(&format!("then it said no ({status})")),
-                    401 => Error::Invalid("Discord says this token is not valid any more (401), so the message was not sent.".into()),
-                    _ => Error::Net(format!("Discord did not take the message ({status}): {}", body["message"].as_str().unwrap_or("no reason given"))),
+                    401 => Error::Invalid("Discord says this token is not valid any more, so the message was not sent.".into()),
+                    status => Error::Net(refused::discord(status, &body)),
                 });
             }
             // Never reached: it was not sent, unless an earlier try was.
-            Err(e) if (e.is_connect() || e.is_builder()) && !unsure => return Err(Error::Net(format!("Discord could not be reached, so the message was not sent ({}).", e.without_url()))),
+            Err(e) if (e.is_connect() || e.is_builder()) && !unsure => return Err(said(e)),
             Err(e) => e.without_url().to_string(),
         };
         unsure = true;
@@ -188,7 +188,7 @@ pub(crate) async fn send_once(request: reqwest::RequestBuilder) -> Result<Value>
 }
 
 fn unsure_words(problem: &str) -> Error {
-    Error::Unsure(format!("The connection to Discord broke while the message was being sent ({problem}), so it is not known whether it arrived. Look in the chat before you send it again."))
+    refused::broke_sending("Discord", problem, "Look in the chat before you send it again.")
 }
 
 /// The Gateway's WebSocket, over TLS checked against the system's certificates (or in the clear, for a stand-in).
@@ -196,7 +196,7 @@ async fn open_gateway(gateway: &str) -> Result<tokio_tungstenite::WebSocketStrea
     let url = url::Url::parse(gateway).map_err(|_| Error::Invalid("Discord's Gateway address is wrong.".into()))?;
     let host = url.host_str().unwrap_or_default().to_string();
     let port = url.port_or_known_default().unwrap_or(443);
-    let tcp = tokio::net::TcpStream::connect((host.as_str(), port)).await.map_err(|e| Error::Net(format!("Discord's Gateway could not be reached ({e}).")))?;
+    let tcp = tokio::net::TcpStream::connect((host.as_str(), port)).await.map_err(|e| refused::not_reached("Discord", &e))?;
     let stream: Box<dyn crate::email::Stream> = if url.scheme() == "wss" {
         use rustls_platform_verifier::BuilderVerifierExt;
         let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
@@ -206,11 +206,11 @@ async fn open_gateway(gateway: &str) -> Result<tokio_tungstenite::WebSocketStrea
             .map_err(|e| Error::Other(format!("TLS could not be set up ({e})")))?
             .with_no_client_auth();
         let name = rustls::pki_types::ServerName::try_from(host.clone()).map_err(|_| Error::Invalid("Discord's Gateway has no proper name.".into()))?;
-        Box::new(tokio_rustls::TlsConnector::from(std::sync::Arc::new(config)).connect(name, tcp).await.map_err(|e| Error::Net(format!("Discord's Gateway could not be reached over TLS ({e}).")))?)
+        Box::new(tokio_rustls::TlsConnector::from(std::sync::Arc::new(config)).connect(name, tcp).await.map_err(|e| refused::not_reached("Discord", &e))?)
     } else {
         Box::new(tcp)
     };
-    let (ws, _) = tokio_tungstenite::client_async(gateway, stream).await.map_err(|e| Error::Net(format!("Discord's Gateway refused the connection ({e}).")))?;
+    let (ws, _) = tokio_tungstenite::client_async(gateway, stream).await.map_err(|e| refused::not_reached("Discord", &e))?;
     Ok(ws)
 }
 
@@ -247,7 +247,8 @@ pub struct Gateway {
 }
 
 fn net(e: impl std::fmt::Display) -> Error {
-    Error::Net(format!("Discord's Gateway closed ({e})."))
+    tracing::info!("Discord's Gateway closed: {e}");
+    Error::Net("Discord ended the connection.".into())
 }
 
 /// What a close means: a refusal, which only the person can do something about, or a connection to make again.
@@ -256,9 +257,9 @@ fn closed(code: Option<u16>) -> Error {
         Some(4004) => {
             Error::Invalid("Discord says the token is not valid any more: it changes when the password does, or when it is made anew. Remove it here, and add it again with the new one.".into())
         }
-        Some(4013 | 4014) => Error::Invalid(format!("Discord does not let this bot hear what it asks for ({}). Look at its Intents in the Developer Portal.", code.unwrap_or_default())),
-        Some(4010..=4012) => Error::Invalid(format!("Discord does not take the way Demido connects any more ({}): a newer Demido may.", code.unwrap_or_default())),
-        Some(code) => Error::Net(format!("Discord's Gateway closed the connection ({code}).")),
+        Some(4013 | 4014) => Error::Invalid("Discord does not let this bot hear what it asks for. Look at its Intents in the Developer Portal.".into()),
+        Some(4010..=4012) => Error::Invalid("Discord does not take the way Demido connects any more: a newer Demido may.".into()),
+        Some(code) => net(code),
         None => Error::Net("Discord's Gateway closed the connection.".into()),
     }
 }

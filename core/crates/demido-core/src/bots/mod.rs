@@ -181,11 +181,55 @@ pub struct Bots {
     pub(crate) discord_gateway: Option<String>,
     /// The pause after each message sent: one a second, as Telegram asks. A test makes it short.
     pub(crate) pace: Duration,
+    turns: Mutex<Turns>,
+}
+
+/// How far each bot's session is with its owner's chat, by the session.
+#[derive(Default)]
+struct Turns {
+    /// The question that was sent there and is not answered: who takes it out answers in the chat.
+    asked: HashMap<String, String>,
+    /// The sessions whose question was answered in Demido's window, until what followed was sent.
+    elsewhere: std::collections::HashSet<String>,
+    /// The last answer sent there, by its message: sent once.
+    sent: HashMap<String, String>,
+}
+
+/// Where a bot's words go.
+#[derive(Clone)]
+struct To {
+    bot: String,
+    service: String,
+    name: String,
+    chat: String,
 }
 
 impl Bots {
     pub fn new(db: Arc<Db>, vault: Arc<Vault>, events: Arc<EventLog>, chat: Arc<Chat>) -> Self {
-        Self { db, vault, events, chat, running: Mutex::default(), telegram_at: telegram::API.into(), discord_at: discord::API.into(), discord_gateway: None, pace: Duration::from_millis(1_000) }
+        #[allow(unused_mut)]
+        let mut me = Self {
+            db,
+            vault,
+            events,
+            chat,
+            running: Mutex::default(),
+            telegram_at: telegram::API.into(),
+            discord_at: discord::API.into(),
+            discord_gateway: None,
+            pace: Duration::from_millis(1_000),
+            turns: Mutex::default(),
+        };
+        // Discord as a stand-in, for a development build: the same one the linked accounts have (`Linked::new`).
+        #[cfg(debug_assertions)]
+        if let Ok(at) = std::env::var("DEMIDO_DEV_DISCORD") {
+            me.discord_at = format!("{at}/api");
+            me.discord_gateway = Some(format!("{}/gateway", at.replacen("http", "ws", 1)));
+        }
+        me
+    }
+
+    fn turns(&self) -> std::sync::MutexGuard<'_, Turns> {
+        self.turns.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// A bot as the database has it.
@@ -504,15 +548,8 @@ impl Bots {
     async fn heard(self: &Arc<Self>, id: &str, m: &Incoming) {
         let Ok(bot) = self.get(id) else { return };
         let words = m.text.trim();
-        let (service, bot_name) = (bot.service.clone(), bot.name.clone());
-        let (service, bot_name) = (&service, &bot_name);
-        let say = |text: String| async move {
-            for piece in pieces(&text, longest(service)) {
-                self.send(id, service, bot_name, &m.chat, &piece).await;
-                // A human pace: one message a second in a chat (Telegram's own advice).
-                tokio::time::sleep(self.pace).await;
-            }
-        };
+        let to = To { bot: id.to_string(), service: bot.service.clone(), name: bot.name.clone(), chat: m.chat.clone() };
+        let say = |text: String| self.tell(&to, text);
         // Pairing: the code Demido showed, from a direct conversation, while nobody owns the bot.
         if bot.owner.is_none() {
             let given = words.trim_start_matches("/start").trim().to_uppercase();
@@ -567,6 +604,7 @@ impl Bots {
             self.note(id, &m.chat, "in", &m.from_name, words, "answered");
             match said {
                 Some(said) => {
+                    self.turns().asked.remove(&session);
                     let _ = self.chat.answer_request(&session, &request.id, said);
                 }
                 None => {
@@ -574,7 +612,13 @@ impl Bots {
                     return;
                 }
             }
-            self.follow(&session, &say).await;
+            self.follow(&to, &session).await;
+            return;
+        }
+        // A yes or a no that comes after the window's: it is of that question, and not something new for the model.
+        if matches!(words.to_lowercase().trim_end_matches(['.', '!']), "yes" | "y" | "ok" | "go" | "no" | "n" | "stop") && self.turns().elsewhere.contains(&session) {
+            self.note(id, &m.chat, "in", &m.from_name, words, "answered");
+            say("That was answered in Demido already.".into()).await;
             return;
         }
         self.note(id, &m.chat, "in", &m.from_name, words, "answered");
@@ -583,31 +627,65 @@ impl Bots {
             say(format!("Demido could not take that: {e}")).await;
             return;
         }
-        self.follow(&session, &say).await;
+        self.follow(&to, &session).await;
     }
 
-    /// Waits for the session's answer, however long it takes, and sends it; or, when a use of a tool waits for a yes, asks for it there.
-    async fn follow<S, Fut>(&self, session: &str, say: &S)
-    where
-        S: Fn(String) -> Fut,
-        Fut: std::future::Future<Output = ()>,
-    {
+    /// Says something in a bot's chat, in as many messages as it takes.
+    async fn tell(&self, to: &To, text: String) {
+        for piece in pieces(&text, longest(&to.service)) {
+            self.send(&to.bot, &to.service, &to.name, &to.chat, &piece).await;
+            // A human pace: one message a second in a chat (Telegram's own advice).
+            tokio::time::sleep(self.pace).await;
+        }
+    }
+
+    /// Waits for the session's answer, however long it takes, and sends it; or, when a use of a tool waits for a yes, asks
+    /// for it there.
+    async fn follow(self: &Arc<Self>, to: &To, session: &str) {
         loop {
             tokio::time::sleep(Duration::from_millis(250)).await;
             if let Some(request) = self.chat.waiting_for(session) {
-                say(format!("Demido asks first: {}\n\nReply yes or no.", request.in_words())).await;
+                self.turns().asked.insert(session.to_string(), request.id.clone());
+                self.tell(to, format!("Demido asks first: {}\n\nReply yes or no.", request.in_words())).await;
+                tokio::spawn(self.clone().until_answered(to.clone(), session.to_string(), request.id));
                 return;
             }
             if self.chat.answering(session) {
                 continue;
             }
             let Ok(messages) = self.chat.sessions().messages(session) else { return };
-            if let Some(last) = messages.iter().rev().find(|m| m.role == "assistant") {
+            if let Some(last) = messages.iter().rev().find(|m| m.role == "assistant")
+                && self.turns().sent.insert(session.to_string(), last.id.clone()).as_ref() != Some(&last.id)
+            {
                 let text = if last.content.trim().is_empty() { "(Demido gave no answer.)".to_string() } else { last.content.clone() };
-                say(text).await;
+                self.tell(to, text).await;
             }
             return;
         }
+    }
+
+    /// After a question was sent: answered in Demido's window, and not in the chat, what follows is still sent there.
+    fn until_answered(self: Arc<Self>, to: To, session: String, request: String) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> {
+        Box::pin(async move {
+            while self.chat.waiting_for(&session).is_some_and(|r| r.id == request) {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                // The bot was removed, or Demido stops.
+                if self.lock().tasks.get(&to.bot).is_none_or(|t| t.is_finished()) {
+                    return;
+                }
+            }
+            {
+                let mut turns = self.turns();
+                // Answered in the chat: who heard it there goes on.
+                if turns.asked.get(&session) != Some(&request) {
+                    return;
+                }
+                turns.asked.remove(&session);
+                turns.elsewhere.insert(session.clone());
+            }
+            self.follow(&to, &session).await;
+            self.turns().elsewhere.remove(&session);
+        })
     }
 }
 

@@ -211,9 +211,10 @@ pub(super) fn heard_of(v: &Value) -> Option<Heard> {
 fn answered(v: Value) -> Result<Value> {
     let Some(why) = v["error"].as_str() else { return Ok(v) };
     if v["unknown"] == true {
-        return Err(Error::Unsure(format!("WhatsApp did not say whether this was done ({why}). Look in the chat before you do it again.")));
+        tracing::info!("WhatsApp did not say whether an order was done: {why}");
+        return Err(Error::Unsure("WhatsApp did not say whether this was done. Look in the chat before you do it again.".into()));
     }
-    Err(Error::Net(format!("WhatsApp did not do it: {why}")))
+    Err(Error::Net(crate::refused::whatsapp(why)))
 }
 
 /// Speaks with the helper until it ends. The orders it had not answered then are let go of: one that was begun is not
@@ -228,7 +229,10 @@ async fn talk<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(read: R, mut write
     loop {
         tokio::select! {
             got = lines.next_line() => {
-                let Some(line) = got.map_err(|e| Error::Net(format!("WhatsApp's helper could not be read ({e}).")))? else {
+                let Some(line) = got.map_err(|e| {
+                    tracing::warn!("WhatsApp's helper could not be read: {e}");
+                    Error::Net("WhatsApp's helper stopped answering.".into())
+                })? else {
                     return Err(stopped(&problem));
                 };
                 let Ok(v) = serde_json::from_str::<Value>(&line) else {
@@ -244,7 +248,8 @@ async fn talk<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(read: R, mut write
                 if v["event"] == "problem" {
                     let what = v["text"].as_str().unwrap_or_default();
                     tracing::warn!("WhatsApp's helper: {what}");
-                    problem = Some(what.trim_end_matches('.').to_string());
+                    // What its library said is in the log; the person is told what it was about.
+                    problem = Some(what.split(" (").next().unwrap_or_default().trim_end_matches('.').to_string());
                     continue;
                 }
                 if let Some(heard) = heard_of(&v) && tx.send(heard).await.is_err() {
@@ -629,13 +634,14 @@ impl Way {
                 if let Some(phone) = &phone {
                     command.arg("--phone").arg(phone);
                 }
-                let mut child = command
-                    .stdin(std::process::Stdio::piped())
-                    .stdout(std::process::Stdio::piped())
-                    .stderr(log)
-                    .kill_on_drop(true)
-                    .spawn()
-                    .map_err(|e| Error::Other(format!("WhatsApp's helper did not start ({e}).")))?;
+                let mut child = command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(log).kill_on_drop(true).spawn().map_err(|e| {
+                    tracing::warn!("WhatsApp's helper did not start: {e}");
+                    Error::Other(match e.kind() {
+                        std::io::ErrorKind::PermissionDenied => "This computer does not let Demido start its helper for WhatsApp.".into(),
+                        std::io::ErrorKind::NotFound => "Demido's helper for WhatsApp is missing. Install Demido again.".into(),
+                        _ => "Demido's helper for WhatsApp did not start.".into(),
+                    })
+                })?;
                 let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else { return Err(Error::Other("WhatsApp's helper has no input or output.".into())) };
                 let ended = talk(tokio::io::BufReader::new(stdout), stdin, tx, orders).await;
                 let _ = tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;

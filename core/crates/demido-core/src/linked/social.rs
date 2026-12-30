@@ -374,7 +374,10 @@ impl Linked {
         // What it is known by, when it comes with no key: not whom it goes to, which changes with the contacts.
         let body = json!([post.text, post.background, post.font, kind, known_by, audience, post.people]).to_string();
         let mut sending = Sending::new("status", post.key.clone(), Duration::from_secs(300), what, move |this, _, answer| {
-            let mut story: Story = serde_json::from_value(answer["story"].clone()).map_err(|e| Error::Other(format!("the story came back unread ({e})")))?;
+            let mut story: Story = serde_json::from_value(answer["story"].clone()).map_err(|e| {
+                tracing::warn!("a story that was posted came back unread: {e}");
+                Error::Unsure("The story was posted, but Demido could not read it back. Do not post it again.".into())
+            })?;
             story.who = me;
             story.mine = true;
             story.seen = true;
@@ -760,7 +763,10 @@ impl Linked {
         self.events.tell("linked.scheduled", Some(id), json!({ "chat": chat, "id": sid, "state": "sending" }));
         let went = match serde_json::from_str::<Outgoing>(&body) {
             Ok(out) => self.send_full(id, &chat, Outgoing { key: Some(format!("scheduled:{sid}")), ..out }).await.map(|_| ()),
-            Err(e) => Err(Error::Other(format!("a scheduled message could not be read ({e})"))),
+            Err(e) => {
+                tracing::warn!("a scheduled message could not be read: {e}");
+                Err(Error::Other("This scheduled message is damaged. Write it again.".into()))
+            }
         };
         match &went {
             Ok(()) => self.scheduled_is(id, sid, "sent", None)?,

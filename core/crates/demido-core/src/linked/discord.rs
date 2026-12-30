@@ -26,7 +26,7 @@ use super::orders::{Reply, given_up};
 use super::sends::{Like, Look, not_found_again};
 use super::{Heard, Line, NewChat, Order};
 use crate::bots::discord::{Gateway, Kept, Went, patiently, send_once};
-use crate::{Error, Result};
+use crate::{Error, Result, refused};
 
 pub const GATEWAY: &str = "wss://gateway.discord.gg/?v=10&encoding=json";
 
@@ -41,7 +41,7 @@ const BETWEEN: Duration = Duration::from_millis(500);
 const SAID_BY_DISCORD: &[u64] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 18, 21, 22, 24, 36, 37, 38, 39, 44, 46];
 
 fn said(e: reqwest::Error) -> Error {
-    Error::Net(format!("Discord could not be reached ({}).", e.without_url()))
+    refused::not_reached("Discord", &e.without_url())
 }
 
 /// One for all of the accounts: its connections are used again.
@@ -235,9 +235,7 @@ impl Client {
         };
         let status = got.status();
         if status == 401 {
-            return Err(Error::Invalid(
-                "Discord says this token is not valid any more (401): it changes when the password does, or when the account signs out everywhere. Link the account again.".into(),
-            ));
+            return Err(Error::Invalid("Discord says this token is not valid any more: it changes when the password does, or when the account signs out everywhere. Link the account again.".into()));
         }
         // Some answers have no body (a reaction, a pin, a deletion): 204.
         if status == 204 {
@@ -245,7 +243,7 @@ impl Client {
         }
         let body: Value = got.json().await.unwrap_or(Value::Null);
         if !status.is_success() {
-            return Err(Error::Net(format!("Discord said no ({status}): {}", body["message"].as_str().unwrap_or("no reason given"))));
+            return Err(Error::Net(refused::discord(status.as_u16(), &body)));
         }
         Ok(body)
     }

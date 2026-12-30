@@ -302,9 +302,10 @@ impl Linked {
     pub(super) async fn send_once(&self, id: &str, sending: Sending) -> Result<Place> {
         let Some(me) = self.shared() else { return self.send_claimed(id, sending).await };
         let id = id.to_string();
-        tokio::spawn(async move { me.send_claimed(&id, sending).await })
-            .await
-            .map_err(|e| Error::Unsure(format!("The sending stopped in the middle ({e}). Look in the chat before you send it again.")))?
+        tokio::spawn(async move { me.send_claimed(&id, sending).await }).await.map_err(|e| {
+            tracing::warn!("a sending stopped in the middle: {e}");
+            Error::Unsure("The sending stopped in the middle. Look in the chat before you send it again.".into())
+        })?
     }
 
     async fn send_claimed(&self, id: &str, s: Sending) -> Result<Place> {
@@ -488,7 +489,7 @@ impl Linked {
             }
             Err(e) => {
                 tracing::warn!("a message that was sent could not be kept: {e}");
-                Err(Error::Unsure(format!("The message was sent, but Demido could not keep it ({e}). Do not send it again.")))
+                Err(Error::Unsure("The message was sent, but Demido could not keep it. Do not send it again.".into()))
             }
         }
     }

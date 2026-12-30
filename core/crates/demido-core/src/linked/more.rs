@@ -491,12 +491,12 @@ impl Linked {
             return Ok(None);
         };
         let http = reqwest::Client::builder().timeout(Duration::from_secs(20)).build().map_err(|e| Error::Other(e.to_string()))?;
-        let got = http.get(url).send().await.map_err(|e| Error::Net(format!("The picture could not be fetched ({}).", e.without_url())))?;
+        let got = http.get(url).send().await.map_err(|e| crate::refused::not_reached("The server that has the picture", &e.without_url()))?;
         if !got.status().is_success() {
             keep(None)?;
             return Ok(None);
         }
-        let bytes = got.bytes().await.map_err(|e| Error::Net(e.without_url().to_string()))?;
+        let bytes = got.bytes().await.map_err(|e| crate::refused::not_reached("The server that has the picture", &e.without_url()))?;
         if bytes.len() > 5 * 1024 * 1024 {
             return Ok(None);
         }

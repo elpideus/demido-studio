@@ -95,11 +95,11 @@ impl Linked {
         }
         tokio::fs::create_dir_all(&dir).await?;
         let client = reqwest::Client::builder().connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(60)).build().map_err(|e| Error::Net(e.to_string()))?;
-        let got = client.get(url).send().await.and_then(reqwest::Response::error_for_status).map_err(|e| Error::Net(format!("Tenor could not be reached ({}).", e.without_url())))?;
+        let got = client.get(url).send().await.and_then(reqwest::Response::error_for_status).map_err(|e| crate::refused::not_reached("Tenor", &e.without_url()))?;
         if got.content_length().is_some_and(|n| n as usize > TENOR_MOST) {
             return Err(Error::Invalid("That GIF is too big.".into()));
         }
-        let bytes = got.bytes().await.map_err(|e| Error::Net(format!("Tenor could not be reached ({}).", e.without_url())))?;
+        let bytes = got.bytes().await.map_err(|e| crate::refused::not_reached("Tenor", &e.without_url()))?;
         if bytes.len() > TENOR_MOST {
             return Err(Error::Invalid("That GIF is too big.".into()));
         }

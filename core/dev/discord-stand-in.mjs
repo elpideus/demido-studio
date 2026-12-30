@@ -9,6 +9,9 @@
 // (they are closed as for a token that is no longer valid), `/stand-in/lose?n=3` (the next 3 messages sent arrive, and
 // their answers do not), `/stand-in/say?text=…&n=1` (Charles writes, n times).
 //
+// It has a bot too, `heron_bot` (its token is "bot-token"), with a Gateway session of its own: `POST /stand-in/tell?text=…
+// &who=2` (someone writes to it), `/stand-in/heard` (what it answered), `/stand-in/drop-bot`, `/stand-in/refuse-bot`.
+//
 //   node core/dev/discord-stand-in.mjs 8462
 //   DEMIDO_DEV_DISCORD=http://127.0.0.1:8462 core/target/debug/demido serve …   (development builds only)
 import { createServer } from 'node:http'
@@ -46,20 +49,22 @@ const page = (ch, q) => {
   return all.filter((m) => before === null || BigInt(m.id) < before).slice(-limit).reverse()
 }
 let lose = 0
-// The Gateway's one session: what was said in it, to say again to one that goes on with it.
-const said = []
-const sockets = new Set()
-const say = (t, d) => {
-  said.push({ op: 0, s: said.length + 1, t, d })
-  for (const socket of sockets) socket.write(frame(JSON.stringify(said.at(-1))))
+// The Gateway's two sessions, the person's and the bot's: what was said in each, to say again to one that goes on with it.
+const session = () => ({ said: [], sockets: new Set() })
+const person = session()
+const bots = session()
+const say = (t, d, to = person) => {
+  to.said.push({ op: 0, s: to.said.length + 1, t, d })
+  for (const socket of to.sockets) socket.write(frame(JSON.stringify(to.said.at(-1))))
 }
-const close = (code) => {
-  for (const socket of sockets) {
+const close = (code, of = person) => {
+  for (const socket of of.sockets) {
     if (code) socket.write(Buffer.from([0x88, 2, code >> 8, code & 255]))
     socket.end()
   }
-  sockets.clear()
+  of.sockets.clear()
 }
+const heron = { id: '9', username: 'heron_bot', bot: true }
 
 const json = (res, body, code = 200) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)) }
 const server = createServer((req, res) => {
@@ -80,7 +85,36 @@ const server = createServer((req, res) => {
           say('MESSAGE_CREATE', m)
         }
       }
+      if (parts[1] === 'tell') {
+        // Someone writes to the bot: `who` counts the people from 0; the third is the one a trial pairs it with.
+        const m = msg('dm-bot', members[Number(url.searchParams.get('who') ?? 2)].user, url.searchParams.get('text') ?? 'Hello', 0)
+        ;(history['dm-bot'] ??= []).push(m)
+        say('MESSAGE_CREATE', m, bots)
+      }
+      if (parts[1] === 'heard') return json(res, (history['dm-bot'] ?? []).map((m) => ({ from: m.author.username, text: m.content })))
+      if (parts[1] === 'drop-bot') close(undefined, bots)
+      if (parts[1] === 'refuse-bot') close(4004, bots)
       return json(res, {})
+    }
+    if (req.headers.authorization === 'Bot bot-token') {
+      if (parts.join('/') === 'users/@me') return json(res, heron)
+      if (parts.join('/') === 'gateway/bot') return json(res, { url: `ws://127.0.0.1:${port}/gateway` })
+      if (parts[0] === 'channels' && parts[2] === 'messages' && parts.length === 3) {
+        if (req.method === 'GET') return json(res, page(parts[1], url.searchParams))
+        const asked = JSON.parse(body || '{}')
+        if ((asked.content ?? '').length > 2000) return json(res, { code: 50035, message: 'Invalid Form Body' }, 400)
+        let sent = asked.nonce && nonces.get(asked.nonce)
+        if (!sent) {
+          sent = msg(parts[1], heron, asked.content ?? '', 0)
+          ;(history[parts[1]] ??= []).push(sent)
+          if (asked.nonce) nonces.set(asked.nonce, sent)
+          say('MESSAGE_CREATE', sent, bots)
+        }
+        if (lose > 0) { lose--; return json(res, { message: 'Bad Gateway' }, 502) }
+        return json(res, sent)
+      }
+      res.writeHead(204)
+      return res.end()
     }
     if (req.headers.authorization !== 'person-token' && parts[0] !== 'gateway') return json(res, { message: '401: Unauthorized' }, 401)
     const m = req.method
@@ -144,12 +178,16 @@ server.on('upgrade', (req, socket) => {
       if (op.op === 1) socket.write(frame(JSON.stringify({ op: 11 })))
       if (op.op === 6) {
         // Gone on with: what was said since, then that it goes on.
-        for (const e of said.filter((e) => e.s > op.d.seq)) socket.write(frame(JSON.stringify(e)))
-        sockets.add(socket)
-        say('RESUMED', {})
+        const of = op.d.session_id === 's-bot' ? bots : person
+        for (const e of of.said.filter((e) => e.s > op.d.seq)) socket.write(frame(JSON.stringify(e)))
+        of.sockets.add(socket)
+        say('RESUMED', {}, of)
       }
-      if (op.op === 2) {
-        sockets.add(socket)
+      if (op.op === 2 && op.d.token === 'bot-token') {
+        bots.sockets.add(socket)
+        say('READY', { session_id: 's-bot', resume_gateway_url: `ws://127.0.0.1:${port}/gateway`, user: heron, guilds: [] }, bots)
+      } else if (op.op === 2) {
+        person.sockets.add(socket)
         const last = (ch) => history[ch]?.at(-1)?.id
         say('READY', {
           session_id: 's-1', resume_gateway_url: `ws://127.0.0.1:${port}/gateway`,
@@ -178,7 +216,7 @@ server.on('upgrade', (req, socket) => {
       }
     }
   })
-  socket.on('close', () => sockets.delete(socket))
+  socket.on('close', () => { person.sockets.delete(socket); bots.sockets.delete(socket) })
   socket.on('error', () => {})
 })
-server.listen(port, '127.0.0.1', () => console.log(`Discord stand-in on http://127.0.0.1:${port} (token: person-token)`))
+server.listen(port, '127.0.0.1', () => console.log(`Discord stand-in on http://127.0.0.1:${port} (token: person-token, a bot's: bot-token)`))

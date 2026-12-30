@@ -630,6 +630,11 @@ pub struct Linked {
 
 const COLUMNS: &str = "id, service, name, handle, me, state, created_at, send_read";
 
+/// Said when an account is linked that is there.
+fn twice(there: &Account) -> String {
+    format!("{} is in Demido already, so this account was not linked a second time.", there.name)
+}
+
 impl Linked {
     pub fn new(db: Arc<Db>, vault: Arc<Vault>, events: Arc<EventLog>, home: PathBuf) -> Self {
         let found = whatsapp::helper_beside(std::env::current_exe().ok());
@@ -834,6 +839,14 @@ impl Linked {
         Ok(())
     }
 
+    /// The account that is linked already and is the same person's at the same service: linked twice, everything would come,
+    /// count and be shown twice, and the service would see two devices.
+    fn linked_already(&self, id: &str, service: &str, me: &str, handle: &str) -> Result<Option<Account>> {
+        // WhatsApp's own id says which device it is, and that differs.
+        let same = |a: &Account, m: &str| if service == "whatsapp" { !handle.is_empty() && a.handle == handle } else { !me.is_empty() && m == me };
+        Ok(self.rows()?.into_iter().find(|(a, m)| a.id != id && a.service == service && a.state == "linked" && same(a, m)).map(|(a, _)| a))
+    }
+
     pub(crate) fn set_step(&self, id: &str, step: Option<Step>) {
         {
             let mut running = self.lock();
@@ -860,7 +873,7 @@ impl Linked {
                 }
                 let (me, name, handle) = discord::Client::new(&self.discord_at, &token).me().await?;
                 if self.rows()?.iter().any(|(a, m)| a.service == "discord" && *m == me) {
-                    return Err(Error::Invalid(format!("{name} is linked already.")));
+                    return Err(Error::Invalid(format!("{name} is in Demido already.")));
                 }
                 self.vault.keep(&vault_name(&id), &token).await?;
                 self.insert(&id, "discord", &name, &handle, &me, "linked")?;
@@ -922,6 +935,12 @@ impl Linked {
                 if let Err(e) = self.vault.keep(&vault_name(id), &secret).await {
                     self.signed_in.lock().unwrap_or_else(|e| e.into_inner()).insert(id.into(), telegram::Went::Done { me, name, handle, secret });
                     return Err(e);
+                }
+                if let Some(there) = self.linked_already(id, "telegram", &me, &handle)? {
+                    // Telegram counts this sign-in as one more device: it is connected once more, to be signed out there.
+                    self.start(id);
+                    self.unlink(id).await?;
+                    return Err(Error::Invalid(twice(&there)));
                 }
                 self.db.with(|c| c.execute("UPDATE linked_accounts SET name = ?2, handle = ?3, me = ?4, state = 'linked' WHERE id = ?1", rusqlite::params![id, name, handle, me]))?;
                 self.set_step(id, None);
@@ -1283,6 +1302,28 @@ impl Linked {
             }
             Heard::Step(step) => self.set_step(id, Some(step)),
             Heard::Linked { me, name, handle } => {
+                let account = self.get(id)?;
+                if account.state == "linking"
+                    && let Some(there) = self.linked_already(id, &account.service, &me, &handle)?
+                    && let Some(this) = self.shared()
+                {
+                    self.set_step(id, None);
+                    self.events.append("linked.twice", Some(id), json!({ "service": account.service, "name": there.name, "said": twice(&there) }))?;
+                    let id = id.to_string();
+                    tokio::spawn(async move {
+                        // The phone has it among its devices now. It can be signed out there once it is connected.
+                        for _ in 0..60 {
+                            if this.connected(&id) {
+                                break;
+                            }
+                            tokio::time::sleep(Duration::from_millis(500)).await;
+                        }
+                        if let Err(e) = this.unlink(&id).await {
+                            tracing::warn!("an account that was linked a second time could not be taken out again: {e}");
+                        }
+                    });
+                    return Ok(());
+                }
                 self.db.with(|c| c.execute("UPDATE linked_accounts SET name = ?2, handle = ?3, me = ?4, state = 'linked' WHERE id = ?1", rusqlite::params![id, name, handle, me]))?;
                 self.set_step(id, None);
                 self.events.append("linked.linked", Some(id), json!({}))?;

@@ -157,6 +157,18 @@ async fn a_telegram_bot_answers_its_owner_only_once_paired_and_asks_for_a_yes_in
     let last = w.sessions.messages(&session).unwrap().last().cloned().unwrap();
     assert_eq!((last.steps[0].state.as_str(), last.steps[0].result.as_str()), ("refused", "the person said no"));
 
+    // Answered in Demido's window instead: the chat gets what follows all the same, once, and a late yes there is not
+    // taken for something new.
+    w.stand.decisions.lock().unwrap().push_back(r#"{"tool": "search_web", "args": {"query": "little egret"}}"#.into());
+    w.stand.replies.lock().unwrap().push_back("Then I leave it.".into());
+    tell(&t, 42, "owner", "Search for egrets.");
+    assert!(sent_to(&t, 7).await[6].1.starts_with("Demido asks first: Search the internet for \"little egret\"."));
+    let waiting = w.chat.waiting_for(&session).unwrap();
+    w.chat.answer_request(&session, &waiting.id, crate::permissions::Said::No).unwrap();
+    assert_eq!(sent_to(&t, 8).await[7], ("42".to_string(), "Then I leave it.".to_string()));
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(t.lock().unwrap().sent.len(), 8, "said once");
+
     // Everything is kept for the screens: who, which way, and what came of it.
     let kept = bots.said(&bot.id).unwrap();
     assert_eq!(kept.iter().filter(|s| s.state == "ignored").count(), 2);

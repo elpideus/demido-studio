@@ -124,6 +124,14 @@ describe('how an account stands', () => {
     expect(document.querySelector<HTMLTextAreaElement>('textarea.d-composer__input')!.value).toBe('half a word')
   })
 
+  it('says that an account the phone linked is here already', async () => {
+    accounts = [account({ state: 'connected' }, { name: 'Ada' })]
+    await show()
+    await tells('linked.twice', 'l-2', { service: 'telegram', said: 'Not of this app.' })
+    await tells('linked.twice', 'l-2', { service: 'whatsapp', said: 'Ada is in Demido already, so this account was not linked a second time.' })
+    expect(useToasts.getState().toasts.filter((t) => !t.leaving).map((t) => t.text)).toEqual(['Ada is in Demido already, so this account was not linked a second time.'])
+  })
+
   it('says which, where there are several, and marks it where they are listed', async () => {
     accounts = [account({ state: 'connected' }, { name: 'Home' }), account({ state: 'waiting', again_at: null }, { name: 'Work' })]
     await show()

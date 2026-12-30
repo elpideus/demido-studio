@@ -509,6 +509,36 @@ async fn a_telegram_account_is_linked_with_its_code_and_password_and_then_reads_
     assert!(s.signed_out.load(std::sync::atomic::Ordering::Relaxed), "signed out at Telegram before it was forgotten");
 }
 
+/// The same person's account a second time: it is not kept, and the service is told that its second sign-in is over. One of
+/// someone else's is.
+#[tokio::test]
+async fn an_account_that_is_linked_already_is_not_linked_a_second_time() {
+    let mut w = world("demido-linked-twice");
+    let s = Arc::new(telegram::StandIn { code: "12345".into(), ..telegram::StandIn::default() });
+    w.linked.telegram = telegram::Way::StandIn(s.clone());
+    w.linked.whatsapp = whatsapp::Way::StandIn(Arc::default());
+    let linked = Arc::new(w.linked);
+    let signed_out = || s.signed_out.load(std::sync::atomic::Ordering::Relaxed);
+    let ask = NewLink { service: "telegram".into(), understood: true, api_id: Some(1), api_hash: Some("hash".into()), phone: Some("+15550001".into()), ..NewLink::default() };
+    let code = || Answer { code: Some("12345".into()), password: None };
+    let first = linked.link(ask.clone()).await.unwrap().id;
+    assert_eq!(linked.answer(&first, code()).await.unwrap().state, "linked");
+
+    let second = linked.link(ask).await.unwrap().id;
+    let said = linked.answer(&second, code()).await.unwrap_err().to_string();
+    assert_eq!(said, "Ada is in Demido already, so this account was not linked a second time.");
+    assert!(signed_out() && linked.get(&second).is_err() && w.vault.get(&format!("linked.{second}")).unwrap().is_none());
+    assert!(linked.get(&first).unwrap().state == "linked" && w.vault.get(&format!("linked.{first}")).unwrap().is_some());
+
+    // WhatsApp's is known once the phone has linked it. Its number says whose it is: Telegram's Ada is another account.
+    let ask = NewLink { service: "whatsapp".into(), understood: true, ..NewLink::default() };
+    let first = linked.link(ask.clone()).await.unwrap().id;
+    until(|| linked.get(&first).ok().filter(|a| a.state == "linked")).await;
+    let second = linked.link(ask).await.unwrap().id;
+    until(|| linked.get(&second).is_err().then_some(())).await;
+    assert_eq!(linked.all().unwrap().iter().filter(|a| a.service == "whatsapp").map(|a| a.id.as_str()).collect::<Vec<_>>(), [first.as_str()]);
+}
+
 #[tokio::test]
 async fn a_whatsapp_account_is_linked_by_the_phone_through_the_helper_and_sends_through_it() {
     let mut w = world("demido-linked-whatsapp");

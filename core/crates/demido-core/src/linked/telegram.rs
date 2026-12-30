@@ -23,7 +23,7 @@ use tokio::sync::mpsc;
 use super::history::{Mark, Newest};
 use super::orders::given_up;
 use super::{Heard, Line, NewChat, Order, Step};
-use crate::{Error, Result};
+use crate::{Error, Result, refused};
 
 /// What is kept in the vault for a Telegram account: the person's api_id and api_hash, and the session.
 #[derive(Clone, Serialize, Deserialize)]
@@ -291,7 +291,7 @@ impl StandIn {
             let got = reqwest::Client::new().post(format!("{at}/ask?me={me}")).json(what).send().await.map_err(|e| Error::Net(e.to_string()))?;
             let answer: serde_json::Value = got.json().await.map_err(|e| Error::Net(e.to_string()))?;
             return match answer["error"].as_str() {
-                Some(e) => Err(Error::Net(format!("Telegram said no ({e})."))),
+                Some(e) => Err(Error::Net(refused::telegram(e, 0))),
                 None => Ok(answer),
             };
         }
@@ -344,17 +344,24 @@ pub enum Way {
     StandIn(Arc<StandIn>),
 }
 
+/// What went wrong with a sign-in, in words.
+fn sign_in_said(e: SignInError) -> String {
+    match e {
+        SignInError::Other(e) => super::tg::net(e).to_string(),
+        e => refused::telegram(&e.to_string(), 0),
+    }
+}
+
 impl Way {
     /// Asks Telegram to send a code to the person's Telegram app.
     pub async fn begin(&self, api_id: i32, api_hash: &str, phone: &str) -> Result<Pending> {
         match self {
             Way::Real => {
                 let connected = connect(Kept { api_id, api_hash: api_hash.into(), home_dc: 2, dc_options: Vec::new() });
-                let token = connected
-                    .client
-                    .request_login_code(phone, api_hash)
-                    .await
-                    .map_err(|e| Error::Invalid(format!("Telegram did not send a code ({e}). Check the api_id, the api_hash and the number, with its country code.")))?;
+                let token = connected.client.request_login_code(phone, api_hash).await.map_err(|e| match super::tg::net(e) {
+                    Error::Net(why) => Error::Invalid(format!("Telegram did not send a code. {why}")),
+                    e => e,
+                })?;
                 Ok(Pending::Real { connected: Box::new(connected), login: Login::Code(token), phone: phone.into() })
             }
             #[cfg(any(test, debug_assertions))]
@@ -377,7 +384,7 @@ impl Way {
                     pending: Pending::Real { connected, login: Login::Code(token), phone },
                     step: step("code", None, Some("This number has no Telegram account. Make one in Telegram's own app first.".into())),
                 },
-                Err(e) => Went::Again { pending: Pending::Real { connected, login: Login::Code(token), phone }, step: step("code", None, Some(format!("Telegram said no ({e})."))) },
+                Err(e) => Went::Again { pending: Pending::Real { connected, login: Login::Code(token), phone }, step: step("code", None, Some(sign_in_said(e))) },
             },
             #[cfg(any(test, debug_assertions))]
             Pending::StandIn { asked: "code", phone } => {
@@ -404,7 +411,7 @@ impl Way {
                 }
                 Err(e) => Went::Again {
                     pending: Pending::Real { connected, login: Login::Spent, phone },
-                    step: step("password", None, Some(format!("Telegram said no ({e}). Remove the account and link it again."))),
+                    step: step("password", None, Some(format!("{} Remove the account here, and link it again.", sign_in_said(e)))),
                 },
             },
             #[cfg(any(test, debug_assertions))]
@@ -574,7 +581,7 @@ impl Way {
                                             done.send(Ok(answer));
                                         });
                                     }
-                                    Sent::No(why) => done.send(Err(Error::Net(format!("Telegram said no ({why}).")))),
+                                    Sent::No(why) => done.send(Err(Error::Net(refused::telegram(why, 0)))),
                                     Sent::Breaks => return Err(Error::Net("The connection to Telegram broke.".into())),
                                 }
                                 continue;
@@ -583,7 +590,7 @@ impl Way {
                             let fate = (what["do"] == "secret_send" && what["service"] != true).then(|| s.fates.lock().unwrap().pop_front()).flatten();
                             match fate {
                                 Some(Fate::No(why)) => {
-                                    done.send(Err(Error::Net(format!("Telegram said no ({why})."))));
+                                    done.send(Err(Error::Net(refused::telegram(why, 0))));
                                     continue;
                                 }
                                 Some(Fate::Breaks) => return Err(Error::Net("The connection to Telegram broke.".into())),
@@ -605,7 +612,7 @@ impl Way {
                                     .map(|_| serde_json::json!({}))
                                     .map_err(Error::from),
                                 // A thumbnail Telegram will not give, as it often will not ("-503 Timeout").
-                                Some("thumb") if what["id"] == "9" => Err(Error::Net("Telegram said no (rpc error -503: Timeout caused by upload.getFile).".into())),
+                                Some("thumb") if what["id"] == "9" => Err(Error::Net(refused::telegram("Timeout", -503))),
                                 Some("thumb" | "sticker_file" | "story_file") => {
                                     std::fs::write(what["path"].as_str().unwrap_or_default(), TINY_JPEG_BYTES).map(|_| serde_json::json!({ "mime": "image/webp" })).map_err(Error::from)
                                 }
@@ -839,7 +846,10 @@ async fn run_real(c: &mut Connected, position: Option<serde_json::Value>, me: &s
         let _ = tx.send(Heard::Said { chat, line: Box::new(line), count: false }).await;
     }
     let updates = c.updates.take().ok_or_else(|| Ended::Broke(Error::Other("no updates".into())))?;
-    let broke = |e: String| Ended::Broke(Error::Net(format!("Telegram's news could not be followed ({e}).")));
+    let broke = |e: String| {
+        tracing::info!("Telegram's news could not be followed: {e}");
+        Ended::Broke(Error::Net("The connection to Telegram broke.".into()))
+    };
     c.session.set_update_state(UpdateState::All(position.begin(&channels))).await.map_err(|e| broke(e.to_string()))?;
     let stream = c.client.stream_updates(updates, UpdatesConfiguration { catch_up: true }).await.map_err(|e| broke(e.to_string()))?;
     // On a task of its own: an update taken from Telegram is never let go of half read.

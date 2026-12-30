@@ -171,7 +171,7 @@ impl Link {
 
 /// Why a connection broke, in words for the person. What the computers said of it ("Connection refused (os error 111)")
 /// helps nobody at the window: that goes to the log. `held`: it was connected before it broke.
-fn in_words(service: &str, held: bool, e: &Error) -> String {
+pub(crate) fn in_words(service: &str, held: bool, e: &Error) -> String {
     let said = match e {
         Error::Net(said) => said.to_lowercase(),
         Error::Db(_) | Error::Io(_) | Error::Json(_) | Error::Other(_) => return format!("Something went wrong in Demido itself, so it is not connected to {service}."),
@@ -182,11 +182,13 @@ fn in_words(service: &str, held: bool, e: &Error) -> String {
     let number = said.split("os error ").nth(1).and_then(|n| n.split(|c: char| !c.is_ascii_digit()).next()?.parse::<u32>().ok());
     let any = |of: &[&str]| of.iter().any(|w| said.contains(w));
     // No network, no way there, or no address for its name: on Linux, macOS and Windows.
-    if matches!(number, Some(100 | 101 | 113 | 50 | 51 | 65 | 10050 | 10051 | 10065 | 11001 | 11002 | 11004)) || any(&["dns error", "lookup address", "unreachable", "no route to host"]) {
+    if matches!(number, Some(100 | 101 | 113 | 50 | 51 | 65 | 10050 | 10051 | 10065 | 11001 | 11002 | 11004))
+        || any(&["dns error", "lookup address", "unreachable", "no route to host", "cannot be found. this computer"])
+    {
         format!("{service} cannot be found. This computer may not be connected to the internet.")
-    } else if matches!(number, Some(110 | 60 | 10060)) || any(&["timed out", "timeout"]) {
+    } else if matches!(number, Some(110 | 60 | 10060)) || any(&["timed out", "timeout", "did not answer in time"]) {
         format!("{service} did not answer in time.")
-    } else if any(&["said no (", "did not let demido in"]) {
+    } else if any(&["said no", "did not let demido in", "did not allow", "a problem of its own"]) {
         format!("{service} did not let Demido in this time.")
     } else if said.contains("'s helper") {
         format!("The part of Demido that speaks with {service} stopped.")
@@ -264,6 +266,15 @@ where
                 return Some(why);
             }
             Err(Error::Locked(why)) => {
+                // Said by a vault that is not locked: its key does not open what it should. It is asked again as the
+                // keyring is, and not at once, over and over.
+                if !vault.is_locked() {
+                    let pause = keyring.take();
+                    link.set(State::Locked, Some(why), Some(pause), Some(0));
+                    pause_or_now(link, pause).await;
+                    (tries, pauses.next) = (0, SHORTEST);
+                    continue;
+                }
                 link.set(State::Locked, Some(why), None, Some(0));
                 tokio::select! {
                     _ = vault.until_unlocked() => {}

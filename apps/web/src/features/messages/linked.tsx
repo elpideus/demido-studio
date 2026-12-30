@@ -72,6 +72,11 @@ export function ChatApp({ svc }: { svc: Service }) {
   }, [told, Boolean(accounts)])
   useEffect(() => {
     const offs = ['linked.added', 'linked.changed', 'linked.linked', 'linked.removed', 'linked.gone', 'linked.stopped'].map((k) => onCoreEvent(k, () => void again()))
+    // The phone linked an account that is here: said, as nothing else shows it.
+    offs.push(onCoreEvent('linked.twice', (e) => {
+      const { service, said } = e.data
+      if (service === svc.id && typeof said === 'string') toast(said, undefined, 'task-failed')
+    }))
     return () => offs.forEach((o) => o())
   }, [])
   // The same account is back, under another id: what was its own moves there.
