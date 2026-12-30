@@ -1,8 +1,11 @@
 STATUS: PRE-ALPHA
 This build holds the core (the server and the command line) and the web UI.
-Models run on this computer through it, with tools that ask before they reach
-outside; most screens are real, and the ones that are not say so. The desktop
-app (a window and a tray, with the core inside) comes as an installer: .deb,
-.rpm or .AppImage for Linux, a setup .exe for Windows, a .dmg for macOS. It was
-tried on Linux only. The builds are not signed. SHA256SUMS.txt on the releases
-page lists the checksum of every file.
+Models run on this computer through it, with tools that ask before they
+reach outside, unless you let them go on by themselves. The desktop app
+(a window and a tray, with the core inside) comes as an installer: .deb,
+.rpm or .AppImage for Linux, a setup .exe for Windows, a .dmg for macOS. A
+script installed, opened, updated and removed the downloads on clean machines
+with Ubuntu, Windows and macOS. It has been used for real on Linux only: expect
+rough edges on Windows and macOS. No certificate of Apple's or Microsoft's
+signs the programs: both systems warn the first time.
+SHA256SUMS.txt on the releases page lists the checksum of every file.

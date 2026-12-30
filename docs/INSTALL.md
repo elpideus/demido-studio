@@ -15,8 +15,9 @@ own; you open it in a browser, for a computer you reach from others). Both hold 
 
 For a Linux or Windows computer with an ARM processor, take the file with `arm64` in place of `x64`.
 
-**What has been tried:** Linux, on one computer with an NVIDIA card. The builds for Windows and macOS pass the same automatic tests, but
-no person has used them for a day's work yet. If one gives you trouble,
+**What has been tried:** Demido has been used on Linux, on one computer with an NVIDIA card. On Windows (x64) and macOS (Intel) a
+script installed the downloads on clean machines, opened them, asked a stand-in model that used a tool, updated them and took them
+off again (30 December 2026). No person has used them there for a day's work yet, so expect rough edges. If one gives you trouble,
 [say so](https://github.com/elpideus/demido-studio/issues).
 
 **What it needs:** on Linux, a system from 2022 or later (glibc 2.35: Ubuntu 22.04, Debian 12, Fedora 36). Room for the models you
