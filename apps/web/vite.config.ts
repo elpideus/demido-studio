@@ -68,5 +68,7 @@ export default defineConfig({
     },
   },
   server: { host: '127.0.0.1', port: 5173, strictPort: true, fs: { allow: [path('../..')] }, proxy: { '/api': core, '/enter': core } },
-  build: { outDir: 'dist', sourcemap: true, chunkSizeWarningLimit: 900 },
+  // Files that lead from the built code back to its lines are for looking for a fault in it: `DEMIDO_MAPS=yes pnpm app:build`.
+  // They are bigger than all the rest, and nobody else has a use for them.
+  build: { outDir: 'dist', sourcemap: process.env.DEMIDO_MAPS === 'yes', chunkSizeWarningLimit: 900 },
 })

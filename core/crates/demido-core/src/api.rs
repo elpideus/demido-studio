@@ -53,6 +53,7 @@ mod places;
 mod schedules;
 mod search_all;
 mod setup;
+mod smaller;
 pub mod stop;
 mod voice;
 mod wallpaper;
@@ -5786,6 +5787,8 @@ pub fn router(app: App) -> Router {
         .route("/programs/approve/{token}", post(program_approve).get(program_approve_stream))
         .fallback(ui_file)
         .layer(middleware::from_fn_with_state(app.clone(), guard))
+        .layer(smaller::layer())
+        .layer(middleware::map_request(smaller::as_it_is_here))
         .with_state(app)
 }
 

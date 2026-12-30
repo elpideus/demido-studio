@@ -17,6 +17,8 @@ rust-version = "1.100"
 demido-core = { path = "crates/demido-core" }
 anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }
+# What is sent to another computer, compressed (DECISIONS F51). The same version reqwest brings.
+tower-http = { version = "0.6", default-features = false, features = ["compression-br", "compression-gzip"] }
 clap = { version = "4.6", features = ["derive"] }
 directories = "6"
 # A web page turned into its readable text. Read from crates.io on 2026-11-21: 0.20.0, MIT (docs/research/15-search-and-fetch.md).
