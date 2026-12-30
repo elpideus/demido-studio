@@ -342,12 +342,12 @@ jobs:
           path: release
       - name: ${{ matrix.first }}
         shell: bash
-        run: node scripts/try-download.mjs --in release --version "$VERSION" --platform "$PLATFORM" --only "$FIRST" --pictures pictures --throw-away-machine
+        run: node scripts/try-download.mjs --in release --version "$VERSION" --platform "$PLATFORM" --only "$FIRST" --browser --pictures pictures --throw-away-machine
       - name: deb, with the sandbox by the system's own rules
         if: ${{ !cancelled() && matrix.deb }}
         run: |
           sudo apt-get update -qq
-          node scripts/try-download.mjs --in release --version "$VERSION" --platform "$PLATFORM" --only deb --sandbox bubblewrap --pictures pictures --throw-away-machine
+          node scripts/try-download.mjs --in release --version "$VERSION" --platform "$PLATFORM" --only deb --sandbox bubblewrap --browser --pictures pictures --throw-away-machine
       - name: deb, on an Ubuntu with nothing else
         if: ${{ !cancelled() && matrix.bare }}
         run: scripts/try-in-container.sh ubuntu:26.04 deb release "$VERSION" "$PLATFORM" pictures/bare

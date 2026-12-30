@@ -20,6 +20,8 @@
    - files: `index.html` and `notices.txt` come from it, the same as those that were installed.
    - helper: WhatsApp's helper lies beside the core's program, where the core looks for it, and starts.
    - tool: one WASM tool runs in it (scripts/try-tool.mjs).
+   - browser: with `--browser`, Demido downloads its browser (about 130 MB) and opens a tab in it (scripts/try-browser.mjs); with
+     the first file only. Where Ubuntu asks for a profile and the file brings none, it says how to allow it.
    - sandbox: with `--sandbox bubblewrap`, the programs of a model have that one, by the system's own rules.
    - window: it is there and signed in to the core, which only a webview that shows pages can do.
    - closed: the window's program ends; the core goes on, from a program that is still there, and its page still loads.
@@ -35,6 +37,7 @@ import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtemp
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve, sep } from 'node:path'
 import { downloads, readGiven, whenStarted } from './release-files.mjs'
+import { useBrowser } from './try-browser.mjs'
 import { useTool } from './try-tool.mjs'
 
 const SYSTEM = process.platform
@@ -106,6 +109,7 @@ function linuxPackage(file, bare, { name, install, only, list, remove, tools }) 
 /** What lets Demido make its sandbox on Ubuntu 24.04 and later (DECISIONS F53), and the rule of Ubuntu's that asks for it. */
 const PROFILE = '/etc/apparmor.d/demido'
 const RULE = '/proc/sys/kernel/apparmor_restrict_unprivileged_userns'
+const asksForProfiles = () => existsSync(RULE) && readFileSync(RULE, 'utf8').trim() === '1'
 
 /** Every kind: `(file, folder, env, bare)` to `{ app, core, ui, files, faults?, again?, remove }`. `folder` is this try's own. */
 const KINDS = {
@@ -344,7 +348,7 @@ function traces() {
 
 // ───────── one file, from the install to what is left ─────────
 
-export async function tryOne({ file, kind, version, pictures, sandbox, bare }) {
+export async function tryOne({ file, kind, version, pictures, sandbox, browser, bare }) {
   const folder = realpathSync(mkdtempSync(join(tmpdir(), 'demido-try-')))
   const home = join(folder, 'home')
   mkdirSync(home)
@@ -433,10 +437,19 @@ export async function tryOne({ file, kind, version, pictures, sandbox, bare }) {
       has = used.sandbox
       notes.push(`tool: a WASM tool runs in it: ${used.said}`)
     })
+    if (browser) {
+      await during('browser', async () => {
+        const said = await useBrowser({ core: core.program, env, address: core.address }).catch((e) => e)
+        // Only the package brings the profile Ubuntu asks for; a Demido put there by hand says how to get one (docs/INSTALL.md).
+        if (kind !== 'deb' && asksForProfiles()) see(said instanceof Error && said.message.includes('sandbox allow'), 'without a profile, it says how to allow the browser here', `without a profile, it should say how to allow it, and says: ${said.message ?? said}`)
+        else if (said instanceof Error) throw said
+        else notes.push(`browser: ${said}`)
+      })
+    }
     await during('sandbox', () => {
       if (!sandbox) return notes.push(`sandbox: ${has ? `${has.kind}${has.why_not ? ` (${has.why_not})` : ''}` : 'not known'}; none was asked for here`)
       // Where the system lets every program make a sandbox, finding one shows nothing about the profile.
-      if (kind === 'deb') see(existsSync(RULE) && readFileSync(RULE, 'utf8').trim() === '1', "Ubuntu's own rule is on here: only a program with a profile makes one", `this machine does not have Ubuntu's rule on (${RULE}), so nothing is shown here about a real one`)
+      if (kind === 'deb') see(asksForProfiles(), "Ubuntu's own rule is on here: only a program with a profile makes one", `this machine does not have Ubuntu's rule on (${RULE}), so nothing is shown here about a real one`)
       see(has?.kind === sandbox, `Demido has a working one: ${has?.kind}`, `Demido should have ${sandbox}, and has ${has ? `${has.kind}: ${has.why_not}` : 'not said which: see the part "tool"'}`)
     })
   }
@@ -515,7 +528,7 @@ export async function tryOne({ file, kind, version, pictures, sandbox, bare }) {
 }
 
 async function main(words) {
-  const { in: dir, version, platform, only, pictures, sandbox, bare, 'throw-away-machine': thrownAway } = readGiven(words)
+  const { in: dir, version, platform, only, pictures, sandbox, browser, bare, 'throw-away-machine': thrownAway } = readGiven(words)
   if (thrownAway !== true) throw new Error('this installs and removes programs, and ends every Demido that runs. It is for a machine that is thrown away afterwards; say so with --throw-away-machine')
   if (typeof dir !== 'string' || typeof version !== 'string' || typeof platform !== 'string') throw new Error('--in, --version and --platform are needed')
   const kinds = typeof only === 'string' ? only.split(',') : null
@@ -526,7 +539,7 @@ async function main(words) {
   for (const { name, kind } of files) {
     console.log(`\n── ${name}`)
     const file = resolve(dir, name)
-    const { faults, notes } = existsSync(file) ? await tryOne({ file, kind, version, sandbox, bare: bare === true, pictures: typeof pictures === 'string' ? resolve(pictures) : null }) : { faults: ['the file is not there'], notes: [] }
+    const { faults, notes } = existsSync(file) ? await tryOne({ file, kind, version, sandbox, browser: browser === true && name === files[0].name, bare: bare === true, pictures: typeof pictures === 'string' ? resolve(pictures) : null }) : { faults: ['the file is not there'], notes: [] }
     for (const n of notes) console.log(`   ok    ${n}`)
     for (const f of faults) console.log(`   FAULT ${f}`)
     if (faults.length) bad++
