@@ -19,6 +19,9 @@ use crate::{Error, Result};
 #[derive(Clone, Debug, Default, Deserialize, ToSchema)]
 pub struct Comment {
     pub text: String,
+    /// The formatting of its words, and whom they name (`Outgoing.entities`).
+    #[serde(default)]
+    pub entities: Vec<super::more::Mark>,
     /// The comment it answers, by its id; none answers the post.
     #[serde(default)]
     pub quote: Option<String>,
@@ -91,7 +94,7 @@ impl Linked {
             return Err(Error::Invalid("A comment there is 4096 characters at most.".into()));
         }
         let quote = comment.quote.as_ref().map(|q| json!({ "id": q }));
-        let what = json!({ "do": "comment", "chat": chat, "id": post, "text": text, "quote": quote });
+        let what = json!({ "do": "comment", "chat": chat, "id": post, "text": text, "quote": quote, "entities": super::more::marks_of(&comment.text, &comment.entities) });
         // It goes to the channel's discussion group, whose id Telegram says: the post is what it is known by here.
         let draft = Line { chat: format!("{chat}/{post}"), text: text.into(), mine: true, at: crate::now_ms(), ..Line::default() };
         let account = id.to_string();

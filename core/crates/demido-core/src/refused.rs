@@ -153,6 +153,10 @@ pub(crate) fn telegram_bot(code: i64, said: &str) -> String {
 pub(crate) fn discord(status: u16, body: &Value) -> String {
     let (code, said) = (body["code"].as_i64().unwrap_or(0), body["message"].as_str().unwrap_or_default().trim());
     tracing::info!("Discord said no: {status}, {code}: {said}");
+    // It puts a test before somebody who may be a program: only its own app can show it.
+    if body["captcha_key"].is_array() {
+        return "Discord wants to see that you are a person. Do this in Discord's own app.".into();
+    }
     let words = match (code, status) {
         (50_007 | 50_278, _) => "This person takes messages only from their friends, or from people in a server they are in.",
         (50_001, _) => "You cannot see this channel any more.",
@@ -251,6 +255,7 @@ mod tests {
             (413, Value::Null, "The file is larger than Discord takes from this account."),
             (502, json!({ "message": "<html><head> Bad gateway" }), "Discord has a problem of its own now. Try again in a little while."),
             (418, Value::Null, "Discord did not allow it. Its own app may say why."),
+            (400, json!({ "captcha_key": ["captcha-required"] }), "Discord wants to see that you are a person. Do this in Discord's own app."),
         ] {
             assert_eq!(discord(status, &body), words);
             plain(&discord(status, &body));

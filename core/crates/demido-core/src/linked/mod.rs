@@ -52,6 +52,9 @@ pub struct Account {
     pub name: String,
     /// Its username or phone number there.
     pub handle: String,
+    /// Its own id there, by which messages name it. Empty until it is known.
+    #[serde(default)]
+    pub me: String,
     /// `linking` (a step is waiting for the person) or `linked`.
     pub state: String,
     /// What linking waits for, while it does.
@@ -99,8 +102,20 @@ pub struct Chat {
     pub place: Option<String>,
     pub last_at: Option<i64>,
     pub last_text: String,
+    /// Who wrote the last message, by the name Demido knows; none for the person's own, and where the service says what
+    /// happened (someone joined).
+    #[serde(default)]
+    pub last_from: Option<String>,
+    /// The last message is the person's own, and how far it got (`sent`, `delivered`, `read`, `played`).
+    #[serde(default)]
+    pub last_mine: bool,
+    #[serde(default)]
+    pub last_state: Option<String>,
     /// Unread, as the service counts them and as new ones come; opening the chat sets it to none.
     pub unread: i64,
+    /// How many of the unread name the person, or answer them.
+    #[serde(default)]
+    pub mentions: i64,
     #[serde(default)]
     pub pinned: bool,
     #[serde(default)]
@@ -118,8 +133,19 @@ pub struct Chat {
     /// Marked unread by the person, as the services' apps let one do.
     #[serde(default)]
     pub marked: bool,
+    /// The message up to which it was read, where the service says so (Discord): what came after it is new.
+    #[serde(default)]
+    pub read_to: Option<String>,
+    /// Its place among WhatsApp's favourites, the first at 0; none: it is not one.
+    #[serde(default)]
+    pub favourite: Option<i64>,
+    /// How long new messages stay before they disappear for everyone, in seconds; 0: for good.
+    #[serde(default)]
+    pub lasting: i64,
     /// What the service says of the chat beside its name: `{ bot, contact, own (the person's own, Telegram's Saved
-    /// Messages), blocked, verified }`.
+    /// Messages), blocked, verified }`; of a channel of a Discord server `{ server (its id), group (the group of
+    /// channels it is in), order, hidden (the person may not see it), closed (nor write in it), muted_with (what it is
+    /// muted with), parent (a thread's channel, or a post's forum), joined, over (put away), tags (a forum's) }`.
     #[serde(default)]
     #[schema(value_type = Option<Object>)]
     pub extra: Option<serde_json::Value>,
@@ -166,7 +192,7 @@ pub struct Line {
     /// id }] (its formatting, in UTF-16 units), buttons: [[{ text, kind, url, data }]] (a bot's), keyboard (a bot's
     /// reply keyboard), link: { url, site, title, description, thumb, photo } (its link's preview), album (the id
     /// of the album it is in), service (it says what happened: someone joined, a name changed), views, via (the
-    /// bot it came through), mentions: [ids] }`.
+    /// bot it came through), mentions: [ids], for_me (it names the person, or answers them) }`.
     #[serde(default)]
     #[schema(value_type = Option<Object>)]
     pub extra: Option<serde_json::Value>,
@@ -178,6 +204,9 @@ pub struct Line {
     /// could not ask the service for them yet. Asking for those older than the next one brings them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub gap: bool,
+    /// When it disappears for everyone (milliseconds since 1970), in a chat whose messages do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires: Option<i64>,
     /// The service's own message, encoded: kept, never given to the window.
     #[serde(skip)]
     pub raw: Option<String>,
@@ -226,6 +255,14 @@ pub struct NewChat {
     /// When its newest message was written, where that count comes with it: with nothing newer than what is kept, the
     /// count can only go down. One read in Demido alone (without read receipts) is not unread again (DECISIONS G34).
     pub newest: Option<i64>,
+    /// How many of the unread name the person, where the service counts them.
+    pub mentions: Option<i64>,
+    /// Something in it is unread, and the service does not say how much (a Discord server's channel).
+    pub some: bool,
+    /// The message up to which it was read, where the service says so.
+    pub read_to: Option<String>,
+    /// How long its new messages stay, in seconds, where the service says; 0: for good.
+    pub lasting: Option<i64>,
     /// A name that stands in for a better one (a sender's own name for a direct chat): it replaces only a
     /// placeholder, never a chat's own name.
     pub weak: bool,
@@ -239,11 +276,31 @@ pub struct NewChat {
     pub extra: Option<serde_json::Value>,
 }
 
+/// A Discord server as its list shows it (DECISIONS G64): its name, its place among the person's servers, and what else
+/// Discord says of it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+#[schema(as = LinkedServer)]
+pub struct Place {
+    pub id: String,
+    pub name: String,
+    pub position: i64,
+    /// `{ icon (its picture's name), folder: { id, name, color }, groups: [{ id, name, muted_until }] (its channel groups,
+    /// in their order), roles: { id: { name, color, named (anyone may name it) } }, mine: [role ids], emoji: [{ id, name,
+    /// moving, usable }], anywhere (its emoji may be used in other chats: Nitro), muted_until, owner }`.
+    #[schema(value_type = Object)]
+    pub said: serde_json::Value,
+}
+
 /// What stands for a name the service did not give: nothing, "A conversation", "someone", or the id's number.
 pub fn is_placeholder(name: &str, id: &str) -> bool {
     let name = name.trim();
     name.is_empty() || name == "A conversation" || name == "someone" || name == id.split('@').next().unwrap_or(id)
 }
+
+/// A chat is read, in Demido: up to its newest message, where it is known how far it was read. A `WHERE` follows.
+const READ: &str = "UPDATE linked_chats SET unread = 0, mentions = 0, read_to = COALESCE((SELECT m.id FROM linked_messages m
+    WHERE m.account = linked_chats.account AND m.chat = linked_chats.id AND (length(m.id), m.id) > (length(linked_chats.read_to), linked_chats.read_to) AND m.id NOT GLOB '*[^0-9]*'
+    ORDER BY length(m.id) DESC, m.id DESC LIMIT 1), read_to)";
 
 /// The same, in SQL, for a column of names beside a column of ids.
 const PLACEHOLDER: &str = "(TRIM({n}) IN ('', 'A conversation', 'someone') OR {n} = CASE WHEN INSTR({i}, '@') > 0 THEN SUBSTR({i}, 1, INSTR({i}, '@') - 1) ELSE {i} END)";
@@ -377,16 +434,20 @@ pub enum Heard {
         chat: String,
         id: String,
         text: String,
+        /// What of its `extra` went with the old words, and what the new ones have (a formatting, whom they name).
+        extra: Option<serde_json::Value>,
     },
     Deleted {
         chat: String,
         id: String,
     },
-    /// How far the person's own messages got.
+    /// How far the person's own messages got; in a group, with one of its members (`who`), and when.
     Receipt {
         chat: String,
         ids: Vec<String>,
         state: String,
+        who: Option<String>,
+        at: Option<i64>,
     },
     /// Someone is typing or recording, or stopped (`paused`). Not kept: told to the window.
     Typing {
@@ -411,8 +472,16 @@ pub enum Heard {
     UnreadAtMost {
         chat: String,
         unread: i64,
+        /// How many of them name the person, where the service says.
+        mentions: Option<i64>,
         marked: Option<bool>,
         asked: Option<i64>,
+    },
+    /// The person marked what comes after a message unread again (Discord), here or on another device: the count is that of
+    /// those messages, more than it was.
+    UnreadAfter {
+        chat: String,
+        id: String,
     },
     /// The person marked a chat unread on the phone, or took the mark away. The count is left as it is.
     MarkedIs {
@@ -464,6 +533,39 @@ pub enum Heard {
     },
     /// A sticker made one of the person's favourites, or no longer, on any of their devices (WhatsApp).
     Faved(Faved),
+    /// WhatsApp's favourite chats, all of them in their order; each by every id it goes by.
+    Favourites(Vec<Vec<String>>),
+    /// A message in a chat whose messages disappear is kept there for good, or no longer (WhatsApp's "Keep").
+    Stays {
+        chat: String,
+        id: String,
+        stays: bool,
+    },
+    /// Discord's servers: `whole` when these are all there are.
+    Places {
+        places: Vec<Place>,
+        whole: bool,
+    },
+    /// A server the person is no longer in: its channels go with it.
+    PlaceGone(String),
+    /// Someone voted in a poll whose votes the service counts, or took it back (Discord).
+    Voted {
+        chat: String,
+        id: String,
+        option: String,
+        mine: bool,
+        on: bool,
+    },
+    /// Who is the person's friend, asks to be one, or is blocked is not as it was (Discord).
+    Friends,
+    /// Every channel a Discord server has: another one of it that is kept is no more.
+    Channels {
+        server: String,
+        all: Vec<String>,
+    },
+    /// A chat that is no more at the service (a channel of a server that was deleted): it leaves the list, with what was
+    /// kept of it.
+    ChatGone(String),
     /// A message deleted for the person only, here or on another of their devices.
     Gone4Me {
         chat: String,
@@ -686,12 +788,14 @@ impl Linked {
                 code: "12345".into(),
                 password: Some("heron".into()),
                 rich: true,
+                since: now_ms(),
+                history: std::sync::Mutex::new(HashMap::from([(stand_in::SURVEY.to_string(), stand_in::survey(now_ms()))])),
                 secret_ring: other.is_none(),
                 me: other,
                 calls_at,
                 ..telegram::StandIn::default()
             }));
-            me.whatsapp = whatsapp::Way::StandIn(Arc::new(whatsapp::StandIn { rich: true, ring: true, ..whatsapp::StandIn::default() }));
+            me.whatsapp = whatsapp::Way::StandIn(Arc::new(whatsapp::StandIn { rich: true, since: now_ms(), ring: true, ..whatsapp::StandIn::default() }));
         }
         // And Discord, at a stand-in's address (`core/dev/discord-stand-in.mjs`).
         #[cfg(debug_assertions)]
@@ -730,6 +834,7 @@ impl Linked {
             service: r.get(1)?,
             name: r.get(2)?,
             handle: r.get(3)?,
+            me: r.get(4)?,
             state: r.get(5)?,
             created_at: r.get(6)?,
             send_read: r.get::<_, i64>(7)? != 0,
@@ -781,7 +886,8 @@ impl Linked {
 
     /// Discord's REST API, as an account.
     async fn discord_client(&self, id: &str) -> Result<discord::Client> {
-        Ok(discord::Client::with(self.discord_http.get_or_init(discord::http).clone(), &self.discord_at, &self.secret(id).await?))
+        let roles = self.places(id)?.iter().flat_map(|p| p.said["mine"].as_array().into_iter().flatten().filter_map(|r| r.as_str()).map(str::to_string).collect::<Vec<_>>()).collect();
+        Ok(discord::Client::with(self.discord_http.get_or_init(discord::http).clone(), &self.discord_at, &self.secret(id).await?).of_roles(roles))
     }
 
     /// Takes the sign-in of an account that was removed out of the vault, if one was kept in the meantime.
@@ -1014,13 +1120,22 @@ impl Linked {
     /// An account's chats: pinned first, then the newest.
     pub fn chats(&self, id: &str) -> Result<Vec<Chat>> {
         self.get(id)?;
+        let now = crate::now_ms();
         self.db.with(|c| {
-            c.prepare(
-                "SELECT account, id, name, kind, place, last_at, last_text, unread, pinned, archived, muted_until, about, members, marked, extra FROM linked_chats WHERE account = ?1
-                 ORDER BY pinned DESC, last_at IS NULL, last_at DESC, place, name COLLATE NOCASE",
-            )?
+            c.prepare(&format!(
+                "SELECT c.account, c.id, c.name, c.kind, c.place, c.last_at, c.last_text, c.unread, c.pinned, c.archived, c.muted_until, c.about, c.members, c.marked, c.extra,
+                        c.mentions, c.favourite, c.lasting, COALESCE(m.mine, 0), CASE WHEN m.mine = 1 AND m.deleted = 0 THEN m.state END,
+                        CASE WHEN m.mine = 0 AND json_extract(m.extra, '$.service') IS NULL THEN m.from_name END, m.from_id, c.read_to
+                     FROM linked_chats c LEFT JOIN linked_messages m ON m.rowid =
+                        (SELECT rowid FROM linked_messages WHERE account = c.account AND chat = c.id ORDER BY at DESC, {} DESC, {} DESC, rowid DESC LIMIT 1) AND m.at >= COALESCE(c.last_at, 0)
+                     WHERE c.account = ?1 ORDER BY c.pinned DESC, c.last_at IS NULL, c.last_at DESC, c.place, c.name COLLATE NOCASE",
+                history::LONG,
+                history::NAMED
+            ))?
             .query_map([id], |r| {
                 let members: Option<String> = r.get(12)?;
+                let (from, from_id): (Option<String>, Option<String>) = (r.get(20)?, r.get(21)?);
+                let muted: i64 = r.get(10)?;
                 Ok(Chat {
                     account: r.get(0)?,
                     id: r.get(1)?,
@@ -1032,11 +1147,19 @@ impl Linked {
                     unread: r.get(7)?,
                     pinned: r.get::<_, i64>(8)? != 0,
                     archived: r.get::<_, i64>(9)? != 0,
-                    muted_until: r.get(10)?,
+                    // A time that is over mutes nothing.
+                    muted_until: if muted > 0 && muted <= now { 0 } else { muted },
                     about: r.get(11)?,
                     members: members.and_then(|m| serde_json::from_str(&m).ok()),
                     marked: r.get::<_, i64>(13)? != 0,
                     extra: r.get::<_, Option<String>>(14)?.and_then(|m| serde_json::from_str(&m).ok()),
+                    mentions: r.get(15)?,
+                    read_to: r.get(22)?,
+                    favourite: r.get(16)?,
+                    lasting: r.get(17)?,
+                    last_mine: r.get::<_, i64>(18)? != 0,
+                    last_state: r.get(19)?,
+                    last_from: from.filter(|n| !is_placeholder(n, from_id.as_deref().unwrap_or_default())),
                 })
             })?
             .collect()
@@ -1082,13 +1205,16 @@ impl Linked {
         self.db.with(|c| {
             c.execute(
                 &format!(
-                    "INSERT INTO linked_chats (account, id, name, kind, place, unread, pinned, archived, muted_until, about, members, marked, extra)
-                     VALUES (?1, ?2, ?3, ?4, ?5, COALESCE(?6, 0), COALESCE(?9, 0), COALESCE(?10, 0), COALESCE(?11, 0), ?12, ?13, COALESCE(?15, 0), ?16)
+                    "INSERT INTO linked_chats (account, id, name, kind, place, unread, pinned, archived, muted_until, about, members, marked, extra, mentions, lasting, read_to)
+                     VALUES (?1, ?2, ?3, ?4, ?5, COALESCE(?6, ?19), COALESCE(?9, 0), COALESCE(?10, 0), COALESCE(?11, 0), ?12, ?13, COALESCE(?15, 0), ?16, COALESCE(?18, 0), COALESCE(?20, 0), ?21)
                      ON CONFLICT (account, id) DO UPDATE SET
                         name = CASE WHEN ?7 THEN linked_chats.name WHEN ?8 AND NOT {old} THEN linked_chats.name ELSE excluded.name END,
                         kind = CASE WHEN ?14 THEN excluded.kind ELSE linked_chats.kind END,
                         place = COALESCE(excluded.place, linked_chats.place),
-                        unread = CASE WHEN linked_chats.last_at >= ?17 THEN MIN(linked_chats.unread, COALESCE(?6, linked_chats.unread)) ELSE COALESCE(?6, linked_chats.unread) END,
+                        unread = CASE WHEN linked_chats.last_at >= ?17 THEN MIN(linked_chats.unread, COALESCE(?6, linked_chats.unread)) ELSE COALESCE(?6, MAX(linked_chats.unread, ?19)) END,
+                        mentions = CASE WHEN linked_chats.last_at >= ?17 THEN MIN(linked_chats.mentions, COALESCE(?18, linked_chats.mentions)) ELSE COALESCE(?18, linked_chats.mentions) END,
+                        lasting = COALESCE(?20, linked_chats.lasting),
+                        read_to = CASE WHEN linked_chats.read_to IS NULL OR (length(?21), ?21) > (length(linked_chats.read_to), linked_chats.read_to) THEN COALESCE(?21, linked_chats.read_to) ELSE linked_chats.read_to END,
                         pinned = COALESCE(?9, linked_chats.pinned), archived = COALESCE(?10, linked_chats.archived),
                         muted_until = COALESCE(?11, linked_chats.muted_until), about = COALESCE(?12, linked_chats.about),
                         members = COALESCE(?13, linked_chats.members), marked = COALESCE(?15, linked_chats.marked),
@@ -1112,7 +1238,11 @@ impl Linked {
                     !chat.kind.is_empty() && !chat.weak,
                     chat.marked,
                     extra,
-                    chat.newest
+                    chat.newest,
+                    chat.mentions,
+                    chat.some as i64,
+                    chat.lasting,
+                    chat.read_to
                 ],
             )
         })?;
@@ -1142,7 +1272,7 @@ impl Linked {
     /// Sets every chat of an account as read in Demido: its own counts only, nothing at the service.
     pub fn all_read(&self, id: &str) -> Result<()> {
         self.get(id)?;
-        self.db.with(|c| c.execute("UPDATE linked_chats SET unread = 0 WHERE account = ?1", [id]))?;
+        self.db.with(|c| c.execute(&format!("{READ} WHERE account = ?1"), [id]))?;
         self.events.tell("linked.chats", Some(id), json!({}));
         Ok(())
     }
@@ -1160,8 +1290,8 @@ impl Linked {
         let reactions = serde_json::to_string(&line.reactions).unwrap_or_else(|_| "[]".into());
         let new = self.db.with(|c| {
             c.execute(
-                "INSERT OR IGNORE INTO linked_messages (account, chat, id, from_id, from_name, mine, text, at, media, raw, quote, reactions, edited, deleted, forwarded, state, extra, pinned)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                "INSERT OR IGNORE INTO linked_messages (account, chat, id, from_id, from_name, mine, text, at, media, raw, quote, reactions, edited, deleted, forwarded, state, extra, pinned, expires)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
                 rusqlite::params![
                     id,
                     line.chat,
@@ -1180,7 +1310,8 @@ impl Linked {
                     line.forwarded as i64,
                     line.state,
                     extra,
-                    line.pinned as i64
+                    line.pinned as i64,
+                    line.expires
                 ],
             )
         })? > 0;
@@ -1200,25 +1331,27 @@ impl Linked {
                     &format!(
                         "UPDATE linked_messages SET media = COALESCE(?4, media), raw = COALESCE(raw, ?5),
                             quote = COALESCE(quote, ?6), reactions = CASE WHEN reactions = '[]' THEN ?7 ELSE reactions END,
-                            state = CASE WHEN {} > {} THEN ?8 ELSE state END, extra = COALESCE(?9, extra)
+                            state = CASE WHEN {} > {} THEN ?8 ELSE state END, extra = COALESCE(?9, extra), expires = COALESCE(?10, expires)
                          WHERE account = ?1 AND chat = ?2 AND id = ?3 AND deleted = 0",
                         rank_sql("?8"),
                         rank_sql("state")
                     ),
-                    rusqlite::params![id, line.chat, line.id, media, line.raw, quote, reactions, line.state, extra],
+                    rusqlite::params![id, line.chat, line.id, media, line.raw, quote, reactions, line.state, extra, line.expires],
                 )
             })?;
         }
         Ok(new)
     }
 
-    /// A chat's newest message, and one more unread when it is someone else's.
+    /// A chat's newest message, and one more unread when it is someone else's; one more that names the person, too.
     fn touch(&self, id: &str, chat: &str, line: &Line, count: bool) -> Result<()> {
         let short = short(line);
+        let count = count && !line.mine;
         self.db.with(|c| {
             c.execute(
-                "UPDATE linked_chats SET last_at = MAX(COALESCE(last_at, 0), ?3), last_text = CASE WHEN ?3 >= COALESCE(last_at, 0) THEN ?4 ELSE last_text END, unread = unread + ?5 WHERE account = ?1 AND id = ?2",
-                rusqlite::params![id, chat, line.at, short, (count && !line.mine) as i64],
+                "UPDATE linked_chats SET last_at = MAX(COALESCE(last_at, 0), ?3), last_text = CASE WHEN ?3 >= COALESCE(last_at, 0) THEN ?4 ELSE last_text END, unread = unread + ?5,
+                    mentions = mentions + ?6 WHERE account = ?1 AND id = ?2",
+                rusqlite::params![id, chat, line.at, short, count as i64, (count && for_me(line)) as i64],
             )
         })?;
         Ok(())
@@ -1347,16 +1480,18 @@ impl Linked {
                 }
                 self.events.tell("linked.message", Some(id), json!({ "chat": chat, "changed": msg }));
             }
-            Heard::Edit { chat, id: msg, text } => {
+            Heard::Edit { chat, id: msg, text, extra } => {
                 self.changed_live(id, &chat, &msg);
                 let changed = self.db.with(|c| {
                     c.execute(
-                        "UPDATE linked_messages SET text = CASE WHEN deleted = 1 THEN text ELSE ?4 END, edited = 1 WHERE account = ?1 AND chat = ?2 AND id = ?3",
-                        rusqlite::params![id, chat, msg, text],
+                        "UPDATE linked_messages SET text = CASE WHEN deleted = 1 THEN text ELSE ?4 END, edited = 1,
+                            extra = CASE WHEN deleted = 1 OR ?5 IS NULL THEN extra ELSE NULLIF(json_patch(COALESCE(extra, '{}'), ?5), '{}') END
+                         WHERE account = ?1 AND chat = ?2 AND id = ?3",
+                        rusqlite::params![id, chat, msg, text, extra.as_ref().map(serde_json::Value::to_string)],
                     )
                 })?;
                 if changed == 0 {
-                    self.too_early(id, &chat.clone(), &msg.clone(), Heard::Edit { chat, id: msg, text });
+                    self.too_early(id, &chat.clone(), &msg.clone(), Heard::Edit { chat, id: msg, text, extra });
                     return Ok(());
                 }
                 self.relist(id, &chat, None)?;
@@ -1382,16 +1517,22 @@ impl Linked {
                 self.relist(id, &chat, None)?;
                 self.events.tell("linked.message", Some(id), json!({ "chat": chat, "changed": msg }));
             }
-            Heard::Receipt { chat, ids, state } => {
+            Heard::Receipt { chat, ids, state, who, at } => {
                 // A message whose sending never got its answer, and that arrived all the same.
                 self.settled_by_receipt(id, &ids)?;
+                // One of a group's: how far the message is for all of them.
+                let far = match &who {
+                    Some(who) => self.receipts_of(id, &chat, &ids, &state, who, at.unwrap_or_else(crate::now_ms))?,
+                    None => HashMap::new(),
+                };
                 // A receipt only moves a message on: read is past delivered, played past read.
                 let early = self.db.with(|c| {
                     let mut early = Vec::new();
                     for msg in &ids {
+                        let now = far.get(msg).map_or(Some(&state), Option::as_ref);
                         c.execute(
                             &format!("UPDATE linked_messages SET state = ?4 WHERE account = ?1 AND chat = ?2 AND id = ?3 AND {} > {}", rank_sql("?4"), rank_sql("state")),
-                            rusqlite::params![id, chat, msg, state],
+                            rusqlite::params![id, chat, msg, now],
                         )?;
                         if c.query_row("SELECT COUNT(*) FROM linked_messages WHERE account = ?1 AND chat = ?2 AND id = ?3", [id, &chat, msg], |r| r.get::<_, i64>(0))? == 0 {
                             early.push(msg.clone());
@@ -1400,7 +1541,7 @@ impl Linked {
                     Ok(early)
                 })?;
                 for msg in early {
-                    self.too_early(id, &chat, &msg, Heard::Receipt { chat: chat.clone(), ids: vec![msg.clone()], state: state.clone() });
+                    self.too_early(id, &chat, &msg, Heard::Receipt { chat: chat.clone(), ids: vec![msg.clone()], state: state.clone(), who: who.clone(), at });
                 }
                 self.events.tell("linked.message", Some(id), json!({ "chat": chat, "receipt": state }));
             }
@@ -1435,7 +1576,7 @@ impl Linked {
                     // One that is not kept comes with its reactions when its chat is read.
                     let Some(old) = old else { return Ok(0) };
                     let mut all: Vec<serde_json::Value> = serde_json::from_str(&old).unwrap_or_default();
-                    let of = |r: &serde_json::Value| emoji.as_deref().is_none_or(|e| r["emoji"] == e);
+                    let of = |r: &serde_json::Value| emoji.as_deref().is_none_or(|e| r["emoji"].as_str().is_some_and(|r| same_emoji(r, e)));
                     match &who {
                         None => all.retain(|r| !of(r)),
                         Some(who) => {
@@ -1505,6 +1646,115 @@ impl Linked {
                 self.events.tell("linked.message", Some(id), json!({ "chat": chat, "changed": msg }));
             }
             Heard::Faved(f) => self.keep_faved(id, &f)?,
+            Heard::Favourites(all) => {
+                self.db.with(|c| {
+                    let whole = c.unchecked_transaction()?;
+                    whole.execute("UPDATE linked_chats SET favourite = NULL WHERE account = ?1 AND favourite IS NOT NULL", [id])?;
+                    for (place, ids) in all.iter().enumerate() {
+                        for chat in ids {
+                            whole.execute("UPDATE linked_chats SET favourite = ?3 WHERE account = ?1 AND id = ?2", rusqlite::params![id, chat, place as i64])?;
+                        }
+                    }
+                    whole.commit()
+                })?;
+                self.events.tell("linked.chats", Some(id), json!({}));
+            }
+            Heard::Stays { chat, id: msg, stays } => {
+                let changed = self.db.with(|c| {
+                    c.execute(
+                        "UPDATE linked_messages SET extra = json_set(COALESCE(extra, '{}'), '$.stays', json(CASE WHEN ?4 THEN 'true' ELSE 'false' END)),
+                            expires = CASE WHEN ?4 THEN NULL ELSE COALESCE(expires, at + 1000 * (SELECT NULLIF(lasting, 0) FROM linked_chats WHERE account = ?1 AND id = ?2)) END
+                         WHERE account = ?1 AND chat = ?2 AND id = ?3 AND deleted = 0",
+                        rusqlite::params![id, chat, msg, stays],
+                    )
+                })?;
+                if changed == 0 {
+                    self.too_early(id, &chat.clone(), &msg.clone(), Heard::Stays { chat, id: msg, stays });
+                    return Ok(());
+                }
+                self.events.tell("linked.message", Some(id), json!({ "chat": chat, "changed": msg }));
+            }
+            Heard::Places { places, whole } => {
+                self.db.with(|c| {
+                    let all = c.unchecked_transaction()?;
+                    if whole {
+                        all.execute("DELETE FROM linked_places WHERE account = ?1", [id])?;
+                    }
+                    for p in &places {
+                        all.execute(
+                            "INSERT INTO linked_places (account, id, name, position, said) VALUES (?1, ?2, ?3, ?4, ?5)
+                             ON CONFLICT (account, id) DO UPDATE SET name = excluded.name, position = excluded.position, said = excluded.said",
+                            rusqlite::params![id, p.id, p.name, p.position, p.said.to_string()],
+                        )?;
+                    }
+                    all.commit()
+                })?;
+                // Those the person left while Demido was away.
+                if whole {
+                    let here: std::collections::HashSet<&str> = places.iter().map(|p| p.id.as_str()).collect();
+                    let kept: Vec<String> = self.db.with(|c| {
+                        c.prepare("SELECT DISTINCT json_extract(extra, '$.server') FROM linked_chats WHERE account = ?1 AND json_extract(extra, '$.server') IS NOT NULL")?
+                            .query_map([id], |r| r.get(0))?
+                            .collect()
+                    })?;
+                    for server in kept.into_iter().filter(|s| !here.contains(s.as_str())) {
+                        self.heard(id, Heard::Channels { server, all: Vec::new() })?;
+                    }
+                }
+                self.events.tell("linked.places", Some(id), json!({}));
+            }
+            Heard::Friends => {
+                self.events.tell("linked.friends", Some(id), json!({}));
+            }
+            Heard::PlaceGone(place) => {
+                self.db.with(|c| c.execute("DELETE FROM linked_places WHERE account = ?1 AND id = ?2", [id, &place]))?;
+                self.events.tell("linked.places", Some(id), json!({}));
+                self.heard(id, Heard::Channels { server: place, all: Vec::new() })?;
+            }
+            Heard::Channels { server, all } => {
+                // One kept before Demido knew its server is known by the server's name.
+                let gone: Vec<String> = self.db.with(|c| {
+                    c.prepare(
+                        "SELECT id FROM linked_chats WHERE account = ?1 AND (
+                            (json_extract(extra, '$.server') = ?2 AND COALESCE(json_extract(extra, '$.parent'), id) NOT IN (SELECT value FROM json_each(?3)))
+                            OR (json_extract(extra, '$.server') IS NULL AND (name LIKE '#%' OR kind = 'voice') AND id NOT IN (SELECT value FROM json_each(?3))
+                                AND place = (SELECT name FROM linked_places WHERE account = ?1 AND id = ?2)))",
+                    )?
+                    .query_map(rusqlite::params![id, server, json!(all).to_string()], |r| r.get(0))?
+                    .collect()
+                })?;
+                if !gone.is_empty() {
+                    for chat in gone {
+                        self.chat_gone(id, &chat)?;
+                    }
+                    self.events.tell("linked.chats", Some(id), json!({}));
+                }
+            }
+            Heard::Voted { chat, id: msg, option, mine, on } => {
+                let Some(mut media) = self.one(id, &chat, &msg).ok().and_then(|l| l.media).filter(|m| m["kind"] == "poll") else { return Ok(()) };
+                let mut moved = false;
+                for a in media["answers"].as_array_mut().into_iter().flatten().filter(|a| a["option"] == option.as_str()) {
+                    // The person's own was counted when they gave it here.
+                    if mine && a["chosen"] == on {
+                        continue;
+                    }
+                    a["voters"] = json!((a["voters"].as_i64().unwrap_or(0) + if on { 1 } else { -1 }).max(0));
+                    if mine {
+                        a["chosen"] = json!(on);
+                    }
+                    moved = true;
+                }
+                if moved {
+                    let answers = media["answers"].as_array().cloned().unwrap_or_default();
+                    media["voted"] = json!(answers.iter().any(|a| a["chosen"] == true));
+                    media["total"] = json!(answers.iter().map(|a| a["voters"].as_i64().unwrap_or(0)).sum::<i64>());
+                    self.heard(id, Heard::Changed { chat, id: msg, media: Some(media), extra: None })?;
+                }
+            }
+            Heard::ChatGone(chat) => {
+                self.chat_gone(id, &chat)?;
+                self.events.tell("linked.chats", Some(id), json!({}));
+            }
             Heard::Gone4Me { chat, id: msg } => {
                 let Ok(gone) = self.one(id, &chat, &msg) else {
                     self.too_early(id, &chat.clone(), &msg.clone(), Heard::Gone4Me { chat, id: msg });
@@ -1533,7 +1783,7 @@ impl Linked {
                     // What is left: what came since, or what is starred.
                     Some(left) => self.db.with(|c| {
                         c.execute(
-                            "UPDATE linked_chats SET last_text = ?3, unread = MIN(unread, (SELECT COUNT(*) FROM linked_messages WHERE account = ?1 AND chat = ?2 AND mine = 0 AND deleted = 0 AND at > ?4))
+                            "UPDATE linked_chats SET last_text = ?3, mentions = 0, unread = MIN(unread, (SELECT COUNT(*) FROM linked_messages WHERE account = ?1 AND chat = ?2 AND mine = 0 AND deleted = 0 AND at > ?4))
                              WHERE account = ?1 AND id = ?2",
                             rusqlite::params![id, chat, short(&left), upto],
                         )
@@ -1541,7 +1791,7 @@ impl Linked {
                     // A chat whose newest message came after (and is not kept) stays in the list as it is.
                     None if delete => self.db.with(|c| c.execute("DELETE FROM linked_chats WHERE account = ?1 AND id = ?2 AND COALESCE(last_at, 0) <= ?3", rusqlite::params![id, chat, upto]))?,
                     None => self.db.with(|c| {
-                        c.execute("UPDATE linked_chats SET last_text = '', unread = 0 WHERE account = ?1 AND id = ?2 AND COALESCE(last_at, 0) <= ?3", rusqlite::params![id, chat, upto])
+                        c.execute("UPDATE linked_chats SET last_text = '', unread = 0, mentions = 0 WHERE account = ?1 AND id = ?2 AND COALESCE(last_at, 0) <= ?3", rusqlite::params![id, chat, upto])
                     })?,
                 };
                 self.events.tell("linked.chats", Some(id), json!({}));
@@ -1638,31 +1888,52 @@ impl Linked {
             }
             Heard::ReadElsewhere { chat, upto } => {
                 let changed = self.db.with(|c| {
-                    // Those that came since were not read.
-                    let since = "SELECT COUNT(*) FROM linked_messages WHERE account = ?1 AND chat = ?2 AND mine = 0 AND deleted = 0 AND";
-                    let after: i64 = match upto {
-                        ReadTo::Message(msg) => c.query_row(&format!("{since} (length(id), id) > (length(?3), ?3)"), [id, &chat, &msg], |r| r.get(0))?,
-                        ReadTo::Time(at) => c.query_row(&format!("{since} at > ?3"), rusqlite::params![id, chat, at], |r| r.get(0))?,
+                    if let ReadTo::Message(msg) = &upto {
+                        c.execute("UPDATE linked_chats SET read_to = ?3 WHERE account = ?1 AND id = ?2 AND (length(?3), ?3) > (length(read_to), read_to)", [id, &chat, msg])?;
+                    }
+                    // Those that came since were not read; and how many of them name the person.
+                    let since = "SELECT COUNT(*), COUNT(json_extract(extra, '$.for_me')) FROM linked_messages WHERE account = ?1 AND chat = ?2 AND mine = 0 AND deleted = 0 AND";
+                    let both = |r: &rusqlite::Row<'_>| Ok((r.get(0)?, r.get(1)?));
+                    let (after, named): (i64, i64) = match upto {
+                        ReadTo::Message(msg) => c.query_row(&format!("{since} (length(id), id) > (length(?3), ?3)"), [id, &chat, &msg], both)?,
+                        ReadTo::Time(at) => c.query_row(&format!("{since} at > ?3"), rusqlite::params![id, chat, at], both)?,
                         ReadTo::These(msgs) => c.query_row(
                             // None of them kept: all there is was there before them.
                             &format!("{since} at > (SELECT MAX(at) FROM linked_messages WHERE account = ?1 AND chat = ?2 AND id IN (SELECT value FROM json_each(?3)))"),
                             rusqlite::params![id, chat, json!(msgs).to_string()],
-                            |r| r.get(0),
+                            both,
                         )?,
-                        ReadTo::All => 0,
+                        ReadTo::All => (0, 0),
                     };
-                    c.execute("UPDATE linked_chats SET unread = MIN(unread, ?3), marked = 0 WHERE account = ?1 AND id = ?2 AND (unread > ?3 OR marked != 0)", rusqlite::params![id, chat, after])
+                    c.execute(
+                        "UPDATE linked_chats SET unread = MIN(unread, ?3), mentions = MIN(mentions, ?4), marked = 0 WHERE account = ?1 AND id = ?2 AND (unread > ?3 OR mentions > ?4 OR marked != 0)",
+                        rusqlite::params![id, chat, after, named],
+                    )
                 })?;
                 if changed > 0 {
                     self.events.tell("linked.chats", Some(id), json!({}));
                 }
             }
-            Heard::UnreadAtMost { chat, unread, marked, asked } => {
+            Heard::UnreadAfter { chat, id: msg } => {
                 let changed = self.db.with(|c| {
                     c.execute(
-                        "UPDATE linked_chats SET unread = MIN(unread, ?3), marked = COALESCE(?4, marked) WHERE account = ?1 AND id = ?2 AND (unread > ?3 OR marked != COALESCE(?4, marked))
-                         AND (?5 IS NULL OR COALESCE(last_at, 0) < ?5 - 60000)",
-                        rusqlite::params![id, chat, unread.max(0), marked, asked],
+                        "UPDATE linked_chats SET (unread, mentions) = (SELECT COUNT(*), COUNT(json_extract(extra, '$.for_me')) FROM linked_messages
+                            WHERE account = ?1 AND chat = ?2 AND mine = 0 AND deleted = 0 AND (length(id), id) > (length(?3), ?3)),
+                            read_to = CASE WHEN read_to IS NULL THEN NULL ELSE ?3 END
+                         WHERE account = ?1 AND id = ?2",
+                        [id, &chat, &msg],
+                    )
+                })?;
+                if changed > 0 {
+                    self.events.tell("linked.chats", Some(id), json!({}));
+                }
+            }
+            Heard::UnreadAtMost { chat, unread, mentions, marked, asked } => {
+                let changed = self.db.with(|c| {
+                    c.execute(
+                        "UPDATE linked_chats SET unread = MIN(unread, ?3), mentions = MIN(mentions, ?3, COALESCE(?6, mentions)), marked = COALESCE(?4, marked) WHERE account = ?1 AND id = ?2
+                         AND (unread > ?3 OR mentions > COALESCE(?6, mentions) OR marked != COALESCE(?4, marked)) AND (?5 IS NULL OR COALESCE(last_at, 0) < ?5 - 60000)",
+                        rusqlite::params![id, chat, unread.max(0), marked, asked, mentions],
                     )
                 })?;
                 if changed > 0 {
@@ -1685,6 +1956,40 @@ impl Linked {
         Ok(())
     }
 
+    /// A chat that is no more leaves the list, with its messages and their files.
+    fn chat_gone(&self, id: &str, chat: &str) -> Result<()> {
+        let files = self.files_of(id, chat, None)?;
+        self.db.with(|c| {
+            let all = c.unchecked_transaction()?;
+            all.execute("DELETE FROM linked_messages WHERE account = ?1 AND chat = ?2", [id, chat])?;
+            all.execute("DELETE FROM linked_gaps WHERE account = ?1 AND chat = ?2", [id, chat])?;
+            all.execute("DELETE FROM linked_chats WHERE account = ?1 AND id = ?2", [id, chat])?;
+            all.commit()
+        })?;
+        self.files_gone(id, &files)
+    }
+
+    /// Discord's servers in the person's order.
+    pub fn places(&self, id: &str) -> Result<Vec<Place>> {
+        self.get(id)?;
+        self.db.with(|c| {
+            c.prepare("SELECT id, name, position, said FROM linked_places WHERE account = ?1 ORDER BY position, name COLLATE NOCASE")?
+                .query_map([id], |r| Ok(Place { id: r.get(0)?, name: r.get(1)?, position: r.get(2)?, said: serde_json::from_str(&r.get::<_, String>(3)?).unwrap_or_default() }))?
+                .collect()
+        })
+    }
+
+    /// Messages whose time is up, in chats whose messages disappear: gone here too, with their files. How many.
+    pub(crate) fn expire(&self) -> Result<usize> {
+        let over: Vec<(String, String, String)> = self.db.with(|c| {
+            c.prepare("SELECT account, chat, id FROM linked_messages WHERE expires IS NOT NULL AND expires <= ?1")?.query_map([crate::now_ms()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect()
+        })?;
+        for (id, chat, msg) in &over {
+            self.heard(id, Heard::Gone4Me { chat: chat.clone(), id: msg.clone() })?;
+        }
+        Ok(over.len())
+    }
+
     /// Starts every linked account's connection: when the server starts.
     pub fn start_all(self: &Arc<Self>) {
         let _ = self.me.set(Arc::downgrade(self));
@@ -1696,6 +2001,18 @@ impl Linked {
                 self.start(&account.id);
             }
         }
+        let me = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut every = tokio::time::interval(Duration::from_secs(20));
+            every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                every.tick().await;
+                let Some(me) = me.upgrade() else { return };
+                if let Err(e) = me.expire() {
+                    tracing::warn!("messages whose time is up could not be taken away: {e}");
+                }
+            }
+        });
     }
 
     pub fn start(self: &Arc<Self>, id: &str) {
@@ -1873,7 +2190,7 @@ pub fn preview(line: &Line) -> String {
 }
 
 /// What is read of a kept message, in this order (`line_row`).
-const LINE_COLUMNS: &str = "chat, id, from_id, from_name, mine, text, at, media, file, quote, reactions, edited, deleted, forwarded, state, raw, extra, starred, pinned";
+const LINE_COLUMNS: &str = "chat, id, from_id, from_name, mine, text, at, media, file, quote, reactions, edited, deleted, forwarded, state, raw, extra, starred, pinned, expires";
 
 fn line_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Line> {
     let json = |i: usize| -> rusqlite::Result<Option<serde_json::Value>> { Ok(r.get::<_, Option<String>>(i)?.and_then(|t| serde_json::from_str(&t).ok())) };
@@ -1898,14 +2215,29 @@ fn line_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Line> {
         starred: r.get::<_, i64>(17)? != 0,
         pinned: r.get::<_, i64>(18)? != 0,
         gap: false,
+        expires: r.get(19)?,
     })
+}
+
+/// Whether two reactions are the same emoji. A Discord server's own was kept by its name alone before (`:heron:`), and is
+/// kept as Discord writes it now (`<:heron:55>`).
+fn same_emoji(a: &str, b: &str) -> bool {
+    let name = |e: &str| e.trim_start_matches("<a").trim_start_matches('<').split(':').nth(1).map(str::to_string);
+    a == b || (a.starts_with(':') || b.starts_with(':')) && a.len() > 2 && name(a).is_some_and(|n| Some(n) == name(b))
+}
+
+/// Whether a message names the person, or answers them, as its service's side marked it.
+fn for_me(line: &Line) -> bool {
+    line.extra.as_ref().is_some_and(|e| e["for_me"] == true)
 }
 
 pub mod act;
 pub mod calls;
 mod files;
+pub mod friends;
 pub mod gifs;
 pub mod history;
+pub mod look;
 pub mod members;
 pub mod models;
 pub mod more;
@@ -1914,7 +2246,10 @@ pub mod orders;
 pub mod secret;
 pub mod secrets;
 mod sends;
+pub(crate) mod servers;
 pub mod social;
+#[cfg(any(test, debug_assertions))]
+pub mod stand_in;
 pub mod stream;
 pub mod tg;
 pub mod tgcalls;

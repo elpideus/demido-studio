@@ -83,7 +83,9 @@ for the month. What you ask such a model leaves your computer; its name says whe
   After "Send" you have some seconds to take a mail back, or you set a time for it. Pictures in a mail load only when you say so, since
   they tell the sender that you opened it. "?" lists the keys, which are Gmail's. A model beside the mail sums up, drafts and searches.
 - **WhatsApp, Telegram, Discord**: your own account or a bot, linked as you would link another device. What a model writes there waits for
-  your yes at Cautious and Balanced.
+  your yes at Cautious and Balanced. While you write, "@" names somebody, and in Discord "#" a channel and ":" one of the server's
+  own emoji. A quote leads to the message it answers, however old it is, and the arrow at the bottom leads back.
+  Discord's "Friends" holds who asks to be your friend; to ask somebody new, use Discord's own app.
 - **Markets**: prices, charts, indicators, scripts written like TradingView's Pine, tests of a strategy on past prices, and alerts
   on a price, a change in percent, the volume or an indicator. It places no orders. Nothing in it is advice.
 - **Files**: the folders of this computer that you add. Two of them side by side (F3), search by name or by what is written, archives,

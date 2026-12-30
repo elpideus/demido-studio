@@ -1,30 +1,44 @@
 /* The box a message is written in: words with their marks, files that wait, stickers, a voice message; what is answered or
    changed is said over it. The words are kept under the chat they are for (data/drafts.ts) and are read here alone, so
    that typing draws this box again and nothing else. What is sent, and how, is conversation.tsx's. */
-import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react'
-import { BarChart3, BellOff, Bold, Check, ChevronDown, Clock, Code, EyeOff, FileText, ImageIcon, Italic, Mic, Play, Plus, Quote, SendHorizontal, Smile, SquareCode, Strikethrough, Trash2, Type, Underline, X, type LucideIcon } from 'lucide-react'
-import { draftOf, dropDraft, useDraft } from '@/data/drafts'
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react'
+import { BarChart3, BellOff, Bold, Check, ChevronDown, Clock, Code, EyeOff, FileText, ImageIcon, Italic, Link2, Mic, Play, Plus, Quote, SendHorizontal, Smile, SquareCode, Strikethrough, Trash2, Type, Underline, UserRound, X, type LucideIcon } from 'lucide-react'
+import { dropDraft, useDraft } from '@/data/drafts'
 import { useHolds } from '@/data/holds'
 import { toast } from '@/data/toasts'
 import { Button, Icon, Menu, Tip, type MenuEntry } from '@/ui'
 import { EmojiButton } from '@/ui/emoji'
 import { length, shortSize } from '@/ui/format'
 import { isSend } from '@/ui/keys'
-import { changeWaiting, editOf, NO_FILES, replyOf, useWaiting, wordsOf, type Place } from './box'
+import { before, changeWaiting, editOf, NO_FILES, picksOf, replyOf, useWaiting, wordsOf, type Place } from './box'
 import { carries, type Chat, type Extra, type Line } from './chat'
+import { NO_PICKS, pickOf } from './marks'
+import { useNaming } from './naming'
+import { OwnEmojiContext } from './own-emoji'
 import type { Recorder } from './recorder'
 import type { Service } from './services'
 import { StickerButton, type Chosen } from './stickers'
 import { plainWords } from './words'
 import './box.css'
 
-/** How the services write their own marks. Telegram's formatting is beside the words, and cannot be sent from here yet. */
-interface Mark { label: string; icon: LucideIcon; before: string; after?: string; keys?: string; key?: string; shift?: boolean }
-const MARKS: Partial<Record<Service['id'], Mark[]>> = {
+/** How each service's marks are written. Telegram's, which go beside the words (marks.ts), as Telegram Desktop writes them. */
+interface Mark { label: string; icon: LucideIcon; before: string; after?: string; keys?: string; key?: string; shift?: boolean; /** What is written next is in the mark after the words: an address. */ next?: number }
+const MARKS: Record<Service['id'], Mark[]> = {
   whatsapp: [
     { label: 'Bold', icon: Bold, before: '*', keys: 'Ctrl+B', key: 'b' },
     { label: 'Italic', icon: Italic, before: '_', keys: 'Ctrl+I', key: 'i' },
     { label: 'Struck through', icon: Strikethrough, before: '~', keys: 'Ctrl+Shift+X', key: 'x', shift: true },
+    { label: 'Code', icon: Code, before: '`', keys: 'Ctrl+E', key: 'e' },
+    { label: 'Block of code', icon: SquareCode, before: '```\n', after: '\n```' },
+    { label: 'Quote', icon: Quote, before: '> ', after: '' },
+  ],
+  telegram: [
+    { label: 'Bold', icon: Bold, before: '**', keys: 'Ctrl+B', key: 'b' },
+    { label: 'Italic', icon: Italic, before: '__', keys: 'Ctrl+I', key: 'i' },
+    { label: 'Underlined', icon: Underline, before: '<u>', after: '</u>', keys: 'Ctrl+U', key: 'u' },
+    { label: 'Struck through', icon: Strikethrough, before: '~~', keys: 'Ctrl+Shift+X', key: 'x', shift: true },
+    { label: 'Hidden until clicked', icon: EyeOff, before: '||', keys: 'Ctrl+Shift+P', key: 'p', shift: true },
+    { label: 'Link', icon: Link2, before: '[', after: '](https://)', keys: 'Ctrl+K', key: 'k', next: 10 },
     { label: 'Code', icon: Code, before: '`', keys: 'Ctrl+E', key: 'e' },
     { label: 'Block of code', icon: SquareCode, before: '```\n', after: '\n```' },
     { label: 'Quote', icon: Quote, before: '> ', after: '' },
@@ -53,10 +67,11 @@ export interface ComposerDoes {
   /** The person's newest message, if it can still be changed. */
   editNewest: () => boolean
   poll: () => void
+  contact: () => void
   later: () => void
 }
 
-export function Composer({ svc, chat, place, editing, saving, hint, keyboard, words: wordsOnly, secret, recorder, nameFor, does }: {
+export function Composer({ svc, chat, place, editing, saving, hint, keyboard, words: wordsOnly, secret, channels, recorder, nameFor, does }: {
   svc: Service
   chat: Chat
   place: Place
@@ -68,20 +83,34 @@ export function Composer({ svc, chat, place, editing, saving, hint, keyboard, wo
   /** Demido posts words only to a WhatsApp channel (G38). */
   words: boolean
   secret: boolean
+  /** Those of its Discord server, to be named with "#". */
+  channels?: Chat[]
   recorder: Recorder
   nameFor: (id?: string | null) => string
   does: ComposerDoes
 }) {
   const full = svc.id !== 'discord', telegram = svc.id === 'telegram'
-  const [text, setText] = useDraft(editing ? editOf(place, editing.id) : wordsOf(place), editing ? editing.text : '')
+  const its = editing ? editOf(place, editing.id) : wordsOf(place), was = editing ? before(svc.id, editing, nameFor) : null
+  const [text, setText] = useDraft(its, was?.text ?? '')
+  const [picks, setPicks] = useDraft(picksOf(its), was?.picks ?? NO_PICKS)
   const [replyTo, setReplyTo] = useDraft<Line | null>(replyOf(place), null)
   const pending = useWaiting((s) => s[wordsOf(place)]) ?? NO_FILES
   useHolds(() => (recorder.recording ? 'recording' : pending.length ? 'files' : null))
   const box = useRef<HTMLTextAreaElement>(null)
   const files = useRef<HTMLInputElement>(null)
   const marks = MARKS[svc.id]
+  const own = useContext(OwnEmojiContext)
   /** Where the caret goes once the words are drawn. */
   const caret = useRef<[number, number] | null>(null)
+  const naming = useNaming({
+    account: place.account, chat: place.chat, topic: place.topic, people: chat.kind !== 'direct' && !secret && !wordsOnly, byUsername: telegram, channels, emoji: useMemo(() => own.flatMap((s) => s.emoji), [own]), picks,
+    onPick: (words, from, pick) => {
+      const to = box.current?.selectionStart ?? text.length
+      caret.current = [from + words.length, from + words.length]
+      setText((t) => t.slice(0, from) + words + t.slice(to))
+      if (pick) setPicks((all) => (all.some((p) => p.at === pick.at) ? all : [...all, pick]))
+    },
+  }, box)
   useLayoutEffect(() => {
     if (!caret.current || !box.current) return
     box.current.setSelectionRange(...caret.current)
@@ -106,14 +135,15 @@ export function Composer({ svc, chat, place, editing, saving, hint, keyboard, wo
   const mark = (m: Mark) => {
     const el = box.current
     if (!el) return
-    const before = m.before, after = m.after ?? m.before
+    const start = m.before, after = m.after ?? m.before
     const from = m.after === '' ? text.lastIndexOf('\n', el.selectionStart - 1) + 1 : el.selectionStart
     const to = el.selectionEnd
     const chosen = text.slice(from, to)
-    const has = text.slice(from - before.length, from) === before && after !== '' && text.slice(to, to + after.length) === after
-    const next = has ? text.slice(0, from - before.length) + chosen + text.slice(to + after.length) : text.slice(0, from) + before + chosen + after + text.slice(to)
-    const by = has ? -before.length : before.length
-    caret.current = [from + by, to + by]
+    const has = text.slice(from - start.length, from) === start && after !== '' && text.slice(to, to + after.length) === after
+    const next = has ? text.slice(0, from - start.length) + chosen + text.slice(to + after.length) : text.slice(0, from) + start + chosen + after + text.slice(to)
+    const by = has ? -start.length : start.length
+    // A link's words are there already: its address is what is missing.
+    caret.current = m.next && !has && chosen ? [to + by + 2, to + by + m.next] : [from + by, to + by]
     setText(next.slice(0, LONGEST[svc.id]))
     el.focus()
   }
@@ -124,17 +154,19 @@ export function Composer({ svc, chat, place, editing, saving, hint, keyboard, wo
       { label: 'Photos and videos', lead: <Icon icon={ImageIcon} size="sm" />, onSelect: () => choose('image/*,video/*') },
       { label: 'Document', lead: <Icon icon={FileText} size="sm" />, onSelect: () => choose('') },
     ] : []),
-    ...(full && !secret && !wordsOnly ? [{ label: 'Poll', lead: <Icon icon={BarChart3} size="sm" />, onSelect: does.poll }] : []),
-    ...(marks ? [{ kind: 'more' as const, label: 'Formatting', lead: <Icon icon={Type} size="sm" />, items: marks.map((m) => ({ label: m.label, hint: m.keys, lead: <Icon icon={m.icon} size="sm" />, onSelect: () => mark(m) })) }] : []),
+    ...(!secret && !wordsOnly ? [{ label: 'Poll', lead: <Icon icon={BarChart3} size="sm" />, onSelect: does.poll }] : []),
+    ...(!secret && !wordsOnly && svc.id !== 'discord' ? [{ label: 'Contact', lead: <Icon icon={UserRound} size="sm" />, onSelect: does.contact }] : []),
+    ...(!secret ? [{ kind: 'more' as const, label: 'Formatting', lead: <Icon icon={Type} size="sm" />, items: marks.map((m) => ({ label: m.label, hint: m.keys, lead: <Icon icon={m.icon} size="sm" />, onSelect: () => mark(m) })) }] : []),
   ]
   const empty = !text.trim() && !pending.length
   const over = editing ?? replyTo
 
   return (
     <div className="wa__compose">
+      {!recorder.recording && naming.list}
       {over && (
         <Bar label={editing ? 'Editing your message' : `Answering ${over.mine ? 'yourself' : over.from_name || nameFor(over.from_id)}`} text={plainWords(over.text, svc.id, nameFor) || (over.media ? carries(over.media) : '')}
-          onClose={() => { if (editing) { dropDraft(editOf(place, editing.id)); does.edit(null) } else setReplyTo(null) }} />
+          onClose={() => { if (editing) { dropDraft(its); dropDraft(picksOf(its)); does.edit(null) } else setReplyTo(null) }} />
       )}
       {pending.length > 0 && (
         <div className="wa__attached" aria-label="Files to send">
@@ -166,17 +198,20 @@ export function Composer({ svc, chat, place, editing, saving, hint, keyboard, wo
           <input ref={files} type="file" multiple hidden onChange={(e) => { does.attach(e.target.files && [...e.target.files]); e.target.value = '' }} />
           {more.length > 0 && !editing && <Menu side="top" trigger={<Button size="sm" variant="ghost" iconOnly aria-label="Attach"><Icon icon={Plus} /></Button>} items={more} />}
           <EmojiButton trigger={<Icon icon={Smile} />} onPick={put} />
-          {!wordsOnly && !secret && !editing && <StickerButton account={place.account} service={svc.id} onPick={does.sendChosen} />}
-          <textarea ref={box} className="d-composer__input wa__words" rows={1} maxLength={LONGEST[svc.id]} placeholder={pending.length ? 'Add a caption' : hint} aria-label="Message" dir="auto" value={text}
-            onChange={(e) => { setText(e.target.value); if (e.target.value) does.tellTyping('typing') }}
+          {!wordsOnly && !secret && !editing && <StickerButton account={place.account} service={svc.id} own={own} onPick={does.sendChosen}
+            onOwn={(e) => { const pick = pickOf(picks, ':', e.name, { id: e.id, kind: 'emoji', ...(e.moving ? { moving: true } : {}) }); setPicks((all) => (all.some((p) => p.at === pick.at) ? all : [...all, pick])); put(`${pick.at} `) }} />}
+          <textarea ref={box} className="d-composer__input wa__words" rows={1} maxLength={LONGEST[svc.id]} placeholder={pending.length ? 'Add a caption' : hint} aria-label="Message" dir="auto" value={text} {...naming.aria}
+            onChange={(e) => { setText(e.target.value); if (e.target.value) does.tellTyping('typing'); else setPicks(NO_PICKS); naming.look(e) }}
+            onSelect={naming.look}
             onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); does.attach([...e.clipboardData.files]) } }}
             onKeyDown={(e) => {
+              if (naming.key(e)) return
               if (isSend(e)) { e.preventDefault(); does.send(); return }
               if (e.nativeEvent.isComposing) return
               // Escape leaves the change or the answer; the words stay, to go on with.
               if (e.key === 'Escape' && (editing || replyTo)) { e.preventDefault(); if (editing) does.edit(null); else setReplyTo(null); return }
               if (e.key === 'ArrowUp' && !text && !editing && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) { if (does.editNewest()) e.preventDefault(); return }
-              const m = (e.ctrlKey || e.metaKey) && !e.altKey ? marks?.find((x) => x.key === e.key.toLowerCase() && Boolean(x.shift) === e.shiftKey) : undefined
+              const m = (e.ctrlKey || e.metaKey) && !e.altKey && !secret ? marks.find((x) => x.key === e.key.toLowerCase() && Boolean(x.shift) === e.shiftKey) : undefined
               if (m) { e.preventDefault(); mark(m) }
             }} />
           {empty && !editing && !wordsOnly ? (
@@ -207,6 +242,3 @@ export function Bar({ label, text, onClose }: { label: ReactNode; text: ReactNod
     </div>
   )
 }
-
-/** The words waiting in a place's box, as they are this moment. */
-export const wordsIn = (place: Place) => draftOf(wordsOf(place), '')

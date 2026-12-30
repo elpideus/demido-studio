@@ -20,7 +20,7 @@ import { StandingMark, useStandings, type Standing } from './standing'
 import { WordsAccount } from './words'
 
 export interface Step { kind: 'code' | 'password' | 'qr' | 'pair_code'; hint: string | null; show: string | null; problem: string | null }
-export interface LinkedAccount { id: string; service: string; name: string; handle: string; state: 'linking' | 'linked' | 'gone'; step: Step | null; running: boolean; problem: string | null; connection: Standing | null; send_read: boolean; created_at: number }
+export interface LinkedAccount { id: string; service: string; name: string; handle: string; /** Its own id at the service. */ me?: string; state: 'linking' | 'linked' | 'gone'; step: Step | null; running: boolean; problem: string | null; connection: Standing | null; send_read: boolean; created_at: number }
 
 const base = (id: string) => `/linked/${encodeURIComponent(id)}`
 

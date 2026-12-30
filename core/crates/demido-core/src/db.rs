@@ -990,6 +990,34 @@ const MIGRATIONS: &[&str] = &[
         what       TEXT NOT NULL,               -- tool:<name>, server:<name> or skill:<name>
         PRIMARY KEY (session_id, what)
      ) STRICT, WITHOUT ROWID;",
+    // 53: What the lists of chats show beside the last words (DECISIONS G63 to G68): how many unread messages name the
+    // person, WhatsApp's favourites in their order, how long new messages of a chat stay; when a message disappears;
+    // and Discord's servers, each with its picture, its channel groups, its roles and its own emoji (`said`, in JSON).
+    "ALTER TABLE linked_chats ADD COLUMN mentions INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE linked_chats ADD COLUMN favourite INTEGER;               -- its place among them; NULL: it is none
+     ALTER TABLE linked_chats ADD COLUMN lasting INTEGER NOT NULL DEFAULT 0;  -- in seconds; 0: for good
+     ALTER TABLE linked_chats ADD COLUMN read_to TEXT;                    -- the message up to which it was read (Discord)
+     ALTER TABLE linked_messages ADD COLUMN expires INTEGER;
+     CREATE INDEX linked_messages_by_end ON linked_messages (expires) WHERE expires IS NOT NULL;
+     CREATE TABLE linked_places (
+        account  TEXT NOT NULL REFERENCES linked_accounts (id) ON DELETE CASCADE,
+        id       TEXT NOT NULL,
+        name     TEXT NOT NULL,
+        position INTEGER NOT NULL DEFAULT 0,
+        said     TEXT NOT NULL DEFAULT '{}',
+        PRIMARY KEY (account, id)
+     ) STRICT;
+     -- Who has one of the person's own messages and who read it, in a WhatsApp group (DECISIONS G68).
+     CREATE TABLE linked_receipts (
+        account TEXT NOT NULL,
+        chat    TEXT NOT NULL,
+        id      TEXT NOT NULL,
+        who     TEXT NOT NULL,
+        state   TEXT NOT NULL,
+        at      INTEGER NOT NULL,
+        PRIMARY KEY (account, chat, id, who),
+        FOREIGN KEY (account, chat, id) REFERENCES linked_messages (account, chat, id) ON DELETE CASCADE ON UPDATE CASCADE
+     ) STRICT, WITHOUT ROWID;",
 ];
 
 pub struct Db {

@@ -17,6 +17,17 @@
 //!   connects again by itself), `{"event":"gone","why":"…"}` when the phone unlinked it, and `{"event":"refused",
 //!   "why":"…"}` when WhatsApp does not let the account in though the link holds (banned for a while, Demido too old).
 //!
+//!
+//! And, for what a chat has beside its messages (DECISIONS G65, G66, G68; every time in milliseconds):
+//!
+//! - a `message` says how long it stays (`lasts`, in seconds; `expires`, when it goes; `stays`: someone kept it), and in
+//!   `extra` whom it names (`mentions`, `everyone`, `for_me`); a `chat` or `chat_state` says `lasting` and `muted_until`
+//!   (-1: always; 0: not); `{"event":"stays"}`, `{"event":"favourites","chats":[[ids of one]]}` and
+//!   `{"event":"receipt","chat","ids","state","who","at"}`, one for each member of a group;
+//! - the core says `mentions` and `lasting` with what it sends or changes, `{"do":"chat_set","muted_until","lasting"}`,
+//!   `favourites`, `keep`, `pin` with `lasts`, `group_requests` (with `who` and `let_in` to answer them), `group_about`
+//!   and `group_join` (by the link's code), and the group's rules in `group_set`.
+//!
 //! WhatsApp gives no chat's history on demand: what came since linking (and what the phone sent at linking) is
 //! what there is.
 
@@ -80,13 +91,24 @@ pub(super) fn line_from(v: &Value) -> Line {
         forwarded: v["forwarded"] == true,
         state: v["state"].as_str().map(str::to_string),
         raw: v["raw"].as_str().map(str::to_string),
-        extra: some("extra"),
+        extra: beside(v),
         pinned: v["pinned"] == true,
         edited: v["edited"] == true,
         deleted: v["deleted"] == true,
         starred: v["starred"] == true,
+        // Where the chat's messages disappear: at a time, or so long after it came; not one that someone kept in the chat.
+        expires: v["expires"].as_i64().or_else(|| v["lasts"].as_i64().filter(|l| *l > 0).map(|l| v["at"].as_i64().unwrap_or_else(crate::now_ms) + l * 1000)).filter(|_| v["stays"] != true),
         ..Line::default()
     }
+}
+
+/// What a message holds beside its words, and whether someone kept it in a chat whose messages disappear.
+fn beside(v: &Value) -> Option<Value> {
+    let mut extra = v["extra"].is_object().then(|| v["extra"].clone());
+    if v["stays"] == true {
+        extra.get_or_insert_with(|| json!({}))["stays"] = json!(true);
+    }
+    extra
 }
 
 /// What the helper said, as the store hears it. `None`: nothing for the store.
@@ -133,7 +155,8 @@ pub(super) fn heard_of(v: &Value) -> Option<Heard> {
             unread: v["unread"].as_i64(),
             pinned: v["pinned"].as_bool(),
             archived: v["archived"].as_bool(),
-            muted_until: v["muted_until"].as_i64().map(|t| if t > 0 { t * 1000 } else { t }),
+            muted_until: v["muted_until"].as_i64(),
+            lasting: v["lasting"].as_i64(),
             about: v["about"].as_str().map(str::to_string),
             members: Some(v["members"].clone()).filter(Value::is_array),
             // A community's group says its community; a channel says its followers and the person's role in it (G38).
@@ -147,17 +170,27 @@ pub(super) fn heard_of(v: &Value) -> Option<Heard> {
             id: text(v, "id"),
             pinned: v["pinned"].as_bool(),
             archived: v["archived"].as_bool(),
-            muted_until: v["muted_until"].as_i64().map(|t| if t > 0 { t * 1000 } else { t }),
+            muted_until: v["muted_until"].as_i64(),
+            lasting: v["lasting"].as_i64(),
             ..NewChat::default()
         }])),
         "reaction" => {
             Some(Heard::Reaction { chat: text(v, "chat"), id: text(v, "id"), from_id: text(v, "from_id"), from_name: text(v, "from_name"), mine: v["mine"] == true, emoji: text(v, "emoji") })
         }
-        "edit" => Some(Heard::Edit { chat: text(v, "chat"), id: text(v, "id"), text: text(v, "text") }),
+        "edit" => Some(Heard::Edit { chat: text(v, "chat"), id: text(v, "id"), text: text(v, "text"), extra: Some(v["extra"].clone()).filter(Value::is_object) }),
+        // Kept in a chat whose messages disappear, or no longer.
+        "stays" => Some(Heard::Stays { chat: text(v, "chat"), id: text(v, "id"), stays: v["stays"] == true }),
+        "favourites" => Some(Heard::Favourites(v["chats"].as_array()?.iter().map(|ids| ids.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect()).collect())),
         "deleted" => Some(Heard::Deleted { chat: text(v, "chat"), id: text(v, "id") }),
         // A channel's post: its reaction counts as they are now (G38).
         "changed" => Some(Heard::Changed { chat: text(v, "chat"), id: text(v, "id"), media: None, extra: Some(v["extra"].clone()).filter(Value::is_object) }),
-        "receipt" => Some(Heard::Receipt { chat: text(v, "chat"), ids: v["ids"].as_array()?.iter().filter_map(Value::as_str).map(str::to_string).collect(), state: text(v, "state") }),
+        "receipt" => Some(Heard::Receipt {
+            chat: text(v, "chat"),
+            ids: v["ids"].as_array()?.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+            state: text(v, "state"),
+            who: v["who"].as_str().map(str::to_string),
+            at: v["at"].as_i64(),
+        }),
         "typing" => Some(Heard::Typing { chat: text(v, "chat"), from_id: text(v, "from_id"), state: text(v, "state") }),
         "picture" => Some(Heard::Picture { id: text(v, "id") }),
         "read_elsewhere" => {
@@ -311,6 +344,8 @@ pub struct StandIn {
     pub copied: std::sync::Mutex<Vec<Value>>,
     /// Also a poll with a vote, a big video, a sticker, a link's preview and a pinned message (the window's trial).
     pub rich: bool,
+    /// When the window's trial began: what the chats hold is dated back from it. 0, for the tests: the times are as written.
+    pub since: i64,
     /// Charles calls a few seconds after linking (the window's trial of calls, G42).
     pub ring: bool,
     /// The next account is of another number: one that is linked already is not linked twice.
@@ -387,7 +422,13 @@ async fn stand_in(s: std::sync::Arc<StandIn>, phone: Option<String>, side: tokio
     .into_iter()
     .enumerate()
     .filter(|(i, _)| rich || *i < 13)
-    .map(|(_, v)| v)
+    .map(|(_, mut v)| {
+        if let Some(at) = v["at"].as_i64() {
+            v["at"] = json!(super::stand_in::dated(s.since, at));
+        }
+        v
+    })
+    .chain(Some(s.since).filter(|t| *t > 0).into_iter().flat_map(super::stand_in::crew))
     {
         let _ = write.write_all(out(v).as_bytes()).await;
     }
@@ -473,11 +514,22 @@ async fn stand_in(s: std::sync::Arc<StandIn>, phone: Option<String>, side: tokio
                     if v["file"].is_object() {
                         s.files.lock().unwrap().push(v["file"].clone());
                     }
+                    if v["contact"].is_object() {
+                        s.files.lock().unwrap().push(v["contact"].clone());
+                    }
                     if v["copy"].is_object() {
                         s.copied.lock().unwrap().push(v["copy"].clone());
                     }
                 }
-                let answer = json!({ "event": "answer", "n": v["n"], "line": { "chat": v["chat"], "id": id, "from_id": "15550001@s.whatsapp.net", "from_name": "Ada", "mine": true, "text": v["text"], "at": at(3_000) } });
+                // The crew's chat has dates of today, and what is sent there is its newest.
+                let named = v["mentions"].as_array().filter(|m| !m.is_empty()).map(|m| json!({ "mentions": m }));
+                // A file is described as the helper describes one it sent: without where it lay here.
+                let mut carried = if v["file"].is_object() { v["file"].clone() } else { v["contact"].clone() };
+                if let Some(file) = carried.as_object_mut() {
+                    file.remove("path");
+                }
+                let sent_at = if v["chat"] == super::stand_in::CREW { crate::now_ms() } else { at(3_000) };
+                let answer = json!({ "event": "answer", "n": v["n"], "line": { "chat": v["chat"], "id": id, "from_id": "15550001@s.whatsapp.net", "from_name": "Ada", "mine": true, "text": v["text"], "at": sent_at, "media": carried, "state": if v["chat"] == super::stand_in::CREW { json!("sent") } else { Value::Null }, "extra": named } });
                 match fate {
                     // It went, and the helper stops before it can say so.
                     Some(Fate::Breaks) => return,
@@ -523,6 +575,19 @@ async fn stand_in(s: std::sync::Arc<StandIn>, phone: Option<String>, side: tokio
                     "group_new" => answer["chat"] = json!("120363000000000001@g.us"),
                     "group_set" => answer["problems"] = json!([]),
                     "group_link" => answer["link"] = json!("https://chat.whatsapp.com/HERONWATCH"),
+                    "group_requests" if v["who"].is_array() => {}
+                    "group_requests" => answer["requests"] = super::stand_in::requests(if s.since > 0 { s.since } else { 6_000_000 }),
+                    "group_about" => {
+                        answer["id"] = json!("120363000000000400@g.us");
+                        answer["name"] = json!("Night herons");
+                        answer["about"] = json!("Walks after dark.");
+                        answer["members"] = json!(34);
+                        answer["asks"] = json!(text(&v, "link") == "ASKSFIRST");
+                    }
+                    "group_join" => {
+                        answer["chat"] = json!("120363000000000400@g.us");
+                        answer["waits"] = json!(text(&v, "link") == "ASKSFIRST");
+                    }
                     "profile" => {
                         answer["name"] = json!("Ada");
                         answer["about"] = json!("Herons and coffee.");
@@ -537,6 +602,17 @@ async fn stand_in(s: std::sync::Arc<StandIn>, phone: Option<String>, side: tokio
                         answer["lines"] = json!([{ "chat": v["to"], "id": v["sid"], "from_id": "15550001@s.whatsapp.net", "mine": true, "text": "forwarded", "at": at(3_500), "forwarded": true }])
                     }
                     "picture" => answer["url"] = Value::Null,
+                    "info" if text(&v, "id") == super::stand_in::CREW => {
+                        let crew = super::stand_in::crew(1).swap_remove(0);
+                        for k in ["name", "about", "members", "extra", "lasting"] {
+                            answer[k] = crew[k].clone();
+                        }
+                    }
+                    "info" if text(&v, "id") == "120363000000000400@g.us" => {
+                        answer["name"] = json!("Night herons");
+                        answer["about"] = json!("Walks after dark.");
+                        answer["members"] = json!([{ "id": "15550002@s.whatsapp.net", "admin": true }, { "id": "15550001@s.whatsapp.net", "admin": false }]);
+                    }
                     "info" => {
                         answer["name"] = json!("Heron Watch");
                         // The group that was just made says nothing of itself, and WhatsApp gives none then.

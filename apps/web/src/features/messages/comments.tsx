@@ -1,7 +1,7 @@
 /* The comments under a Telegram channel's post (DECISIONS G39). They live in the channel's discussion group;
    Demido asks Telegram for them each time the panel opens, 50 at a time, and the person comments as themselves,
    to the post or in answer to a comment. */
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { MessageCircle, Reply, SendHorizontal } from 'lucide-react'
 import { coreGet } from '@/data/core'
 import { draftOf, dropDraft, useDraft } from '@/data/drafts'
@@ -10,10 +10,12 @@ import { toast } from '@/data/toasts'
 import { Button, Icon, Signal, Skeleton, Tip } from '@/ui'
 import { longTime, stamp } from '@/ui/format'
 import { isSend } from '@/ui/keys'
-import { linesKey, replyOf, wordsOf, type Place } from './box'
+import { linesKey, picksOf, replyOf, wordsOf, written, type Place } from './box'
 import { Carried } from './carried'
 import { carries, type Line } from './chat'
 import { Bar } from './composer'
+import { NO_PICKS } from './marks'
+import { useNaming } from './naming'
 import { apart, putBack, sendOut, useUnsent, waitsFor } from './outbox'
 import type { Standing } from './standing'
 import { Picture } from './picture'
@@ -49,6 +51,21 @@ export function Comments({ account, post, name, standing, onClose, onOpen }: {
   // What is typed is kept under the post it is for, and so is the comment it answers.
   const [text, setText] = useDraft(wordsOf(place), '')
   const [replyTo, setReplyTo] = useDraft<Line | null>(replyOf(place), null)
+  const [picks, setPicks] = useDraft(picksOf(wordsOf(place)), NO_PICKS)
+  const box = useRef<HTMLTextAreaElement>(null)
+  const caret = useRef<number | null>(null)
+  useLayoutEffect(() => { if (caret.current !== null) box.current?.setSelectionRange(caret.current, caret.current); caret.current = null }, [text])
+  // The group its comments are in is not a chat of the person's: those who commented are who can be named.
+  const naming = useNaming({
+    account, chat: `${post.chat}/${post.id}`, people: true, picks,
+    among: useMemo(() => [...new Map((lines ?? NONE).filter((l) => !l.mine && l.from_name && !l.from_id.startsWith('-')).map((l) => [l.from_id, { id: l.from_id, name: l.from_name }])).values()], [lines]),
+    onPick: (words, from, pick) => {
+      const to = box.current?.selectionStart ?? text.length
+      caret.current = from + words.length
+      setText((t) => t.slice(0, from) + words + t.slice(to))
+      if (pick) setPicks((all) => (all.some((p) => p.at === pick.at) ? all : [...all, pick]))
+    },
+  }, box)
   const outbox = useUnsent()
   const mine = useMemo(() => Object.values(outbox).filter((i) => i.what === 'comment' && i.account === account && i.chat === post.chat && i.post === post.id).sort((a, b) => a.at - b.at), [outbox, account, post.chat, post.id])
   const onTheirWay = apart(mine, lines ?? NONE)
@@ -69,12 +86,13 @@ export function Comments({ account, post, name, standing, onClose, onOpen }: {
   }
   const send = () => {
     // As it is this moment: a second press finds an empty box.
-    const words = draftOf(wordsOf(place), '').trim()
-    if (!words) return
+    const { said, picks: named, ...wired } = written('telegram', place)
+    if (!wired.text.trim()) return
     const to = draftOf<Line | null>(replyOf(place), null)
     dropDraft(wordsOf(place))
+    dropDraft(picksOf(wordsOf(place)))
     dropDraft(replyOf(place))
-    sendOut({ ...place, what: 'comment', name, path: url, body: { text: words, quote: to?.id }, look: { text: words, media: null, quote: to ? { who: to.mine ? 'You' : to.from_name, text: to.text.slice(0, 80) } : null }, reply: to })
+    sendOut({ ...place, what: 'comment', name, path: url, body: { ...wired, quote: to?.id }, look: { text: wired.text, entities: wired.entities, said, picks: named, media: null, quote: to ? { who: to.mine ? 'You' : to.from_name, text: to.text.slice(0, 80) } : null }, reply: to })
   }
   const byId = new Map((lines ?? []).map((l) => [l.id, l]))
 
@@ -108,7 +126,7 @@ export function Comments({ account, post, name, standing, onClose, onOpen }: {
               <span className="wa__face"><Picture account={account} who={lines?.find((l) => l.mine)?.from_id ?? 'me'} name="You" size="sm" /></span>
               <span className="wa__who">You</span>
               {i.look.quote && <span className="wa__comment-quote">{i.look.quote.who}: {i.look.quote.text}</span>}
-              <p className="wa__text"><Words text={i.look.text} service="telegram" /></p>
+              <p className="wa__text"><Words text={i.look.text} entities={i.look.entities} service="telegram" /></p>
               <span className="wa__comment-meta"><span className="d-text-tertiary wa__meta"><OnItsWay item={i} /></span></span>
               <UnsentNote item={i} service="Telegram" standing={standing} waits={Boolean(waitsFor(i, mine))} onEdit={() => void putBack(i.key)} />
             </li>
@@ -116,11 +134,12 @@ export function Comments({ account, post, name, standing, onClose, onOpen }: {
         </ul>
       </div>
       <div className="wa__compose">
+        {naming.list}
         {replyTo && <Bar label={`Answering ${replyTo.mine ? 'yourself' : replyTo.from_name}`} text={replyTo.text} onClose={() => setReplyTo(null)} />}
         <form className="wa__box" onSubmit={(e) => { e.preventDefault(); send() }}>
-          <textarea className="d-composer__input wa__words" rows={1} maxLength={4096} dir="auto" placeholder="Comment, as yourself" aria-label="Comment" value={text}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => { if (isSend(e)) { e.preventDefault(); send() } if (e.key === 'Escape' && !e.nativeEvent.isComposing) { e.preventDefault(); if (replyTo) setReplyTo(null); else onClose() } }} />
+          <textarea ref={box} className="d-composer__input wa__words" rows={1} maxLength={4096} dir="auto" placeholder="Comment, as yourself" aria-label="Comment" value={text} {...naming.aria}
+            onChange={(e) => { setText(e.target.value); if (!e.target.value) setPicks(NO_PICKS); naming.look(e) }} onSelect={naming.look}
+            onKeyDown={(e) => { if (naming.key(e)) return; if (isSend(e)) { e.preventDefault(); send() } if (e.key === 'Escape' && !e.nativeEvent.isComposing) { e.preventDefault(); if (replyTo) setReplyTo(null); else onClose() } }} />
           <Tip label="Send the comment"><Button variant="primary" size="sm" iconOnly className="wa__send" type="submit" aria-label="Send the comment" disabled={!text.trim()}><Icon icon={SendHorizontal} size="sm" /></Button></Tip>
         </form>
       </div>

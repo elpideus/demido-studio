@@ -59,8 +59,8 @@ export function ForwardDialog({ account, chats, onForward, onClose }: { account:
   )
 }
 
-/** A poll to send: a question, two answers or more (up to twelve), one to pick or several. */
-export function PollDialog({ onSend, onClose }: { onSend: (poll: { question: string; options: string[]; multiple: boolean }) => void; onClose: () => void }) {
+/** A poll to send: a question, two answers or more (`most`: as many as the service takes), one to pick or several. */
+export function PollDialog({ most, onSend, onClose }: { most: number; onSend: (poll: { question: string; options: string[]; multiple: boolean }) => void; onClose: () => void }) {
   const [question, setQuestion] = useState('')
   const [options, setOptions] = useState(['', ''])
   const [multiple, setMultiple] = useState(false)
@@ -72,13 +72,36 @@ export function PollDialog({ onSend, onClose }: { onSend: (poll: { question: str
         <span className="d-field__label">Answers</span>
         {options.map((o, i) => (
           <div key={i} className="app-row">
-            <input className="d-input" value={o} maxLength={100} placeholder={`Answer ${i + 1}`} onChange={(e) => setOptions((all) => all.map((x, j) => (j === i ? e.target.value : x)))} />
+            <input className="d-input" value={o} maxLength={most === 10 ? 55 : 100} placeholder={`Answer ${i + 1}`} onChange={(e) => setOptions((all) => all.map((x, j) => (j === i ? e.target.value : x)))} />
             {options.length > 2 && <Button size="sm" variant="ghost" iconOnly aria-label="Take this answer out" onClick={() => setOptions((all) => all.filter((_, j) => j !== i))}><Icon icon={Trash2} size="sm" /></Button>}
           </div>
         ))}
-        {options.length < 12 && <div><Button size="sm" variant="ghost" onClick={() => setOptions((all) => [...all, ''])}><Icon icon={Plus} size="sm" />Add an answer</Button></div>}
+        {options.length < most && <div><Button size="sm" variant="ghost" onClick={() => setOptions((all) => [...all, ''])}><Icon icon={Plus} size="sm" />Add an answer</Button></div>}
       <label className="app-row" style={{ gap: 'var(--d-space-8)' }}><Switch label="Let people pick several answers" checked={multiple} onChange={setMultiple} />Let people pick several answers</label>
       </div>
+    </Dialog>
+  )
+}
+
+/** People whose name and number are sent, each as a card of its own. A number is somebody's own: it is said which goes, and
+    nothing goes before "Send" is pressed. */
+export function ContactDialog({ account, to, onSend, onClose }: { account: string; /** The chat they go to. */ to: string; onSend: (people: { name: string; phone: string }[]) => void; onClose: () => void }) {
+  const [q, setQ] = useState('')
+  const [picked, setPicked] = useState<Contact[]>([])
+  const shown = useContacts(account, q)
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()} title="Send a contact" text={`Their name and number go to ${to}.`}
+      actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={!picked.length} onClick={() => { onSend(picked.map((c) => ({ name: c.name, phone: c.phone! }))); onClose() }}>{picked.length > 1 ? `Send ${picked.length} contacts` : 'Send'}</Button></>}>
+      <label className="d-input-wrap"><Icon icon={Search} /><input className="d-input" autoFocus type="search" placeholder="Search contacts" value={q} onChange={(e) => setQ(e.target.value)} /></label>
+      <ul className="d-list pk__list scr__scroll">
+        {shown === null && <li className="app-empty"><Glyph name="task-running" busy /> Reading your contacts…</li>}
+        <Some of={shown ?? []} first={40}>{(c) => {
+          const on = picked.some((p) => p.id === c.id)
+          return <PickRow key={c.id} face={<Picture account={account} who={c.id} name={c.name} />} name={c.name} sub={c.phone || 'Their number is hidden'} on={on} disabled={!c.phone || (!on && picked.length >= 5)} onPick={() => setPicked((all) => (on ? all.filter((p) => p.id !== c.id) : [...all, c]))} />
+        }}</Some>
+        {shown?.length === 0 && <li className="app-empty">{q ? 'No contact is called that.' : 'No contacts yet.'}</li>}
+      </ul>
+      {picked.length >= 5 && <p className="pk__note">Five contacts at once at most.</p>}
     </Dialog>
   )
 }
@@ -111,6 +134,27 @@ export function NewChatDialog({ account, service, known, onStarted, onClose }: {
           onPick={() => { const by = c.phone ?? c.username; if (known(c.id) || !by) { onStarted(c.id); onClose() } else void start(by) }} />}</Some>
         {shown?.length === 0 && <li className="app-empty">{asNumber || asName ? 'Not among your contacts. Press Start to write to them.' : q ? 'No contact is called that.' : 'No contacts yet. Write a number to start a chat.'}</li>}
       </ul>
+    </Dialog>
+  )
+}
+
+/** To a day of the chat: the first message of it, or the next one. */
+export function DayDialog({ onDay, onClose }: { onDay: (at: number) => Promise<void>; onClose: () => void }) {
+  const [at, setAt] = useState<number | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [problem, setProblem] = useState<string | null>(null)
+  const id = useId()
+  const on = (days: number) => { const d = new Date(); d.setDate(d.getDate() - days); d.setHours(0, 0, 0, 0); return d.getTime() }
+  const go = async (to: number) => {
+    setBusy(true); setProblem(null)
+    try { await onDay(to); onClose() } catch (e) { setProblem((e as Error).message) }
+    setBusy(false)
+  }
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()} title="Go to a day" actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={busy || at === null} onClick={() => void go(at!)}>{busy ? 'Looking…' : 'Go there'}</Button></>}>
+      <div className="pk__soon">{([['A week ago', 7], ['A month ago', 30], ['A year ago', 365]] as const).map(([label, days]) => <Button key={label} size="sm" disabled={busy} onClick={() => void go(on(days))}>{label}</Button>)}</div>
+      <div className="d-field"><label className="d-field__label" htmlFor={id}>Day</label><DateField id={id} max={Date.now()} at={at} onChange={setAt} /></div>
+      {problem && <Signal level="caution">{problem}</Signal>}
     </Dialog>
   )
 }

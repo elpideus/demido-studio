@@ -158,8 +158,16 @@ pub fn describe(message: &wa::Message) -> Value {
     if let Some(c) = context(m).filter(|c| !c.mentioned_jid.is_empty()) {
         extra["mentions"] = json!(c.mentioned_jid);
     }
+    // Everyone in the group is named (`@all`), which is no one's id.
+    if context(m).is_some_and(|c| c.non_jid_mentions.unwrap_or(0) > 0) {
+        extra["everyone"] = json!(true);
+    }
     if extra.as_object().is_some_and(|o| !o.is_empty()) {
         out["extra"] = extra;
+    }
+    // How long it stays before it disappears, in seconds.
+    if let Some(lasts) = context(m).and_then(|c| c.expiration).filter(|s| *s > 0) {
+        out["lasts"] = json!(lasts);
     }
     if let Some(c) = context(m)
         && let Some(id) = c.stanza_id.clone().filter(|i| !i.is_empty())
@@ -172,6 +180,26 @@ pub fn describe(message: &wa::Message) -> Value {
         out["quote"] = json!({ "id": id, "from_id": c.participant, "text": text.unwrap_or_default() });
     }
     out
+}
+
+/// The context a message is given, whatever it carries: whom it names is said there, and how long it stays.
+pub fn context_of(m: &mut wa::Message) -> Option<&mut wa::ContextInfo> {
+    use whatsapp_rust::protobuf::MessageField;
+    // Bare words have no context: they become the words that have one.
+    if let Some(words) = m.conversation.take() {
+        let mut text = wa::message::ExtendedTextMessage::default();
+        text.text = Some(words);
+        m.extended_text_message = MessageField::some(text);
+    }
+    macro_rules! first_of {
+        ($($kind:ident),+) => {
+            $(if m.$kind.is_set() {
+                return m.$kind.as_option_mut().map(|x| x.context_info.get_or_insert_default());
+            })+
+        };
+    }
+    first_of!(extended_text_message, image_message, video_message, audio_message, document_message, sticker_message, location_message, contact_message);
+    None
 }
 
 /// Whether a message is one to show: it has words, or carries something.

@@ -1,14 +1,15 @@
-/* The rows of the chat list: a chat with its last words and what stands about it, a message that was found or starred, a
-   channel of a Discord server with who is talking in it. */
+/* The rows of the chat list (DECISIONS G63): a chat with who wrote last and what, how far the person's own got, how much is
+   unread and whether it names them; a message that was found or starred; a channel of a Discord server with who is talking
+   in it. */
 import { memo, type ReactNode } from 'react'
-import { BadgeCheck, BarChart3, BellOff, CircleAlert, CircleHelp, Clock, FileText, Hash, ImageIcon, Lock, MapPin, Megaphone, MessagesSquare, Mic, Music, Pin, UserRound, Video, Volume2, type LucideIcon } from 'lucide-react'
+import { AtSign, BadgeCheck, BarChart3, BellOff, CircleAlert, CircleHelp, Clock, FileText, Hash, Heart, ImageIcon, Lock, MapPin, Megaphone, MessageSquareText, MessagesSquare, Mic, Music, Pin, Timer, UserRound, Video, Volume2, type LucideIcon } from 'lucide-react'
 import { Icon, type MenuEntry } from '@/ui'
-import { shortTime } from '@/ui/format'
+import { count, shortCount, shortTime } from '@/ui/format'
 import { Row, Unread } from '@/ui/list'
 import { carries, memberName, nameOf, type Chat, type Line } from './chat'
 import { LateMark } from './later'
 import type { Unsent } from './outbox'
-import { ChatFace, Picture } from './picture'
+import { ChatFace, Picture, Ticks } from './picture'
 import { plainWords } from './words'
 import './list.css'
 
@@ -20,6 +21,13 @@ function Said({ text }: { text: string }) {
   const [mark, ...rest] = text.split(' ')
   return <><Icon icon={sign[1]} size="sm" /> {rest.join(' ') || mark}</>
 }
+
+/** What a channel or a thread of a server is, as a sign. */
+export const channelSign = (c: Chat): LucideIcon => (c.kind === 'voice' ? Volume2 : c.kind === 'forum' ? MessagesSquare : c.extra?.parent || (c.kind === 'channel' && !c.name.startsWith('#')) ? MessageSquareText : c.extra?.announcements ? Megaphone : Hash)
+/** The first of somebody's names, as a list has room for. */
+const firstName = (name: string) => name.trim().split(/\s+/)[0] ?? ''
+/** How often what is unread names the person: beside how much there is, as WhatsApp and Telegram show it. */
+const Named = ({ n }: { n: number }) => <span className="d-unread chats__named" role="img" aria-label={n === 1 ? 'You were mentioned' : `You were mentioned ${count(n)} times`}><Icon icon={AtSign} size="sm" />{n > 1 && shortCount(n)}</span>
 
 const saidOf = (i: Unsent) => i.look.text || (i.look.media ? carries(i.look.media) : '')
 
@@ -40,6 +48,8 @@ export interface ChatRowProps {
   place: string
   pictures: number
   service: string
+  /** Now: a mute may have an end. */
+  muted: boolean
   nameFor: (id?: string | null) => string
   onOpen: (id: string) => void
   /** What can be done with it. Stable. */
@@ -47,36 +57,45 @@ export interface ChatRowProps {
 }
 
 /** Drawn again only when something of this chat changed. */
-export const ChatRow = memo(function ChatRow({ chat: c, current, account, channel, typing, stuck, going, draft, late, place, pictures, service, nameFor, onOpen, menuOf }: ChatRowProps) {
+export const ChatRow = memo(function ChatRow({ chat: c, current, account, channel, typing, stuck, going, draft, late, place, pictures, service, muted, nameFor, onOpen, menuOf }: ChatRowProps) {
   const name = nameOf(c)
-  const muted = c.muted_until !== 0
   const news = c.unread > 0 || c.marked
+  const named = c.unread > 0 ? c.mentions ?? 0 : 0
   const badge = (
     <>
       {late && <LateMark />}
       {muted && <Icon icon={BellOff} size="sm" label="Muted" />}
+      {Boolean(c.lasting) && !channel && <Icon icon={Timer} size="sm" label="Its messages disappear" />}
+      {c.favourite != null && <Icon icon={Heart} size="sm" label="One of your favourites" />}
       {c.pinned && <Icon icon={Pin} size="sm" label="Pinned" />}
-      {c.unread > 0 ? <Unread n={c.unread} muted={muted} /> : c.marked ? <span className="d-unread chats__dot" data-muted={muted ? '' : undefined} role="img" aria-label="Marked unread" /> : null}
+      {named > 0 && <Named n={named} />}
+      {/* Discord says that a channel has something new, and counts only what names the person. */}
+      {channel ? news && !named && <span className="d-unread chats__dot" data-muted={muted ? '' : undefined} role="img" aria-label={c.unread > 0 ? 'New messages' : 'Marked unread'} />
+        : c.unread > 0 ? <Unread n={c.unread} muted={muted} /> : c.marked ? <span className="d-unread chats__dot" data-muted={muted ? '' : undefined} role="img" aria-label="Marked unread" /> : null}
     </>
   )
   if (channel) {
-    const thread = c.kind === 'channel' && !c.name.startsWith('#')
     return (
       <>
-        <Row name={name} title={name.replace(/^#/, '')} lead={<span className="chats__hash"><Icon icon={c.kind === 'voice' ? Volume2 : thread ? MessagesSquare : c.extra?.announcements ? Megaphone : Hash} /></span>} current={current} strong={news} quiet={muted} onSelect={() => onOpen(c.id)}
-          end={stuck ? <Stuck item={stuck} /> : typing ? <span className="chats__typing">{typing}</span> : draft ? <span className="wa__draft">Draft</span> : undefined} badge={late || c.unread > 0 || c.marked ? badge : undefined} />
+        <Row name={name} title={name.replace(/^#/, '')} lead={<span className="chats__hash" data-under={c.extra?.parent ? '' : undefined}><Icon icon={channelSign(c)} /></span>} current={current} strong={news} quiet={muted} onSelect={() => onOpen(c.id)} menu={menuOf?.(c)} menuLabel={`What to do with ${name}`}
+          end={stuck ? <Stuck item={stuck} /> : typing ? <span className="chats__typing">{typing}</span> : draft ? <span className="wa__draft">Draft</span> : undefined} badge={late || muted || news ? <span className="chats__marks">{badge}</span> : undefined} />
         {c.kind === 'voice' && c.members?.map((m) => (
           <div key={m.id} className="chats__inside" title={`In ${name} now`}><Picture account={account} who={m.id} name={m.name ?? m.id} size="sm" version={pictures} /><span dir="auto">{m.name ?? 'Somebody'}</span></div>
         ))}
       </>
     )
   }
+  // Who wrote last: the person themselves, or in a group whoever it was. How far theirs got is told by its ticks, where the
+  // service tells it. A name keeps its own direction, and the line that of its words.
+  const byMe = c.last_mine && Boolean(c.last_text)
+  const by = byMe ? (c.kind === 'direct' || c.kind === 'secret') && service !== 'discord' ? '' : 'You'
+    : c.last_from && c.last_text && c.kind !== 'direct' && c.kind !== 'secret' && c.kind !== 'channel' ? firstName(c.last_from) : ''
   const sub: ReactNode = stuck ? <><Stuck item={stuck} /> {saidOf(stuck)}</>
     : typing ? <span className="chats__typing">{typing}</span>
     : going ? <><Icon icon={Clock} size="sm" label="Being sent" /> {saidOf(going)}</>
     : draft ? <><span className="wa__draft">Draft:</span> {draft}</>
     : c.kind === 'voice' && c.members?.length ? `In it now: ${c.members.map(memberName).join(', ')}`
-    : c.last_text || place ? <>{place && <span className="chats__place">{place}{c.last_text && ' · '}</span>}<Said text={plainWords(c.last_text, service, nameFor)} /></>
+    : c.last_text || place ? <>{place && <span className="chats__place"><bdi>{place}</bdi>{c.last_text && ' · '}</span>}{byMe && service !== 'discord' && <Ticks state={c.last_state ?? null} />}{by && <span className="chats__by"><bdi>{by}</bdi>: </span>}<Said text={plainWords(c.last_text, service, nameFor)} /></>
     : <span className="chats__none">Nothing said yet</span>
   const marks = c.kind === 'secret' || c.extra?.announcements || c.extra?.verified
   return (
@@ -100,7 +119,7 @@ export function LineRow({ line: l, account, chat, service, find, nameFor, onOpen
   const said = plainWords(l.text, service, nameFor) || (l.media ? carries(l.media) : '')
   return (
     <Row name={name} title={name} lead={chat ? <ChatFace account={account} chat={chat} /> : undefined} end={shortTime(l.at)} onSelect={() => onOpen(l)}
-      sub={<>{l.mine ? 'You: ' : chat && chat.kind !== 'direct' && l.from_name ? `${l.from_name.trim().split(/\s+/)[0]}: ` : ''}{find ? <Found text={said} what={find} tight /> : said}</>} />
+      sub={<>{l.mine ? 'You: ' : chat && chat.kind !== 'direct' && l.from_name ? `${firstName(l.from_name)}: ` : ''}{find ? <Found text={said} what={find} tight /> : said}</>} />
   )
 }
 

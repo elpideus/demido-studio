@@ -1,0 +1,12 @@
+/* Those who can be named, over the message box. */
+@layer demido.app {
+  /* Over the box and what it answers: the messages behind it stay where they are. */
+  .nam { position: absolute; z-index: 2; inset-block-end: calc(100% + var(--d-space-4)); inset-inline: max(var(--d-space-12), calc(var(--chat-gut) - 0.75rem)); width: auto; max-width: 26rem; max-height: min(19rem, 45dvh); overflow-y: auto; scrollbar-width: thin; }
+  .nam__one { display: grid; grid-template-columns: 1.5rem minmax(0, auto) minmax(0, 1fr); align-items: center; gap: var(--d-space-8); min-height: 2.25rem; padding: var(--d-space-4) var(--d-space-8); border: 0; border-radius: var(--d-radius-md); background: none; color: var(--d-color-text-primary); font: inherit; text-align: start; cursor: pointer; }
+  .nam__one[aria-selected="true"] { background: var(--d-color-fill-selected); }
+  .nam__one:active { background: var(--d-color-fill-pressed); }
+  .nam__one > .d-face { --_s: 1.5rem; }
+  .nam__sign { display: grid; place-items: center; width: 1.5rem; height: 1.5rem; color: var(--d-color-text-secondary); }
+  .nam__name, .nam__under { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .nam__under { color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); }
+}

@@ -325,8 +325,11 @@ impl Linked {
     pub async fn secret_send(&self, id: &str, chat: &str, out: super::more::Outgoing) -> Result<Line> {
         self.telegram_secret(id)?;
         let chat_id = id_of(chat).ok_or_else(|| Error::NotFound("There is no such secret chat.".into()))?;
-        if out.sticker.is_some() || out.poll.is_some() || out.again.is_some() || out.gif.is_some() {
+        if out.sticker.is_some() || out.poll.is_some() || out.contact.is_some() || out.again.is_some() || out.gif.is_some() {
             return Err(Error::Invalid("A secret chat takes words and files from Demido.".into()));
+        }
+        if !out.more.is_empty() {
+            return Err(Error::Invalid("In a secret chat each file is a message of its own.".into()));
         }
         let text = out.text.trim().to_string();
         if text.is_empty() && out.file.is_none() {
@@ -768,7 +771,7 @@ impl Linked {
                 }
             }
             if !ids.is_empty() {
-                self.heard(id, Heard::Receipt { chat: chat_name, ids, state: "read".into() })?;
+                self.heard(id, Heard::Receipt { chat: chat_name, ids, state: "read".into(), who: None, at: None })?;
             }
         }
         Ok(())

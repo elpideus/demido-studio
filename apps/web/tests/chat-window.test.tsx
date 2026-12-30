@@ -244,6 +244,15 @@ describe('new messages', () => {
     expect(at[mark]?.textContent).toBe('2 new messages')
     expect(at[mark + 1]?.id).toBe('m-2')
   })
+
+  it('begin after the last one read, where the service says which that was', async () => {
+    chats = [chat('a', { unread: 1, read_to: '9' }), chat('b')]
+    lines = [line('8'), line('9'), line('10'), line('11'), line('12')]
+    await show(); await open('a')
+    const mark = document.querySelector('.wa__unread-sep')!
+    expect(mark.textContent).toBe('3 new messages')
+    expect(mark.nextElementSibling?.id).toBe('m-10')
+  })
 })
 
 describe('older messages that are shown', () => {
@@ -351,6 +360,48 @@ describe('a thread whose window changes its size', () => {
       size.clientHeight = 400; resized(); expect(el.scrollTop).toBe(900)
     } finally { vi.unstubAllGlobals() }
   })
+
+  it('keeps what is being read where it is, when older messages or a late picture come in above it', async () => {
+    const told: (() => void)[] = []
+    vi.stubGlobal('ResizeObserver', class { constructor(tell: () => void) { told.push(tell) } observe() {} unobserve() {} disconnect() {} })
+    // Every message 100 high in a room of 500; the one a picture comes to grows.
+    const tall = new Map<string, number>()
+    const rowsOf = (el: Element) => [...el.querySelectorAll<HTMLElement>('[id^="m-"]')]
+    const high = (row: Element) => tall.get(row.id) ?? 100
+    const measured = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      const view = this.closest<HTMLElement>('.wa__thread')
+      const at = (top: number, height: number) => ({ top, bottom: top + height, height, left: 0, right: 800, width: 800, x: 0, y: top, toJSON: () => null }) as DOMRect
+      if (!view) return at(0, 0)
+      if (this === view) return at(0, 500)
+      const all = rowsOf(view), n = all.indexOf(this as HTMLElement)
+      return at(-view.scrollTop + all.slice(0, Math.max(0, n)).reduce((sum, row) => sum + high(row), 0), n < 0 ? 0 : high(this))
+    })
+    try {
+      const said = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => line(`${from + i}`, { at: Date.now() - 3_600_000 + (from + i) * 1000 }))
+      lines = said(20, 40)
+      await show(); await open('a')
+      const el = document.querySelector<HTMLElement>('.wa__thread')!
+      Object.defineProperty(el, 'clientHeight', { configurable: true, get: () => 500 })
+      Object.defineProperty(el, 'scrollHeight', { configurable: true, get: () => rowsOf(el).reduce((sum, row) => sum + high(row), 0) })
+      const resized = () => act(() => told.forEach((tell) => tell()))
+      const first = () => rowsOf(el).find((row) => row.getBoundingClientRect().bottom > 0)!.id
+      const again = () => act(async () => { core.news.tells('linked.message', String(accounts[0]!.id), { chat: 'a', changed: '39' }); await new Promise((done) => setTimeout(done, 80)); await settle(20) })
+      resized(); el.scrollTop = 1500; fireEvent.scroll(el)
+      el.scrollTop = 730; fireEvent.scroll(el)
+      expect(first()).toBe('m-27')
+      // The core has read older ones by itself, and the list is read again.
+      lines = said(10, 40); await again(); resized()
+      expect([first(), el.scrollTop]).toEqual(['m-27', 1730])
+      tall.set('m-12', 260); resized()
+      expect([first(), el.scrollTop]).toEqual(['m-27', 1890])
+      // Up from the newest, and the list changes before the browser has said so: they are not taken back down.
+      el.scrollTop = el.scrollHeight - 500; fireEvent.scroll(el)
+      el.scrollTop = 1000
+      lines = said(0, 40); await again(); resized(); fireEvent.scroll(el)
+      expect([first(), el.scrollTop]).toEqual(['m-18', 2000])
+      expect(document.querySelector('.wa__down')).not.toBeNull()
+    } finally { measured.mockRestore(); vi.unstubAllGlobals() }
+  })
 })
 
 describe('what another part of Demido leads to', () => {
@@ -359,11 +410,11 @@ describe('what another part of Demido leads to', () => {
     accounts = [account({ name: 'First' }), account({ name: 'Second' })]
     const second = String(accounts[1]!.id)
     const asked: string[] = []
-    core.reply('GET', /\/chats\/a\/messages/, (_, p) => { asked.push(p); return p.includes('before=501') ? [line('old', { at: 500 })] : p.includes('before=') ? [] : lines })
+    core.reply('GET', /\/chats\/a\/messages/, (_, p) => { asked.push(p); return p.includes('around=old') ? [line('older', { at: 400 }), line('old', { at: 500 })] : p.includes('before=') ? [] : lines })
     await show(`whatsapp?account=${second}&chat=a&message=old`, { said: 500 })
     await settle(40)
     expect(asked.every((p) => p.includes(second))).toBe(true)
-    expect(asked.some((p) => p.includes('before=501'))).toBe(true)
+    expect(asked.filter((p) => p.includes('around=old'))).toHaveLength(1)
     expect(message('old')).toBeTruthy()
   })
   it('is a chat that was put away, shown among those', async () => {
@@ -440,7 +491,7 @@ it('is asked about in the account it is in, though another account has the same 
 })
 
 describe("a group's name and description", () => {
-  const group = (about: string | null) => <GroupManage account="acc" chat="g" name="Herons" about={about} members={[]} onChanged={() => {}} onLeft={() => {}} />
+  const group = (about: string | null) => <GroupManage account="acc" service="whatsapp" chat={chat('g', { name: 'Herons', kind: 'group' })} about={about} members={[]} admin={null} onChanged={() => {}} onLeave={() => {}} />
   const about = () => screen.getByLabelText<HTMLTextAreaElement>('Description')
   const rename = async (name: string) => { fireEvent.change(screen.getByLabelText('Name'), { target: { value: name } }); await press('Save') }
   const sent = () => core.last('PATCH', /\/groups\/g$/).body

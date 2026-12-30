@@ -12,7 +12,9 @@
   .wa__pre { margin: var(--d-space-4) 0; padding: var(--d-space-8) var(--d-space-10); overflow-x: auto; border-radius: var(--d-radius-md); font-size: var(--d-type-code-size); line-height: var(--d-type-code-leading); white-space: pre-wrap; }
   .wa__blockquote, .wa__quoteline { display: block; margin: var(--d-space-2) 0; padding-inline-start: var(--d-space-8); border-inline-start: 2px solid var(--d-color-border-strong); color: var(--d-color-text-secondary); }
   .wa__listline { display: flex; gap: var(--d-space-6); }
-  .wa__mention { padding: 0 0.2em; border-radius: var(--d-radius-xs); background: color-mix(in oklab, var(--d-color-info-base) 14%, transparent); color: var(--d-color-info-base); font-weight: var(--d-font-weight-medium); }
+  .wa__mention { padding: 0 0.2em; border: 0; border-radius: var(--d-radius-xs); background: color-mix(in oklab, var(--d-color-info-base) 14%, transparent); color: var(--d-color-info-base); font-weight: var(--d-font-weight-medium); }
+  button.wa__mention { font-family: inherit; font-size: inherit; line-height: inherit; text-align: start; cursor: pointer; }
+  @media (hover: hover) and (pointer: fine) { button.wa__mention:hover { background: color-mix(in oklab, var(--d-color-info-base) 24%, transparent); } }
   .wa__spoiler { border-radius: var(--d-radius-xs); background: var(--d-color-text-tertiary); color: transparent; cursor: pointer; user-select: none; transition: background-color var(--d-duration-base) var(--d-ease-out), color var(--d-duration-base) var(--d-ease-out); }
   .wa__spoiler[data-shown] { background: var(--d-color-fill-hover); color: inherit; cursor: text; user-select: text; }
 }

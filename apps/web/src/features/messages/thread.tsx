@@ -2,7 +2,7 @@
    missing, and at the end what is on its way. It holds how it looks; what is read, and what a press does, is
    conversation.tsx's. */
 import { useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject, type UIEvent } from 'react'
-import { ArrowDown, FileUp } from 'lucide-react'
+import { ArrowDown, AtSign, FileUp } from 'lucide-react'
 import { Glyph, Icon, MenuAt, selectedWithin, type MenuEntry, type MenuPlace } from '@/ui'
 import { dayOf, shortCount } from '@/ui/format'
 import { carries, visual, type Line, type Show } from './chat'
@@ -38,6 +38,7 @@ export function useKept<T>(of: T[], id: (x: T) => string): T[] {
   }, [of])
 }
 
+const NONE_OPENED: ReadonlySet<string> = new Set()
 /** A person who writes again after this long begins anew, where the service draws no bubbles. */
 const ANEW_MS = 7 * 60_000
 
@@ -54,9 +55,11 @@ export interface ThreadProps {
   unsentHere: Unsent[]
   standing: Standing | null
   group: boolean
+  /** Whom the person blocked: what they write among others is folded away. */
+  blocked?: Set<string>
   post: boolean
   secret: boolean
-  unreadFrom: { id: string; n: number } | null
+  unreadFrom: { id: string; n: number; more?: boolean } | null
   gaps: Record<string, GapState>
   onGap: (l: Line, before: number) => void
   topicOf: (l: Line) => string | undefined
@@ -72,6 +75,9 @@ export interface ThreadProps {
   away: boolean
   below: number
   onDown: () => void
+  /** How many of the new ones name the person, and to the next of them. */
+  named: number
+  onNamed: () => void
   dropping: boolean
 }
 
@@ -84,6 +90,10 @@ export function Thread(p: ThreadProps) {
     ...does,
     menu: (l, at, row) => { const items = p.menuOf(l, selectedWithin(row)); if (items.length) setMenu({ at, items, row }) },
   })
+
+  // Those of blocked people that were asked for after all.
+  const [opened, setOpened] = useState<ReadonlySet<string>>(NONE_OPENED)
+  const folded = (l: Line) => Boolean(p.blocked?.size && l.from_id && !l.mine && !l.extra?.service && p.blocked.has(l.from_id) && !opened.has(l.id))
 
   const rows: ReactNode[] = []
   const place = new Map(lines.map((l, i) => [l.id, i]))
@@ -102,15 +112,28 @@ export function Thread(p: ThreadProps) {
   }
   const used = new Set<string>()
   let tabbed = lines.length - 1
-  while (tabbed > 0 && lines[tabbed]!.extra?.service) tabbed--
+  while (tabbed > 0 && (lines[tabbed]!.extra?.service || folded(lines[tabbed]!))) tabbed--
   lines.forEach((l, i) => {
     if (used.has(l.id)) return
     const before = lines[i - 1]
     const newDay = sayDay(l.at, `day-${l.at}`)
-    if (p.unreadFrom?.id === l.id) rows.push(<div key="unread" className="wa__unread-sep"><span>{p.unreadFrom.n === 1 ? '1 new message' : `${shortCount(p.unreadFrom.n)} new messages`}</span></div>)
+    if (p.unreadFrom?.id === l.id) rows.push(<div key="unread" className="wa__unread-sep"><span>{p.unreadFrom.n === 1 ? '1 new message' : `${shortCount(p.unreadFrom.n)}${p.unreadFrom.more ? '+' : ''} new messages`}</span></div>)
     if (l.extra?.service) {
       if (l.text) rows.push(<div key={l.id} id={`m-${l.id}`} className="wa__service"><span dir="auto">{l.text}</span></div>)
       gapAfter(l)
+      return
+    }
+    if (folded(l)) {
+      // One line for all that stand together. A new day, a gap and what is new still show between them.
+      const run = [l]
+      for (let j = i + 1; j < lines.length && folded(lines[j]!) && !lines[j - 1]!.gap && dayOf(lines[j]!.at) === day && p.unreadFrom?.id !== lines[j]!.id; j++) run.push(lines[j]!)
+      run.forEach((x) => used.add(x.id))
+      rows.push(
+        <div key={l.id} className="wa__service" data-with={run.map((x) => x.id).join(' ')}>
+          <button type="button" className="wa__folded" onClick={() => setOpened((was) => new Set([...was, ...run.map((x) => x.id)]))}>{run.length === 1 ? 'A message from someone you blocked' : `${run.length} messages from people you blocked`}<span>Show</span></button>
+        </div>,
+      )
+      gapAfter(run[run.length - 1]!)
       return
     }
     // An album: Telegram says which; WhatsApp's are four or more sent one after the other.
@@ -140,7 +163,7 @@ export function Thread(p: ThreadProps) {
   p.onTheirWay.forEach((i, n) => {
     if (!(newest && i.at < newest.at)) sayDay(i.at, `day-${i.key}`)
     const first = n === 0 && !newest?.mine
-    rows.push(<UnsentRow key={i.key} item={i} first={first} own={discord ? { name: p.own, id: lines.find((l) => l.mine)?.from_id ?? 'me' } : undefined} service={svc.id} serviceName={svc.name} standing={p.standing} waits={Boolean(waitsFor(i, p.unsentHere))} onOpen={p.onShow} />)
+    rows.push(<UnsentRow key={i.key} item={i} first={first} own={discord ? { name: p.own, id: lines.find((l) => l.mine)?.from_id ?? 'me' } : undefined} service={svc.id} serviceName={svc.name} standing={p.standing} waits={Boolean(waitsFor(i, p.unsentHere))} nameFor={nameFor} onOpen={p.onShow} />)
   })
 
   // Up and down go from message to message, once the keyboard is on one.
@@ -167,6 +190,11 @@ export function Thread(p: ThreadProps) {
           {rows}
         </div>
       </div>
+      {p.named > 0 && (
+        <button type="button" className="wa__down wa__down--named" data-alone={p.away ? undefined : ''} aria-label={p.named === 1 ? 'To the message that names you' : `To the messages that name you: ${p.named}`} onClick={p.onNamed}>
+          <Icon icon={AtSign} />{p.named > 1 && <span className="d-unread" aria-hidden="true">{shortCount(p.named)}</span>}
+        </button>
+      )}
       {p.away && (
         <button type="button" className="wa__down" aria-label={p.below ? `To the newest: ${p.below} new` : 'To the newest'} onClick={p.onDown}>
           <Icon icon={ArrowDown} />{p.below > 0 && <span className="d-unread" aria-hidden="true">{shortCount(p.below)}</span>}

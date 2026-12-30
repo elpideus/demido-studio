@@ -426,7 +426,7 @@ async fn what_is_said_of_a_message_before_it_comes_is_done_when_it_comes() {
     };
     let one = |msg: &str| t.linked.one(&id, CHARLES, msg).unwrap();
 
-    hear(Heard::Edit { chat: chat.clone(), id: "e".into(), text: "Better words".into() });
+    hear(Heard::Edit { chat: chat.clone(), id: "e".into(), text: "Better words".into(), extra: None });
     hear(Heard::Reaction { chat: chat.clone(), id: "e".into(), from_id: them.clone(), from_name: "Charles".into(), mine: false, emoji: "👍".into() });
     say("e", false, None);
     let e = one("e");
@@ -437,10 +437,10 @@ async fn what_is_said_of_a_message_before_it_comes_is_done_when_it_comes() {
     assert!(one("d").deleted && one("d").text.is_empty(), "one taken back before it came is not shown");
 
     // The phone's receipt is here before the answer to the sending; and one that is older changes nothing.
-    hear(Heard::Receipt { chat: chat.clone(), ids: vec!["r".into()], state: "read".into() });
+    hear(Heard::Receipt { chat: chat.clone(), ids: vec!["r".into()], state: "read".into(), who: None, at: None });
     say("r", true, None);
     assert_eq!(one("r").state.as_deref(), Some("read"));
-    hear(Heard::Receipt { chat: chat.clone(), ids: vec!["r".into()], state: "delivered".into() });
+    hear(Heard::Receipt { chat: chat.clone(), ids: vec!["r".into()], state: "delivered".into(), who: None, at: None });
     assert_eq!(one("r").state.as_deref(), Some("read"), "it never goes back");
 
     hear(Heard::PollVote { chat: chat.clone(), poll: "p".into(), vote: json!({ "voter": them, "mine": false, "payload": "AA==", "iv": "AA==", "at": 5_100 }) });

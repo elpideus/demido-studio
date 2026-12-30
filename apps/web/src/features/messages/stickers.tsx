@@ -3,7 +3,8 @@
    search, each set added or taken away), their saved GIFs and a GIF search through Telegram's GIF bot. WhatsApp:
    the stickers and GIFs sent and received in their chats, the newest first, and a GIF search through one of the
    person's Telegram or Discord accounts (WhatsApp gives Demido none of its own), which the panel names. Discord:
-   GIFs only, searched as Discord's app searches them (Tenor's), trending ones before a search. Telegram and
+   GIFs, searched as Discord's app searches them (Tenor's), trending ones before a search, and the emoji its servers have of
+   their own (own-emoji.tsx), which go into the words. Telegram and
    WhatsApp: a sticker made from a picture (cut to 512 by 512, WebP, as both take one; Telegram is told it is a
    sticker of no set). Favourites (G50): a star on each sticker adds it to the person's favourites or takes it away, on
    all their devices (Telegram's by its document; WhatsApp's favourites, synced from their phone, come first and are
@@ -18,6 +19,8 @@ import { coreGet, coreSend } from '@/data/core'
 import { toast } from '@/data/toasts'
 import { Button, Glyph, Icon, Segmented, useLayer } from '@/ui'
 import { api, fileUrl, Sticker, stickerUrl, useSeen } from './carried'
+import { OwnEmojiGrid, type EmojiSet } from './own-emoji'
+import type { ServerEmoji } from './servers'
 import './stickers.css'
 
 /** A sticker or a GIF in the panel: of the person's sets, seen in a chat, or found by a search (`src`: Tenor's
@@ -275,8 +278,8 @@ function Emoji({ account, onPick }: { account: string; onPick: (c: Chosen) => vo
   )
 }
 
-function Panel({ account, service, onPick }: { account: string; service: string; onPick: (c: Chosen) => void }) {
-  const [tab, setTab] = useState<'stickers' | 'emoji' | 'gifs'>(service === 'discord' ? 'gifs' : 'stickers')
+function Panel({ account, service, own, onPick, onOwn }: { account: string; service: string; own: EmojiSet[]; onPick: (c: Chosen) => void; onOwn: (e: ServerEmoji) => void }) {
+  const [tab, setTab] = useState<'stickers' | 'emoji' | 'gifs'>(service === 'discord' ? (own.length ? 'emoji' : 'gifs') : 'stickers')
   const [sets, setSets] = useState<StickerSet[] | null>(kept.get(account) ?? null)
   const [open, setOpen] = useState<string>(kept.get(account)?.find((s) => s.stickers?.length)?.id ?? '')
   const [problem, setProblem] = useState<string | null>(null)
@@ -318,9 +321,9 @@ function Panel({ account, service, onPick }: { account: string; service: string;
   const store = open === 'store'
   return (
     <div className="stk">
-      {service !== 'discord' && (
-        <Segmented small value={tab} onChange={setTab} label="Stickers, emoji or GIFs"
-          options={[{ value: 'stickers', label: 'Stickers' }, ...(service === 'telegram' ? [{ value: 'emoji' as const, label: 'Emoji' }] : []), { value: 'gifs', label: 'GIFs' }]} />
+      {(service !== 'discord' || own.length > 0) && (
+        <Segmented small value={tab} onChange={setTab} label={service === 'discord' ? 'Emoji or GIFs' : 'Stickers, emoji or GIFs'}
+          options={[...(service !== 'discord' ? [{ value: 'stickers' as const, label: 'Stickers' }] : []), ...(service !== 'whatsapp' ? [{ value: 'emoji' as const, label: 'Emoji' }] : []), { value: 'gifs', label: 'GIFs' }]} />
       )}
       {problem && tab === 'stickers' && <p className="app-empty">{problem}</p>}
       {tab === 'stickers' && (
@@ -366,24 +369,25 @@ function Panel({ account, service, onPick }: { account: string; service: string;
           )}
         </>
       )}
-      {tab === 'emoji' && <Emoji account={account} onPick={onPick} />}
+      {tab === 'emoji' && (service === 'discord' ? <OwnEmojiGrid sets={own} onPick={onOwn} /> : <Emoji account={account} onPick={onPick} />)}
       {tab === 'gifs' && <Gifs account={account} service={service} onPick={onPick} />}
     </div>
   )
 }
 
-/** The stickers and GIFs button of the message box (GIFs only, for Discord). */
-export function StickerButton({ account, service, onPick }: { account: string; service: string; onPick: (c: Chosen) => void }) {
+/** The stickers and GIFs button of the message box. Discord: GIFs, and the servers' own emoji (`own`), which `onOwn` puts
+    into the words. */
+export function StickerButton({ account, service, own, onPick, onOwn }: { account: string; service: string; own: EmojiSet[]; onPick: (c: Chosen) => void; onOwn: (e: ServerEmoji) => void }) {
   const layer = useLayer()
   const [open, setOpen] = useState(false)
-  const label = service === 'discord' ? 'GIFs' : 'Stickers and GIFs'
+  const label = service === 'discord' ? (own.length ? 'Server emoji and GIFs' : 'GIFs') : 'Stickers and GIFs'
   return (
     <BasePopover.Root open={open} onOpenChange={setOpen}>
       <BasePopover.Trigger className="d-button d-button--ghost d-button--sm d-button--icon" aria-label={label}><Icon icon={StickerIcon} /></BasePopover.Trigger>
       <BasePopover.Portal container={layer}>
         <BasePopover.Positioner side="top" align="start" sideOffset={8} className="app-layer">
           <BasePopover.Popup className="d-menu app-pop stk__pop">
-            <Panel account={account} service={service} onPick={(c) => { setOpen(false); onPick(c) }} />
+            <Panel account={account} service={service} own={own} onPick={(c) => { setOpen(false); onPick(c) }} onOwn={onOwn} />
           </BasePopover.Popup>
         </BasePopover.Positioner>
       </BasePopover.Portal>

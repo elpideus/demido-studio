@@ -184,6 +184,8 @@ pub struct StandIn {
     pub asked: Mutex<Vec<serde_json::Value>>,
     /// Also a video, a poll, formatting with a preview and buttons, a service message (the window's trial).
     pub rich: bool,
+    /// When the window's trial began: what the chats hold is dated back from it. 0, for the tests: the times are as written.
+    pub since: i64,
     /// Charles asks for a secret chat after linking, and writes in it once it is accepted (the window's trial, G45).
     pub secret_ring: bool,
     pub secret_a: Mutex<Option<Vec<u8>>>,
@@ -243,7 +245,7 @@ impl StandIn {
         let sid = what["sid"].as_str().unwrap_or_default().to_string();
         let known = self.by_id.lock().unwrap().get(&sid).cloned();
         let answer = known.unwrap_or_else(|| {
-            let plain = ["file", "sticker", "copy", "poll", "quote", "topic", "emoji", "schedule"].iter().all(|k| what[*k].is_null()) && what["silent"] != true;
+            let plain = ["file", "sticker", "copy", "poll", "contact", "quote", "topic", "emoji", "schedule"].iter().all(|k| what[*k].is_null()) && what["silent"] != true;
             let (chat, text) = (what["chat"].as_str().unwrap_or_default().to_string(), what["text"].as_str().unwrap_or_default().to_string());
             // Plain words are listed as what arrived; the rest as it was asked.
             let id = if plain {
@@ -256,9 +258,27 @@ impl StandIn {
             let media = what["file"]["kind"]
                 .as_str()
                 .map(|k| serde_json::json!({ "kind": k, "name": what["file"]["name"] }))
+                .or_else(|| what["contact"].is_object().then(|| what["contact"].clone()))
                 .or_else(|| what["sticker"].as_str().map(|_| serde_json::json!({ "kind": "sticker", "format": "webp", "emoji": "🐦" })));
+            // Its formatting comes back with it, as Telegram's does.
+            let extra = what["entities"].as_array().filter(|e| !e.is_empty()).map(|e| serde_json::json!({ "entities": e }));
             let answer =
-                serde_json::json!({ "line": { "chat": chat, "id": id, "from_id": "42", "from_name": "Ada", "mine": true, "text": text, "at": crate::now_ms(), "state": "sent", "media": media } });
+                serde_json::json!({ "line": { "chat": chat, "id": id, "from_id": "42", "from_name": "Ada", "mine": true, "text": text, "at": crate::now_ms(), "state": "sent", "media": media, "extra": extra } });
+            // An album: a message for each file, the words under the first.
+            let answer = match what["more"].as_array().filter(|m| !m.is_empty()) {
+                None => answer,
+                Some(more) => {
+                    let line = |n: usize, file: &serde_json::Value| {
+                        let mut line = answer["line"].clone();
+                        line["id"] = serde_json::json!(format!("{id}-{n}"));
+                        line["media"] = serde_json::json!({ "kind": file["kind"], "name": file["name"], "width": file["width"], "height": file["height"] });
+                        line["extra"] = serde_json::json!({ "album": id });
+                        line["text"] = if n == 0 { line["text"].clone() } else { serde_json::json!("") };
+                        line
+                    };
+                    serde_json::json!({ "lines": std::iter::once(&what["file"]).chain(more).enumerate().map(|(n, file)| line(n, file)).collect::<Vec<_>>() })
+                }
+            };
             if !sid.is_empty() {
                 self.by_id.lock().unwrap().insert(sid, answer.clone());
             }
@@ -269,6 +289,11 @@ impl StandIn {
             Some(Fate::Late(by)) => Sent::Later(by, answer),
             _ => Sent::Now(answer),
         }
+    }
+
+    /// One of its made-up messages, with its time.
+    fn dated(&self, line: Line) -> Line {
+        Line { at: super::stand_in::dated(self.since, line.at), ..line }
     }
 
     /// A page of a chat's history: its newest, or those before one.
@@ -463,9 +488,23 @@ impl Way {
                     NewChat { id: "-200".into(), name: "Heron Watch".into(), kind: "group".into(), ..NewChat::default() },
                 ];
                 let _ = tx.send(Heard::Chats(chats)).await;
+                // The window's trial has a long group too, written in since the person last looked.
+                if s.since > 0 {
+                    let survey = NewChat {
+                        id: super::stand_in::SURVEY.into(),
+                        name: "Marsh survey".into(),
+                        kind: "group".into(),
+                        about: Some("Counts, tides and who brings what.".into()),
+                        members: Some(super::stand_in::members()),
+                        unread: Some(6),
+                        mentions: Some(1),
+                        ..NewChat::default()
+                    };
+                    let _ = tx.send(Heard::Chats(vec![survey])).await;
+                }
                 // Each chat's newest as Telegram has it, told before the message itself.
                 let newest: Vec<Line> = s.history.lock().unwrap().values().filter_map(|all| all.last().cloned()).collect();
-                let _ = tx.send(Heard::Newest(newest.iter().map(|l| Newest { chat: l.chat.clone(), mark: Mark::of(l), given: true, read: None }).collect())).await;
+                let _ = tx.send(Heard::Newest(newest.iter().map(|l| Newest { chat: l.chat.clone(), mark: Mark::of(l), given: true, read: None, counted: false }).collect())).await;
                 for line in newest {
                     let _ = tx.send(Heard::Said { chat: NewChat { id: line.chat.clone(), weak: true, ..NewChat::default() }, line: Box::new(line), count: false }).await;
                 }
@@ -477,12 +516,12 @@ impl Way {
                     let me = s.me.clone().map_or_else(|| "42".to_string(), |m| m.0);
                     tokio::spawn(StandIn::hear_calls(at, me, tx.clone()));
                 }
-                let line = Box::new(stand_in_first());
+                let line = Box::new(s.dated(stand_in_first()));
                 let _ = tx.send(Heard::Said { chat: NewChat { id: "100".into(), name: "Charles".into(), kind: "direct".into(), ..NewChat::default() }, line, count: true }).await;
                 // What Telegram's messages hold beside words: a video served as it comes, with its thumbnail; a poll;
                 // formatting, a link's preview and a bot's buttons; a service message in the group.
                 let charles = NewChat { id: "100".into(), name: "Charles".into(), kind: "direct".into(), ..NewChat::default() };
-                for line in stand_in_lines().into_iter().filter(|_| s.rich) {
+                for line in stand_in_lines().into_iter().filter(|_| s.rich).map(|l| s.dated(l)) {
                     let _ = tx
                         .send(Heard::Said {
                             chat: if line.chat == "100" { charles.clone() } else { NewChat { id: line.chat.clone(), name: "Heron Watch".into(), kind: "group".into(), ..NewChat::default() } },
@@ -505,7 +544,7 @@ impl Way {
                         let requested = json!({ "chat": { "kind": "requested", "id": 902, "access_hash": "79", "admin": "100", "participant": "42", "g_a": base64::engine::general_purpose::STANDARD.encode(g_a) } });
                         let _ = tx.send(Heard::Secret(requested)).await;
                     }
-                    for line in stand_in_elsewhere() {
+                    for line in stand_in_elsewhere().into_iter().map(|l| s.dated(l)) {
                         let chat = if line.chat == channel.id { channel.clone() } else { forum.clone() };
                         let _ = tx.send(Heard::Said { chat, line: Box::new(line), count: false }).await;
                     }
@@ -598,6 +637,13 @@ impl Way {
                             }
                             let answer = match what["do"].as_str() {
                                 Some("history" | "older") if s.page(&what).is_some() => Ok(s.page(&what).unwrap_or_default()),
+                                Some("around" | "newer" | "at" | "find" | "people" | "read_by") => Ok(super::stand_in::telegram(&s.history.lock().unwrap(), &what).unwrap_or_else(|| {
+                                    let there = what["do"] == "around" || what["do"] == "find" || what["do"] == "newer" || what["do"] == "at";
+                                    if there { serde_json::json!({ "lines": [], "more": false, "newer": false }) } else { serde_json::json!({ "people": [], "read": [] }) }
+                                })),
+                                Some("info") if what["id"] == super::stand_in::SURVEY => {
+                                    Ok(serde_json::json!({ "name": "Marsh survey", "about": "Counts, tides and who brings what.", "members": super::stand_in::members() }))
+                                }
                                 // What it told of the chat, as Telegram would, and one from before.
                                 Some("history") => {
                                     let chat = what["chat"].as_str().unwrap_or_default();
@@ -605,7 +651,7 @@ impl Way {
                                         Line { chat: chat.into(), id: "0".into(), from_id: chat.into(), from_name: "Charles".into(), text: "An older message.".into(), at: 500, ..Line::default() };
                                     let rich = stand_in_lines().into_iter().chain(stand_in_elsewhere()).filter(|_| s.rich);
                                     let all = std::iter::once(older).chain(std::iter::once(stand_in_first()).chain(rich).filter(|l| l.chat == chat));
-                                    Ok(serde_json::json!({ "lines": all.map(|l| super::more::line_json(&l)).collect::<Vec<_>>() }))
+                                    Ok(serde_json::json!({ "lines": all.map(|l| super::more::line_json(&s.dated(l))).collect::<Vec<_>>() }))
                                 }
                                 // Charles's photo, or one that says whose it is.
                                 Some("download") => std::fs::write(what["path"].as_str().unwrap_or_default(), if what["chat"] == "100" { "photo" } else { what["chat"].as_str().unwrap_or_default() })
@@ -642,15 +688,28 @@ impl Way {
                                     serde_json::json!({ "lines": s.asked.lock().unwrap().iter().filter(|a| a["schedule"].is_u64()).map(|a| serde_json::json!({ "id": s.by_id.lock().unwrap()[a["sid"].as_str().unwrap()]["line"]["id"], "at": a["schedule"].as_u64().unwrap_or(0) * 1000, "text": a["text"] })).collect::<Vec<_>>() }),
                                 ),
                                 Some("folders") => Ok(serde_json::json!({ "folders": [{ "id": 2, "title": "Birds", "include": ["-200"], "pinned": [], "exclude": [] }] })),
-                                Some("pinned") => Ok(serde_json::json!({ "lines": [super::more::line_json(&stand_in_lines()[2])] })),
+                                Some("pinned") => Ok(match s.history.lock().unwrap().get(what["chat"].as_str().unwrap_or_default()) {
+                                    Some(all) => serde_json::json!({ "lines": all.iter().filter(|l| l.pinned).map(super::more::line_json).collect::<Vec<_>>() }),
+                                    None => serde_json::json!({ "lines": [super::more::line_json(&s.dated(stand_in_lines()[2].clone()))] }),
+                                }),
                                 Some("contacts") => Ok(serde_json::json!({ "contacts": [{ "id": "100", "name": "Charles", "phone": "+15550002" }] })),
                                 Some("resolve") => Ok(serde_json::json!({ "chat": { "id": "300", "name": "Grace", "kind": "direct" } })),
+                                // An open channel by its name, and a private group by its link, whose admins let people in.
+                                Some("group_about") if what["link"] == "@tide_tables" => {
+                                    Ok(serde_json::json!({ "id": "-1000000000700", "name": "Tide tables", "about": "High and low water, every morning.", "members": 1_240, "inside": false }))
+                                }
+                                Some("group_about") => Ok(serde_json::json!({ "name": "Night watch", "about": "Those who stay after dark.", "members": 9, "asks": true, "inside": false })),
+                                Some("group_join") if what["link"] == "@tide_tables" => {
+                                    Ok(serde_json::json!({ "chat": "-1000000000700", "whole": { "id": "-1000000000700", "name": "Tide tables", "kind": "channel", "extra": { "left": false } } }))
+                                }
+                                Some("group_join") if what["chat"].is_string() => Ok(serde_json::json!({ "chat": what["chat"] })),
+                                Some("group_join") => Ok(serde_json::json!({ "waits": true })),
                                 Some("press") => Ok(serde_json::json!({ "message": "Booked for four.", "alert": false })),
                                 Some("forward") => Ok(
                                     serde_json::json!({ "lines": what["ids"].as_array().into_iter().flatten().enumerate().map(|(i, _)| serde_json::json!({ "chat": what["to"], "id": format!("w{}-{i}", s.asked.lock().unwrap().len()), "from_id": "42", "mine": true, "text": "forwarded", "at": crate::now_ms(), "forwarded": true })).collect::<Vec<_>>() }),
                                 ),
                                 Some("vote") => {
-                                    let mut poll = stand_in_lines()[1].clone();
+                                    let mut poll = s.dated(stand_in_lines()[1].clone());
                                     poll.media = Some(
                                         serde_json::json!({ "kind": "poll", "question": "Tea or coffee?", "answers": [{ "text": "Tea", "option": "AA==", "voters": 1, "chosen": what["options"][0] == "AA==" }, { "text": "Coffee", "option": "AQ==", "voters": 1, "chosen": what["options"][0] == "AQ==" }], "total": 2, "voted": !what["options"].as_array().is_none_or(Vec::is_empty) }),
                                     );
@@ -662,9 +721,9 @@ impl Way {
                                 ] })),
                                 // A topic's newest, then one from before, which says no topic of its own.
                                 Some("older") if what["topic"].is_string() => Ok(if what["id"].is_null() {
-                                    serde_json::json!({ "lines": [{ "chat": what["chat"], "id": "23", "from_id": "100", "from_name": "Charles", "mine": false, "text": "Two egrets too.", "at": 1_650, "extra": { "topic": what["topic"] } }] })
+                                    serde_json::json!({ "lines": [{ "chat": what["chat"], "id": "23", "from_id": "100", "from_name": "Charles", "mine": false, "text": "Two egrets too.", "at": super::stand_in::dated(s.since, 1_650), "extra": { "topic": what["topic"] } }] })
                                 } else {
-                                    serde_json::json!({ "lines": [{ "chat": what["chat"], "id": "18", "from_id": "100", "from_name": "Charles", "mine": false, "text": "An old sighting.", "at": 900 }] })
+                                    serde_json::json!({ "lines": [{ "chat": what["chat"], "id": "18", "from_id": "100", "from_name": "Charles", "mine": false, "text": "An old sighting.", "at": super::stand_in::dated(s.since, 900) }] })
                                 }),
                                 // What Telegram says of a call, as the test plays the other phone (G49).
                                 Some("stand_in_heard") => {
@@ -690,14 +749,14 @@ impl Way {
                                     serde_json::json!({ "sets": [{ "id": "55", "hash": "9", "title": "Marsh Birds", "count": 12, "installed": false, "covers": [{ "id": "904", "emoji": "🦩", "format": "webp" }] }] }),
                                 ),
                                 Some("comments") => Ok(serde_json::json!({ "lines": [
-                                    { "chat": "-501", "id": "41", "from_id": "100", "from_name": "Charles", "mine": false, "text": "Lovely!", "at": 1_800 },
-                                    { "chat": "-501", "id": "42", "from_id": "300", "from_name": "Grace", "mine": false, "text": "Where was this?", "at": 1_850, "quote": { "id": "41" } },
+                                    { "chat": "-501", "id": "41", "from_id": "100", "from_name": "Charles", "mine": false, "text": "Lovely!", "at": super::stand_in::dated(s.since, 1_800) },
+                                    { "chat": "-501", "id": "42", "from_id": "300", "from_name": "Grace", "mine": false, "text": "Where was this?", "at": super::stand_in::dated(s.since, 1_850), "quote": { "id": "41" } },
                                 ] })),
                                 Some("comment") => Ok(
                                     serde_json::json!({ "line": { "chat": "-501", "id": "43", "from_id": "42", "from_name": "Ada", "mine": true, "text": what["text"], "at": crate::now_ms(), "quote": what["quote"] } }),
                                 ),
                                 Some("older") => Ok(
-                                    serde_json::json!({ "lines": [{ "chat": what["chat"], "id": "-1", "from_id": "100", "from_name": "Charles", "mine": false, "text": "From long ago.", "at": 100 }] }),
+                                    serde_json::json!({ "lines": [{ "chat": what["chat"], "id": "-1", "from_id": "100", "from_name": "Charles", "mine": false, "text": "From long ago.", "at": super::stand_in::dated(s.since, 100) }] }),
                                 ),
                                 Some("picture") => Ok(serde_json::json!({ "url": null })),
                                 _ => Ok(serde_json::json!({})),
@@ -840,7 +899,7 @@ async fn run_real(c: &mut Connected, position: Option<serde_json::Value>, me: &s
         let _ = tx.send(p).await;
     }
     // What was missed is known by each chat's newest, told before the message itself is kept.
-    let _ = tx.send(Heard::Newest(lasts.iter().map(|(chat, line)| Newest { chat: chat.id.clone(), mark: Mark::of(line), given: true, read: None }).collect())).await;
+    let _ = tx.send(Heard::Newest(lasts.iter().map(|(chat, line)| Newest { chat: chat.id.clone(), mark: Mark::of(line), given: true, read: None, counted: false }).collect())).await;
     // Each chat's newest, as it was before Demido connected: kept, not counted again.
     for (chat, line) in lasts {
         let _ = tx.send(Heard::Said { chat, line: Box::new(line), count: false }).await;
@@ -970,9 +1029,14 @@ async fn listen(
             Update::MessageEdited(m) => {
                 let line = tg::line_of(&m, &me, 0);
                 if line.edited {
-                    let _ = tx.send(Heard::Edit { chat: line.chat.clone(), id: line.id.clone(), text: line.text.clone() }).await;
+                    let _ = tx.send(Heard::Edit { chat: line.chat.clone(), id: line.id.clone(), text: line.text.clone(), extra: None }).await;
                 }
-                let _ = tx.send(Heard::Changed { chat: line.chat.clone(), id: line.id.clone(), media: line.media.clone(), extra: line.extra.clone() }).await;
+                // What it no longer has goes: formatting and a link's preview that an edit took away.
+                let mut extra = line.extra.clone().unwrap_or_else(|| serde_json::json!({}));
+                for gone in ["entities", "link", "buttons"] {
+                    extra[gone] = std::mem::take(&mut extra[gone]);
+                }
+                let _ = tx.send(Heard::Changed { chat: line.chat.clone(), id: line.id.clone(), media: line.media.clone(), extra: Some(extra) }).await;
                 let _ = tx.send(Heard::Reactions { chat: line.chat, id: line.id, reactions: line.reactions }).await;
             }
             Update::MessageDeleted(d) => {

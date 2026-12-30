@@ -18,7 +18,7 @@ interface Group { name: string; color: number; members: Member[] }
 interface List { server: string; count: number | null; how: 'all' | 'recent' | 'search' | 'seen'; shown: number; next: string | null; groups: Group[] }
 
 const enc = encodeURIComponent
-const STATUS: Record<string, string> = { online: 'Online', idle: 'Away', dnd: 'Do not disturb', offline: 'Offline' }
+export const STATUS: Record<string, string> = { online: 'Online', idle: 'Away', dnd: 'Do not disturb', offline: 'Offline' }
 const hex = (c: number) => (c ? `#${c.toString(16).padStart(6, '0')}` : undefined)
 
 /** Pages of recent members laid one after the other, each person once, in Discord's groups. */

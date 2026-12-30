@@ -77,6 +77,19 @@ pub struct GroupChange {
     pub demote: Vec<String>,
     #[serde(default)]
     pub leave: bool,
+    /// What its admins decide (WhatsApp): only they write in it; only they change its name, picture and description; anyone
+    /// in it adds people; those who come by its link are let in one by one.
+    #[serde(default)]
+    pub only_admins_write: Option<bool>,
+    #[serde(default)]
+    pub only_admins_edit: Option<bool>,
+    #[serde(default)]
+    pub everyone_adds: Option<bool>,
+    #[serde(default)]
+    pub asks_to_join: Option<bool>,
+    /// A picture uploaded first (`POST …/uploads`); an empty one takes the picture away.
+    #[serde(default)]
+    pub picture: Option<String>,
 }
 
 /// The person's own profile, changed: what is said changes.
@@ -451,11 +464,20 @@ impl Linked {
     /// Changes a group: what the person may change there (an admin's, mostly). What went wrong for members who
     /// could not be added comes back.
     pub async fn change_group(&self, id: &str, chat: &str, change: GroupChange) -> Result<Value> {
-        self.both(id)?;
+        let service = self.both(id)?;
+        let rules = [change.only_admins_write, change.only_admins_edit, change.everyone_adds, change.asks_to_join];
+        if service != "whatsapp" && rules.iter().any(Option::is_some) {
+            return Err(Error::Invalid("What a group's members may do is changed here for WhatsApp only.".into()));
+        }
+        let picture = self.picture_given(id, change.picture.as_deref())?;
         let answer = self
             .act(
                 id,
-                json!({ "do": "group_set", "chat": chat, "name": change.name, "about": change.about, "add": change.add, "remove": change.remove, "promote": change.promote, "demote": change.demote, "leave": change.leave }),
+                json!({
+                    "do": "group_set", "chat": chat, "name": change.name, "about": change.about, "add": change.add, "remove": change.remove, "promote": change.promote, "demote": change.demote,
+                    "leave": change.leave, "picture": picture, "only_admins_write": change.only_admins_write, "only_admins_edit": change.only_admins_edit, "everyone_adds": change.everyone_adds,
+                    "asks_to_join": change.asks_to_join,
+                }),
                 Duration::from_secs(60),
                 Vec::new(),
             )
@@ -469,11 +491,32 @@ impl Linked {
         } else if change.name.is_some() || change.about.is_some() {
             self.heard(id, Heard::Chats(vec![NewChat { id: chat.into(), name: change.name.clone().unwrap_or_default(), about: change.about.clone(), ..NewChat::default() }]))?;
         }
+        if picture.is_some() {
+            if let Some(upload) = change.picture.as_deref().filter(|p| !p.is_empty()) {
+                self.added_gone(id, upload);
+            }
+            self.heard(id, Heard::Picture { id: chat.into() })?;
+        }
         // The members as they are now.
         if !change.leave {
             let _ = self.info(id, chat).await;
         }
         Ok(json!({ "problems": answer["problems"] }))
+    }
+
+    /// Where a picture that was uploaded to be someone's is; empty: the picture there is goes.
+    fn picture_given(&self, id: &str, upload: Option<&str>) -> Result<Option<Value>> {
+        match upload {
+            Some("") => Ok(Some(json!(""))),
+            Some(upload) => {
+                let path = self.folder(id).join("outbox").join(super::more::safe(upload));
+                if !path.is_file() {
+                    return Err(Error::Invalid("The picture is not here any more: add it again.".into()));
+                }
+                Ok(Some(json!(path)))
+            }
+            None => Ok(None),
+        }
     }
 
     /// A group's invite link; `reset` makes a new one, and the old stops working.
@@ -497,17 +540,7 @@ impl Linked {
     /// Changes the person's profile at the service.
     pub async fn set_profile(&self, id: &str, change: ProfileChange) -> Result<Value> {
         self.both(id)?;
-        let picture = match change.picture.as_deref() {
-            Some("") => Some(json!("")),
-            Some(upload) => {
-                let path = self.folder(id).join("outbox").join(super::more::safe(upload));
-                if !path.is_file() {
-                    return Err(Error::Invalid("The picture is not here any more: add it again.".into()));
-                }
-                Some(json!(path))
-            }
-            None => None,
-        };
+        let picture = self.picture_given(id, change.picture.as_deref())?;
         let username = change.username.as_deref().map(|u| u.trim().trim_start_matches('@').to_string());
         if let Some(u) = &username {
             if self.get(id)?.service != "telegram" {
@@ -563,8 +596,11 @@ impl Linked {
     /// the one that is there, however it stands by then.
     pub async fn schedule(&self, id: &str, chat: &str, at: i64, out: Outgoing) -> Result<Scheduled> {
         let service = self.both(id)?;
-        if out.sticker.is_some() || out.emoji.is_some() || out.again.is_some() || out.poll.is_some() || out.gif.is_some() {
+        if out.sticker.is_some() || out.emoji.is_some() || out.again.is_some() || out.poll.is_some() || out.contact.is_some() || out.gif.is_some() {
             return Err(Error::Invalid("Only words and a file can be sent later.".into()));
+        }
+        if !out.more.is_empty() {
+            return Err(Error::Invalid("One file at a time can be sent later.".into()));
         }
         if out.text.trim().is_empty() && out.file.is_none() {
             return Err(Error::Invalid("Write something to send.".into()));
@@ -615,7 +651,7 @@ impl Linked {
         if service == "telegram" {
             let file = out.file.as_ref().map(|f| json!({ "path": self.folder(id).join("outbox").join(super::more::safe(&f.upload)), "kind": f.kind, "name": f.name, "mime": f.mime, "seconds": f.seconds, "width": f.width, "height": f.height }));
             let quote = out.quote.as_ref().map(|q| json!({ "id": q }));
-            let what = json!({ "do": "send", "chat": chat, "text": out.text, "quote": quote, "topic": out.topic, "file": file, "schedule": at / 1000, "silent": out.silent });
+            let what = json!({ "do": "send", "chat": chat, "text": out.text, "entities": super::more::marks_of(&out.text, &out.entities), "quote": quote, "topic": out.topic, "file": file, "schedule": at / 1000, "silent": out.silent });
             let to = chat.to_string();
             let mut sending = Sending::new(chat, out.key.clone(), Duration::from_secs(300), what, move |_, _, answer| Ok((to, super::whatsapp::line_from(&answer["line"]).id)));
             sending.body = json!(["schedule", at / 1000, out.text.trim(), out.quote, known_by, out.topic, out.silent]).to_string();
@@ -626,7 +662,7 @@ impl Linked {
             }
             return Ok(scheduled_at(chat, scheduled, at, &out));
         }
-        let body = json!({ "text": out.text, "quote": out.quote, "known_by": known_by, "file": out.file.as_ref().map(|f| json!({ "upload": f.upload, "kind": f.kind, "name": f.name, "mime": f.mime, "seconds": f.seconds, "width": f.width, "height": f.height, "thumb": f.thumb, "waveform": f.waveform })) });
+        let body = json!({ "text": out.text, "mentions": out.mentions, "quote": out.quote, "known_by": known_by, "file": out.file.as_ref().map(|f| json!({ "upload": f.upload, "kind": f.kind, "name": f.name, "mime": f.mime, "seconds": f.seconds, "width": f.width, "height": f.height, "thumb": f.thumb, "waveform": f.waveform })) });
         // Looked for and kept in one go: asked for twice at once, one of the two keeps it.
         let (new, (there, was)) = self.db.with(|c| {
             let new = c.execute(

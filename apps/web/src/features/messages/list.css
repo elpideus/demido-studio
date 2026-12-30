@@ -16,6 +16,10 @@
   .chats__back { display: flex; align-items: center; gap: var(--d-space-4); min-height: 1.75rem; }
   .chats__back > h3, .chats__where { min-width: 0; margin: 0; overflow: hidden; font-size: var(--d-type-headline-size); font-weight: var(--d-type-headline-weight); text-overflow: ellipsis; white-space: nowrap; }
   .chats__where { padding-inline: var(--d-space-8); line-height: 1.75rem; }
+  .chats__back > .chats__where { flex: 1; }
+  .chats__deep { justify-self: start; max-width: 100%; }
+  .chats__asks { gap: var(--d-space-10); min-height: 3.25rem; padding-inline: var(--d-space-8); }
+  .chats__aside { margin: 0; padding: var(--d-space-8); color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); }
   .chats__problem { display: grid; justify-items: start; gap: var(--d-space-8); padding: var(--d-space-12) var(--d-space-8); color: var(--d-color-text-secondary); }
   .chats__problem > p { margin: 0; }
 
@@ -25,6 +29,10 @@
   .chats__marks { display: inline-flex; align-items: center; gap: var(--d-space-4); color: var(--d-color-text-tertiary); }
   .chats [data-news] { color: var(--d-color-text-primary); font-weight: var(--d-font-weight-medium); }
   .chats__dot { width: 0.625rem; min-width: 0; height: 0.625rem; padding: 0; }
+  .chats__named { display: inline-flex; align-items: center; gap: 1px; background: var(--d-color-info-base); }
+  .chats__named > .d-icon { --d-icon-size: 0.75rem; color: inherit; }
+  .chats__by { color: var(--d-color-text-secondary); }
+  .chats .wa__ticks { margin-inline-end: var(--d-space-4); vertical-align: -0.15em; }
   .chats__typing { color: var(--chat-tone); }
   .chats__place { color: var(--d-color-text-tertiary); }
   .chats__none { color: var(--d-color-text-tertiary); }
@@ -37,6 +45,7 @@
   .chats .d-item:has(.chats__hash) { contain-intrinsic-block-size: auto 2rem; }
   .chats .d-item:has(.chats__hash) > .d-row { min-height: 2rem; padding-block: var(--d-space-4); }
   .chats__hash { display: grid; flex: none; place-items: center; width: 1rem; color: var(--d-color-text-tertiary); }
+  .chats__hash[data-under] { margin-inline-start: var(--d-space-16); }
   .chats__inside { display: flex; align-items: center; gap: var(--d-space-8); min-width: 0; min-height: 1.75rem; padding-inline: 2.125rem var(--d-space-8); color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); }
   .chats__inside > .d-face { --_s: 1.25rem; }
   .chats__inside > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -45,7 +54,11 @@
   .msg > .scr__side:not([data-rail]) > .scr__foot { border-block-start: var(--d-stroke-hairline) solid var(--d-color-border-hairline); }
   .chats__server, .chats__folder { display: grid; place-items: center; }
   .chats__server { width: 1.5rem; height: 1.5rem; border-radius: var(--d-radius-md); background: var(--d-color-fill-control); color: var(--d-color-text-secondary); font-size: 0.625rem; font-weight: var(--d-font-weight-semibold); line-height: 1; }
-  .d-place[aria-current="page"] .chats__server { background: var(--d-color-text-primary); color: var(--d-color-bg-canvas); }
+  .chats__server { overflow: hidden; }
+  .chats__server > img { width: 100%; height: 100%; object-fit: cover; }
+  .chats__server--folder { background: none; }
+  .d-place > .chats__dot { flex: none; background: var(--d-color-text-primary); }
+  .d-place[aria-current="page"] .chats__server:not(:has(> img), .chats__server--folder) { background: var(--d-color-text-primary); color: var(--d-color-bg-canvas); }
   .chats__folder { width: 1rem; font-size: var(--d-type-body-size); line-height: 1; }
   .chats__me { color: var(--d-color-text-secondary); }
   .chats__me > .d-icon { flex: none; color: var(--d-color-text-tertiary); }
@@ -55,7 +68,7 @@
   .chats__one { display: inline-flex; align-items: center; gap: var(--d-space-8); min-width: 0; }
   .scr:not([data-size="wide"]) > .scr__side[data-rail] {
     .chats__me > .d-icon { display: none; }
-    .d-place > .std__mark { position: absolute; inset-block-start: 0; inset-inline-end: 0; border-radius: var(--d-radius-full); background: var(--d-color-bg-canvas); }
+    .d-place > :is(.std__mark, .chats__dot) { position: absolute; inset-block-start: 0; inset-inline-end: 0; border-radius: var(--d-radius-full); background: var(--d-color-bg-canvas); }
     .d-place[aria-current="page"] .d-count { background: none; }
   }
 

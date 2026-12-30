@@ -7,12 +7,12 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use utoipa::ToSchema;
 
 use super::sends::Sending;
-use super::{Account, Heard, Line, Linked, NewChat};
+use super::{Account, Heard, Line, Linked, NewChat, READ};
 use crate::sessions::find::{Query, fold, fold_into};
 use crate::{Error, Result, now_ms};
 
@@ -45,6 +45,10 @@ pub struct Outgoing {
     pub quote: Option<String>,
     #[serde(default)]
     pub file: Option<OutFile>,
+    /// Further files of the same message, after `file`: an album in Telegram (photos and videos, or documents, or music),
+    /// any files in Discord. Ten at most with the first.
+    #[serde(default)]
+    pub more: Vec<OutFile>,
     /// A sticker of the person's Telegram sets, by its id (`stickers`).
     #[serde(default)]
     pub sticker: Option<String>,
@@ -57,6 +61,9 @@ pub struct Outgoing {
     /// A poll to send.
     #[serde(default)]
     pub poll: Option<NewPoll>,
+    /// Somebody's name and number to send, as a card (WhatsApp, Telegram). It goes without words.
+    #[serde(default)]
+    pub contact: Option<ContactCard>,
     /// Sent without a sound (Telegram).
     #[serde(default)]
     pub silent: bool,
@@ -66,10 +73,78 @@ pub struct Outgoing {
     /// A GIF a search found (DECISIONS G40).
     #[serde(default)]
     pub gif: Option<super::gifs::GifPick>,
+    /// The formatting of its words, in UTF-16 units, as Telegram takes it (DECISIONS G65). Elsewhere it is written in the
+    /// words themselves.
+    #[serde(default)]
+    pub entities: Vec<Mark>,
+    /// Whom its words name, by the ids the service knows them by: only they are told so. A Discord role is `&` and its id;
+    /// `everyone` and `here` are themselves.
+    #[serde(default)]
+    pub mentions: Vec<String>,
     /// The window's own id for this message, the same when it is sent again ("Try again"): with it, the message arrives
     /// once however often it is sent. Any words, 200 characters at most.
     #[serde(default)]
     pub key: Option<String>,
+}
+
+/// A file on its way with a message: where it is, what tells it from others, what it is for the chat, and for the service.
+struct Ready {
+    path: PathBuf,
+    mime: String,
+    known_by: Value,
+    media: Value,
+    file: Value,
+}
+
+/// A piece of formatted words: `bold`, `italic`, `underline`, `strike`, `spoiler`, `code`, `pre` (with its language), `quote`,
+/// `link` (with its address), `mention` (someone by their id, behind their name) or `emoji` (a custom one, by its document).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, ToSchema)]
+#[schema(as = LinkedMark)]
+pub struct Mark {
+    pub kind: String,
+    pub offset: i64,
+    pub length: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub folded: bool,
+}
+
+/// The formatting of words whose spaces at both ends were taken off: moved with them, and what is left of it.
+pub(super) fn marks_of(said: &str, marks: &[Mark]) -> Vec<Mark> {
+    let lead = (said.len() - said.trim_start().len()).min(said.len());
+    let lead = said[..lead].encode_utf16().count() as i64;
+    let long = said.trim().encode_utf16().count() as i64;
+    marks
+        .iter()
+        .filter_map(|m| {
+            let (from, to) = ((m.offset - lead).clamp(0, long), (m.offset - lead + m.length).clamp(0, long));
+            (to > from).then(|| Mark { offset: from, length: to - from, ..m.clone() })
+        })
+        .take(100)
+        .collect()
+}
+
+/// What a chat is changed to, at the service and on all the person's devices; what is not said stays.
+#[derive(Clone, Debug, Default, Deserialize, ToSchema)]
+#[schema(as = LinkedChatChange)]
+pub struct ChatChange {
+    pub pinned: Option<bool>,
+    pub archived: Option<bool>,
+    /// Muted until the person says otherwise, or not at all.
+    pub muted: Option<bool>,
+    /// Muted until a moment (milliseconds since 1970); -1: until the person says otherwise; 0: not at all.
+    pub muted_until: Option<i64>,
+    /// Marked unread by the person, or no longer.
+    pub marked: Option<bool>,
+    /// How long new messages stay before they disappear for everyone, in seconds; 0: for good.
+    pub lasting: Option<i64>,
+    /// Among WhatsApp's favourites, or no longer.
+    pub favourite: Option<bool>,
 }
 
 /// A message whose sticker or GIF is sent again.
@@ -77,6 +152,27 @@ pub struct Outgoing {
 pub struct Again {
     pub chat: String,
     pub id: String,
+}
+
+/// Somebody's name and number, as a message carries them.
+#[derive(Clone, Debug, Default, Deserialize, ToSchema)]
+#[schema(as = LinkedContactCard)]
+pub struct ContactCard {
+    pub name: String,
+    /// With its country: "+44 7700 900123".
+    pub phone: String,
+}
+
+impl ContactCard {
+    /// Its name on one line and its number as the services take it. A card without either says nothing to who gets it.
+    fn ready(&self) -> Result<Value> {
+        let name = self.name.split_whitespace().collect::<Vec<_>>().join(" ");
+        let digits: String = self.phone.chars().filter(char::is_ascii_digit).collect();
+        if name.is_empty() || name.chars().count() > 200 || !(7..=15).contains(&digits.len()) {
+            return Err(Error::Invalid("A contact needs a name, and a number with its country.".into()));
+        }
+        Ok(json!({ "kind": "contact", "name": name, "phone": format!("+{digits}"), "vcard": format!("TEL:+{digits}") }))
+    }
 }
 
 /// A poll: a question, two answers or more, and whether several may be picked.
@@ -148,6 +244,23 @@ pub fn ext_of(mime: &str) -> &'static str {
     }
 }
 
+/// A message's id, and which of its files is meant: Discord's messages carry up to ten, the first as the message's own and
+/// the others as `<id>_1`, `<id>_2` (their place in `extra.more`).
+pub(super) fn part_of(msg: &str) -> (&str, usize) {
+    match msg.rsplit_once('_') {
+        Some((id, n)) if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) => n.parse().map_or((msg, 0), |n| (id, n)),
+        _ => (msg, 0),
+    }
+}
+
+/// What one of a message's files is.
+pub(super) fn carried(line: &Line, part: usize) -> Option<Value> {
+    match part {
+        0 => line.media.clone(),
+        n => line.extra.as_ref().and_then(|e| e["more"].get(n - 1)).cloned(),
+    }
+}
+
 /// What a message's file is, when its message says no type.
 pub(super) fn mime_of(media: &Value) -> String {
     if let Some(m) = media["mime"].as_str().filter(|m| !m.is_empty()) {
@@ -202,14 +315,6 @@ impl Linked {
         self.service_of(id)
     }
 
-    /// WhatsApp and Telegram do all of it; Discord much of it (`any_service`).
-    fn whatsapp_only(&self, id: &str) -> Result<()> {
-        match self.service_of(id)?.as_str() {
-            "whatsapp" | "telegram" => Ok(()),
-            _ => Err(Error::Invalid("Not done for Discord yet.".into())),
-        }
-    }
-
     /// A file to send, kept until it is sent: what to send it by.
     pub async fn upload(&self, id: &str, bytes: &[u8]) -> Result<String> {
         self.any_service(id)?;
@@ -244,7 +349,7 @@ impl Linked {
                 _ => return Err(Error::Invalid("That GIF was found for another account.".into())),
             }
         }
-        let carries = out.file.is_some() || out.sticker.is_some() || out.emoji.is_some() || out.again.is_some() || out.poll.is_some();
+        let carries = out.file.is_some() || out.sticker.is_some() || out.emoji.is_some() || out.again.is_some() || out.poll.is_some() || out.contact.is_some();
         let (account, me) = self.with_me(id)?;
         let service = account.service;
         let text = out.text.trim().to_string();
@@ -262,8 +367,12 @@ impl Linked {
         if out.emoji.is_some() && service != "telegram" {
             return Err(Error::Invalid("Custom emoji are Telegram's.".into()));
         }
-        if service == "discord" && (out.sticker.is_some() || out.poll.is_some() || out.again.is_some()) {
-            return Err(Error::Invalid("From Demido, Discord takes words, a reply, a file or a voice message.".into()));
+        let contact = out.contact.as_ref().map(ContactCard::ready).transpose()?;
+        if contact.is_some() && (!text.is_empty() || out.file.is_some()) {
+            return Err(Error::Invalid("A contact goes in a message of its own.".into()));
+        }
+        if service == "discord" && (out.sticker.is_some() || out.again.is_some() || contact.is_some()) {
+            return Err(Error::Invalid("From Demido, Discord takes words, a reply, a file, a voice message or a poll.".into()));
         }
         // A sticker or a GIF seen in a chat: Telegram fetches it by its message; WhatsApp sends its file again.
         let again = match &out.again {
@@ -294,46 +403,38 @@ impl Linked {
             }
             None => None,
         };
-        let mut sent_file = None;
-        let (mut file, mut media, mut known_by) = (None, None, None);
-        if let Some(f) = &out.file {
-            let path = self.folder(id).join("outbox").join(safe(&f.upload));
-            if !path.is_file() {
-                if let Some((chat, msg)) = &arrived {
-                    return self.one(id, chat, msg);
-                }
-                return Err(Error::Invalid("The file is not here any more: add it again.".into()));
-            }
-            if !matches!(f.kind.as_str(), "image" | "video" | "gif" | "voice" | "audio" | "document" | "sticker") {
-                return Err(Error::Invalid(format!("\"{}\" is not a kind of file to send.", f.kind)));
-            }
-            let (mut mime, mut seconds) = (f.mime.clone().unwrap_or_else(|| "application/octet-stream".into()), f.seconds);
-            // A voice message recorded in WebM (Chromium's) is put in Ogg, as WhatsApp sends one: the same sound. One
-            // sent again was put in it the first time.
-            if f.kind == "voice" && mime.contains("webm") {
-                let bytes = tokio::fs::read(&path).await?;
-                let length = if bytes.starts_with(b"OggS") {
-                    super::ogg::seconds(&bytes)
-                } else {
-                    let (ogg, length) = super::ogg::webm_to_ogg(&bytes)?;
-                    // Whole or not at all: a half of it would be sent at the next try.
-                    let part = path.with_extension("part");
-                    tokio::fs::write(&part, &ogg).await?;
-                    tokio::fs::rename(&part, &path).await?;
-                    Some(length)
-                };
-                (seconds, mime) = (seconds.or(length), "audio/ogg; codecs=opus".into());
-            }
-            let size = tokio::fs::metadata(&path).await?.len();
-            known_by = Some(json!([f.kind, f.name, super::files::digest(&path).await?]));
-            media = Some(json!({ "kind": f.kind, "name": f.name, "mime": mime, "size": size, "seconds": seconds, "width": f.width, "height": f.height, "thumb": f.thumb, "waveform": f.waveform }));
-            file = Some(
-                json!({ "path": path, "size": size, "kind": f.kind, "name": f.name, "mime": mime, "seconds": seconds, "width": f.width, "height": f.height, "thumb": f.thumb, "waveform": f.waveform }),
-            );
-            sent_file = Some((path, mime));
+        if !out.more.is_empty() {
+            self.together(&service, &out)?;
         }
+        let mut files = Vec::new();
+        for f in out.file.iter().chain(&out.more) {
+            match self.file_to_send(id, f).await? {
+                Some(ready) => files.push(ready),
+                None => match &arrived {
+                    Some((chat, msg)) => return self.one(id, chat, msg),
+                    None => return Err(Error::Invalid("The file is not here any more: add it again.".into())),
+                },
+            }
+        }
+        let media = files.first().map(|f| f.media.clone()).or_else(|| contact.clone());
         let poll = out.poll.as_ref().map(|p| json!({ "question": p.question, "options": p.options, "multiple": p.multiple }));
         let topic = out.topic.clone().filter(|t| t != "1");
+        let entities = if service == "telegram" { marks_of(&out.text, &out.entities) } else { Vec::new() };
+        let mut extra = json!({});
+        if let Some(topic) = &topic {
+            extra["topic"] = json!(topic);
+        }
+        if !entities.is_empty() {
+            extra["entities"] = json!(entities);
+        }
+        if !out.mentions.is_empty() {
+            extra["mentions"] = json!(out.mentions);
+        }
+        if files.len() > 1 {
+            extra["more"] = files[1..].iter().map(|f| f.media.clone()).collect();
+        }
+        // In a chat whose messages disappear, this one does too, for everyone: WhatsApp is told with each of them.
+        let lasting = self.lasting(id, chat)?;
         // The message as it will be, for one that arrives and never says so.
         let draft = Line {
             chat: chat.into(),
@@ -344,7 +445,8 @@ impl Linked {
             media: media.clone(),
             quote: quote.as_ref().map(|q| json!({ "id": q["id"], "from_id": q["from_id"] })),
             state: Some("sent".into()),
-            extra: topic.as_ref().map(|t| json!({ "topic": t })),
+            extra: extra.as_object().is_some_and(|e| !e.is_empty()).then_some(extra),
+            expires: (lasting > 0).then(|| now_ms() + lasting * 1000),
             ..Line::default()
         };
         let what = json!({
@@ -352,13 +454,18 @@ impl Linked {
             "chat": chat,
             "text": text,
             "quote": quote,
-            "file": file,
+            "file": files.first().map(|f| &f.file),
+            "more": files.iter().skip(1).map(|f| &f.file).collect::<Vec<_>>(),
             "sticker": if service == "whatsapp" { None } else { out.sticker.clone() },
             "copy": again,
             "emoji": out.emoji,
             "poll": poll,
+            "contact": contact,
             "silent": out.silent,
             "topic": out.topic,
+            "entities": entities,
+            "mentions": out.mentions,
+            "lasting": lasting,
         });
         let kind = out
             .file
@@ -366,28 +473,48 @@ impl Linked {
             .map(|f| f.kind.clone())
             .or_else(|| out.sticker.as_ref().map(|_| "sticker".into()))
             .or_else(|| out.poll.as_ref().map(|_| "poll".into()))
+            .or_else(|| contact.as_ref().map(|_| "contact".into()))
             .or_else(|| out.again.as_ref().map(|_| "again".into()));
         let said = json!({ "chat": chat, "characters": text.chars().count(), "file": kind, "reply": out.quote.is_some() });
-        let body = json!([text, out.quote, known_by, out.sticker, out.emoji, out.again.as_ref().map(|a| [&a.chat, &a.id]), poll, out.topic]).to_string();
+        let mut body = json!([text, out.quote, files.first().map(|f| &f.known_by), out.sticker, out.emoji, out.again.as_ref().map(|a| [&a.chat, &a.id]), poll, out.topic]);
+        // The same words in bold are another message. Said only where there is any: what waits from before is known as it was.
+        if let Some(body) = body.as_array_mut().filter(|_| !entities.is_empty() || !out.mentions.is_empty()) {
+            body.push(json!([entities, out.mentions]));
+        }
+        if let Some(body) = body.as_array_mut().filter(|_| files.len() > 1) {
+            body.push(files[1..].iter().map(|f| f.known_by.clone()).collect());
+        }
+        if let Some((body, card)) = body.as_array_mut().zip(contact.as_ref()) {
+            body.push(json!([card["name"], card["phone"]]));
+        }
+        let body = body.to_string();
         // A file takes as long as it takes; words go at once, or are not sent.
         let within = Duration::from_secs(if carries { 300 } else { 60 });
         let (account, to) = (id.to_string(), chat.to_string());
         let mut sending = Sending::new(chat, out.key.clone(), within, what, move |me, _, answer| {
-            let mut line = super::whatsapp::line_from(&answer["line"]);
-            // Sent into a forum's topic: kept as the topic's, whatever Telegram's answer says (G39).
-            if let Some(topic) = &topic
-                && line.extra.as_ref().is_none_or(|e| e["topic"].is_null())
-            {
-                line.extra.get_or_insert_with(|| json!({}))["topic"] = json!(topic);
+            // An album of Telegram's is a message for each file; everything else is one.
+            let mut lines = if answer["line"].is_object() { vec![super::whatsapp::line_from(&answer["line"])] } else { Self::lines_of(answer) };
+            for line in &mut lines {
+                // Sent into a forum's topic: kept as the topic's, whatever Telegram's answer says (G39).
+                if let Some(topic) = &topic
+                    && line.extra.as_ref().is_none_or(|e| e["topic"].is_null())
+                {
+                    line.extra.get_or_insert_with(|| json!({}))["topic"] = json!(topic);
+                }
+                if lasting > 0 && line.expires.is_none() {
+                    line.expires = Some(line.at + lasting * 1000);
+                }
+                me.keep_line(&account, line)?;
             }
-            me.keep_line(&account, &line)?;
-            // What was sent is kept as its file: it need not be fetched back.
-            if let Some((path, mime)) = sent_file {
-                me.keep_sent_file(&account, &to, &line.id, &path, &mime)?;
+            // What was sent is kept as its file: it need not be fetched back. (The further files of one message are.)
+            for (line, file) in lines.iter().zip(&files) {
+                me.keep_sent_file(&account, &to, &line.id, &file.path, &file.mime)?;
             }
+            let line = lines.pop().ok_or_else(|| Error::Other("the service answered no message".into()))?;
+            let first = lines.first().map_or_else(|| line.id.clone(), |l| l.id.clone());
             me.touch(&account, &to, &line, false)?;
             me.events.append("linked.sent", Some(&account), said)?;
-            Ok((to, line.id))
+            Ok((to, first))
         })
         .draft(draft);
         sending.body = body;
@@ -395,6 +522,54 @@ impl Linked {
         sending.in_turn = !carries;
         let (chat, msg) = self.send_once(id, sending).await?;
         self.one(id, &chat, &msg)
+    }
+
+    /// Whether some files can go in one message.
+    fn together(&self, service: &str, out: &Outgoing) -> Result<()> {
+        let kinds: Vec<&str> = out.file.iter().chain(&out.more).map(|f| f.kind.as_str()).collect();
+        let fit = match service {
+            "discord" => !kinds.contains(&"voice"),
+            "telegram" => kinds.iter().all(|k| matches!(*k, "image" | "video")) || kinds.iter().all(|k| *k == kinds[0] && matches!(*k, "document" | "audio")),
+            _ => return Err(Error::Invalid("Each file is a message of its own there.".into())),
+        };
+        if out.file.is_none() || kinds.len() > 10 || !fit {
+            return Err(Error::Invalid("Those files cannot go in one message: ten at most, and of kinds that go together.".into()));
+        }
+        Ok(())
+    }
+
+    /// A file that was given to Demido (`upload`), ready to go with a message. `None`: it is not here any more.
+    async fn file_to_send(&self, id: &str, f: &OutFile) -> Result<Option<Ready>> {
+        let path = self.folder(id).join("outbox").join(safe(&f.upload));
+        if !path.is_file() {
+            return Ok(None);
+        }
+        if !matches!(f.kind.as_str(), "image" | "video" | "gif" | "voice" | "audio" | "document" | "sticker") {
+            return Err(Error::Invalid(format!("\"{}\" is not a kind of file to send.", f.kind)));
+        }
+        let (mut mime, mut seconds) = (f.mime.clone().unwrap_or_else(|| "application/octet-stream".into()), f.seconds);
+        // A voice message recorded in WebM (Chromium's) is put in Ogg, as WhatsApp sends one: the same sound. One sent again
+        // was put in it the first time.
+        if f.kind == "voice" && mime.contains("webm") {
+            let bytes = tokio::fs::read(&path).await?;
+            let length = if bytes.starts_with(b"OggS") {
+                super::ogg::seconds(&bytes)
+            } else {
+                let (ogg, length) = super::ogg::webm_to_ogg(&bytes)?;
+                // Whole or not at all: a half of it would be sent at the next try.
+                let part = path.with_extension("part");
+                tokio::fs::write(&part, &ogg).await?;
+                tokio::fs::rename(&part, &path).await?;
+                Some(length)
+            };
+            (seconds, mime) = (seconds.or(length), "audio/ogg; codecs=opus".into());
+        }
+        let size = tokio::fs::metadata(&path).await?.len();
+        let known_by = json!([f.kind, f.name, super::files::digest(&path).await?]);
+        let media = json!({ "kind": f.kind, "name": f.name, "mime": mime, "size": size, "seconds": seconds, "width": f.width, "height": f.height, "thumb": f.thumb, "waveform": f.waveform });
+        let mut file = media.clone();
+        file["path"] = json!(path);
+        Ok(Some(Ready { path, mime, known_by, media, file }))
     }
 
     /// A file that was sent, kept as its message's. One that cannot be moved is fetched back when it is asked for.
@@ -412,13 +587,17 @@ impl Linked {
     /// A message's file: kept here once fetched, fetched through the helper the first time it is asked for. Its
     /// type, and the name to save it by.
     pub async fn file(&self, id: &str, chat: &str, msg: &str) -> Result<(PathBuf, String, String)> {
-        let line = self.one(id, chat, msg)?;
-        let media = line.media.clone().ok_or_else(|| Error::NotFound("This message carries no file.".into()))?;
+        let (whole, part) = part_of(msg);
+        let line = self.one(id, chat, whole)?;
+        let media = carried(&line, part).ok_or_else(|| Error::NotFound("This message carries no file.".into()))?;
         let mime = mime_of(&media);
         let kind = media["kind"].as_str().unwrap_or("file").to_string();
         let name = media["name"].as_str().map(str::to_string).unwrap_or_else(|| format!("{kind}-{}.{}", safe(msg), ext_of(&mime)));
         let dir = self.folder(id).join("media");
-        let kept: Option<String> = self.db.with(|c| c.query_row("SELECT file FROM linked_messages WHERE account = ?1 AND chat = ?2 AND id = ?3", [id, chat, msg], |r| r.get(0)))?;
+        let kept: Option<String> = match part {
+            0 => self.db.with(|c| c.query_row("SELECT file FROM linked_messages WHERE account = ?1 AND chat = ?2 AND id = ?3", [id, chat, msg], |r| r.get(0)))?,
+            _ => Some(file_name(chat, msg, &mime)),
+        };
         if let Some(kept) = kept {
             let path = dir.join(&kept);
             if path.is_file() {
@@ -442,8 +621,11 @@ impl Linked {
         let file = file_name(chat, msg, &mime);
         let path = dir.join(&file);
         tokio::fs::create_dir_all(&dir).await?;
-        self.ask(id, json!({ "do": "download", "raw": raw, "path": path, "chat": chat, "id": msg, "from_id": line.from_id, "mine": line.mine }), Duration::from_secs(300)).await?;
-        self.file_came(id, chat, msg, &file)?;
+        self.ask(id, json!({ "do": "download", "raw": raw, "part": part, "path": path, "chat": chat, "id": whole, "from_id": line.from_id, "mine": line.mine }), Duration::from_secs(300)).await?;
+        match part {
+            0 => self.file_came(id, chat, msg, &file)?,
+            _ => self.part_came(id, chat, whole, &file)?,
+        }
         Ok((path, mime, name))
     }
 
@@ -522,18 +704,24 @@ impl Linked {
     }
 
     /// Changes the words of one of the person's own messages, for everyone.
-    pub async fn edit(&self, id: &str, chat: &str, msg: &str, text: &str) -> Result<Line> {
-        self.any_service(id)?;
+    pub async fn edit(&self, id: &str, chat: &str, msg: &str, said: &str, marks: &[Mark], mentions: &[String]) -> Result<Line> {
+        let service = self.any_service(id)?;
         let line = self.one(id, chat, msg)?;
-        let text = text.trim();
+        let text = said.trim();
         if !line.mine {
             return Err(Error::Invalid("Only your own messages can be changed.".into()));
         }
         if text.is_empty() {
             return Err(Error::Invalid("Write what it should say.".into()));
         }
-        let then = vec![Heard::Edit { chat: chat.into(), id: msg.into(), text: text.into() }];
-        self.act(id, json!({ "do": "edit", "chat": chat, "id": msg, "text": text }), Duration::from_secs(30), then).await?;
+        if text.chars().count() > super::longest(&service) {
+            return Err(Error::Invalid(format!("A message there is {} characters at most.", super::longest(&service))));
+        }
+        let entities = if service == "telegram" { marks_of(said, marks) } else { Vec::new() };
+        // The formatting of the old words goes with them, and whom they named.
+        let extra = json!({ "entities": Some(&entities).filter(|e| !e.is_empty()), "mentions": Some(mentions).filter(|m| !m.is_empty()) });
+        let then = vec![Heard::Edit { chat: chat.into(), id: msg.into(), text: text.into(), extra: Some(extra) }];
+        self.act(id, json!({ "do": "edit", "chat": chat, "id": msg, "text": text, "entities": entities, "mentions": mentions, "raw": line.raw }), Duration::from_secs(30), then).await?;
         self.one(id, chat, msg)
     }
 
@@ -546,10 +734,19 @@ impl Linked {
             self.secret_delete(id, chat, &[msg.to_string()]).await?;
             return Ok(Line { deleted: true, ..line });
         }
-        if !line.mine {
+        // An admin of a group, and who looks after a server, delete those of others too: the service knows who may.
+        let kept = self.chat_kept(id, chat).ok();
+        let group = kept.is_some_and(|c| c.kind == "group" || c.extra.is_some_and(|e| e["server"].is_string()));
+        if !line.mine && !group {
             return Err(Error::Invalid("Only your own messages can be deleted for everyone.".into()));
         }
-        self.act(id, json!({ "do": "delete", "chat": chat, "id": msg }), Duration::from_secs(30), vec![Heard::Deleted { chat: chat.into(), id: msg.into() }]).await?;
+        self.act(
+            id,
+            json!({ "do": "delete", "chat": chat, "id": msg, "mine": line.mine, "from_id": line.from_id }),
+            Duration::from_secs(30),
+            vec![Heard::Deleted { chat: chat.into(), id: msg.into() }],
+        )
+        .await?;
         self.one(id, chat, msg)
     }
 
@@ -557,19 +754,20 @@ impl Linked {
     /// are told, and the chat is read on the person's other devices too.
     pub async fn read(&self, id: &str, chat: &str) -> Result<()> {
         if chat.starts_with("secret:") {
-            self.db.with(|c| c.execute("UPDATE linked_chats SET unread = 0 WHERE account = ?1 AND id = ?2", [id, chat]))?;
+            self.db.with(|c| c.execute(&format!("{READ} WHERE account = ?1 AND id = ?2"), [id, chat]))?;
             self.events.tell("linked.chats", Some(id), json!({}));
             return self.secret_read(id, chat).await;
         }
         let account = self.get(id)?;
-        let unread: i64 = self.db.with(|c| c.query_row("SELECT unread FROM linked_chats WHERE account = ?1 AND id = ?2", [id, chat], |r| r.get(0)).or(Ok(0)))?;
-        self.db.with(|c| c.execute("UPDATE linked_chats SET unread = 0 WHERE account = ?1 AND id = ?2", [id, chat]))?;
+        let (unread, named): (i64, i64) =
+            self.db.with(|c| c.query_row("SELECT unread, mentions FROM linked_chats WHERE account = ?1 AND id = ?2", [id, chat], |r| Ok((r.get(0)?, r.get(1)?))).or(Ok((0, 0))))?;
+        self.db.with(|c| c.execute(&format!("{READ} WHERE account = ?1 AND id = ?2"), [id, chat]))?;
         self.events.tell("linked.chats", Some(id), json!({}));
         if !account.send_read || unread <= 0 {
             return Ok(());
         }
         if account.service == "telegram" {
-            return self.ask(id, json!({ "do": "read", "chat": chat }), Duration::from_secs(30)).await.map(|_| ());
+            return self.ask(id, json!({ "do": "read", "chat": chat, "named": named > 0 }), Duration::from_secs(30)).await.map(|_| ());
         }
         // Discord: read up to the newest, on the person's other devices too.
         if account.service == "discord" {
@@ -600,11 +798,53 @@ impl Linked {
         self.read_older(id, chat, None, before).await
     }
 
-    /// Pins, archives or mutes a chat, at the service and on all the person's devices.
-    pub async fn set_chat(&self, id: &str, chat: &str, pinned: Option<bool>, archived: Option<bool>, muted: Option<bool>, marked: Option<bool>) -> Result<()> {
-        self.whatsapp_only(id)?;
-        let then = vec![Heard::Chats(vec![NewChat { id: chat.into(), pinned, archived, muted_until: muted.map(|m| if m { -1 } else { 0 }), marked, ..NewChat::default() }])];
-        self.act(id, json!({ "do": "chat_set", "chat": chat, "pinned": pinned, "archived": archived, "muted": muted, "marked": marked }), Duration::from_secs(30), then).await.map(|_| ())
+    /// How long new messages of a chat stay, in seconds; 0: for good.
+    pub(super) fn lasting(&self, id: &str, chat: &str) -> Result<i64> {
+        self.db.with(|c| c.query_row("SELECT lasting FROM linked_chats WHERE account = ?1 AND id = ?2", [id, chat], |r| r.get(0)).or(Ok(0)))
+    }
+
+    /// Pins, archives, mutes a chat or puts it among the favourites, or sets how long its messages stay, at the service and
+    /// on all the person's devices.
+    pub async fn set_chat(&self, id: &str, chat: &str, change: ChatChange) -> Result<()> {
+        let ChatChange { pinned, archived, muted, muted_until, marked, lasting, favourite } = change;
+        let service = self.any_service(id)?;
+        let until = muted_until.or(muted.map(|m| if m { -1 } else { 0 }));
+        if until.is_some_and(|u| u > 0 && u <= now_ms()) {
+            return Err(Error::Invalid("Choose a time that is still to come.".into()));
+        }
+        let kept = self.chats(id)?.into_iter().find(|c| c.id == chat).ok_or_else(|| Error::NotFound("Demido keeps no such chat.".into()))?;
+        let server = kept.extra.as_ref().and_then(|e| e["server"].as_str()).map(str::to_string);
+        if service == "discord" && (pinned.is_some() || archived.is_some() || marked.is_some() || lasting.is_some() || favourite.is_some()) {
+            return Err(Error::Invalid("Discord lets a chat be muted; it does not pin, archive or mark one.".into()));
+        }
+        if chat.starts_with("secret:") && lasting.is_some() {
+            return Err(Error::Invalid("A secret chat has a timer of its own.".into()));
+        }
+        if let Some(on) = favourite {
+            self.set_favourite(id, &service, chat, on).await?;
+        }
+        if pinned.is_none() && archived.is_none() && until.is_none() && marked.is_none() && lasting.is_none() {
+            return Ok(());
+        }
+        let then = vec![Heard::Chats(vec![NewChat { id: chat.into(), pinned, archived, muted_until: until, marked, lasting, ..NewChat::default() }])];
+        let what = json!({ "do": "chat_set", "chat": chat, "pinned": pinned, "archived": archived, "muted_until": until, "marked": marked, "lasting": lasting, "group": kept.kind == "group", "server": server });
+        self.act(id, what, Duration::from_secs(30), then).await.map(|_| ())
+    }
+
+    /// Puts a chat among WhatsApp's favourites, at their end, or takes it out. WhatsApp keeps them as one list: the whole of
+    /// it goes each time.
+    async fn set_favourite(&self, id: &str, service: &str, chat: &str, on: bool) -> Result<()> {
+        if service != "whatsapp" {
+            return Err(Error::Invalid("Favourites are WhatsApp's.".into()));
+        }
+        let mut all: Vec<(i64, String)> = self.chats(id)?.into_iter().filter(|c| c.id != chat).filter_map(|c| Some((c.favourite?, c.id))).collect();
+        all.sort();
+        let mut all: Vec<String> = all.into_iter().map(|(_, id)| id).collect();
+        if on {
+            all.push(chat.into());
+        }
+        let then = vec![Heard::Favourites(all.iter().map(|c| vec![c.clone()]).collect())];
+        self.act(id, json!({ "do": "favourites", "chats": all }), Duration::from_secs(30), then).await.map(|_| ())
     }
 
     /// Who someone is (their about text, their number), or a group's description and its members, each named as
@@ -620,6 +860,11 @@ impl Linked {
             // WhatsApp gives none for a group without one: what was kept of it is out of date then.
             let about = answer["about"].as_str().unwrap_or_default().to_string();
             answer["about"] = json!(about);
+            // What its admins decided for it, beside what else is known of it (its community).
+            let mut extra = self.chat_kept(id, who).ok().and_then(|c| c.extra).unwrap_or_else(|| json!({}));
+            for (k, v) in answer["extra"].as_object().into_iter().flatten() {
+                extra[k] = v.clone();
+            }
             self.heard(
                 id,
                 Heard::Chats(vec![NewChat {
@@ -628,6 +873,8 @@ impl Linked {
                     kind: "group".into(),
                     about: Some(about),
                     members: Some(answer["members"].clone()),
+                    lasting: answer["lasting"].as_i64(),
+                    extra: Some(extra),
                     ..NewChat::default()
                 }]),
             )?;

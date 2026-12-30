@@ -19,7 +19,7 @@ use whatsapp_rust::wacore::types::events::{EventHandler, EventInterest};
 use whatsapp_rust::wacore::types::presence::{ChatActivity, PresenceStatus, ReceiptType};
 
 use crate::acks::ACKS;
-use crate::{all_ids, calls, channels, describe, groups, heard, history, say, say_name};
+use crate::{all_ids, calls, channels, describe, groups, heard, history, lasting, rules, say, say_name};
 
 /// What waits to be told.
 pub enum Came {
@@ -197,6 +197,7 @@ told! {
         // A new link: its first sync brings the address book; nothing to ask again.
         read.done("names");
         read.done("chats");
+        read.done("favourites");
         say(json!({ "event": "linked", "id": p.id.to_string(), "name": client.push_name(), "phone": format!("+{}", p.id.user) }))
     },
     Connected(_) => {
@@ -248,10 +249,12 @@ told! {
             }
             return;
         }
+        // Who it is that has it, or read it: what a group's message says of each of them.
+        let (who, at) = (r.source.sender.to_non_ad().to_string(), r.timestamp.as_millis());
         let line = match &r.r#type {
-            ReceiptType::Delivered => json!({ "event": "receipt", "ids": ids, "state": "delivered" }),
-            ReceiptType::Read => json!({ "event": "receipt", "ids": ids, "state": "read" }),
-            ReceiptType::Played => json!({ "event": "receipt", "ids": ids, "state": "played" }),
+            ReceiptType::Delivered => json!({ "event": "receipt", "ids": ids, "state": "delivered", "who": who, "at": at }),
+            ReceiptType::Read => json!({ "event": "receipt", "ids": ids, "state": "read", "who": who, "at": at }),
+            ReceiptType::Played => json!({ "event": "receipt", "ids": ids, "state": "played", "who": who, "at": at }),
             ReceiptType::ReadSelf | ReceiptType::PlayedSelf => json!({ "event": "read_elsewhere", "ids": ids }),
             _ => return,
         };
@@ -284,7 +287,8 @@ told! {
     PinUpdate(p) => under_both(client, &p.jid, "id", json!({ "event": "chat_state", "pinned": p.action.pinned.unwrap_or(false) })).await,
     ArchiveUpdate(a) => under_both(client, &a.jid, "id", json!({ "event": "chat_state", "archived": a.action.archived.unwrap_or(false) })).await,
     MuteUpdate(m) => {
-        let until = if m.action.muted.unwrap_or(false) { m.action.mute_end_timestamp.unwrap_or(-1) } else { 0 };
+        // In milliseconds, as WhatsApp's actions say it. (Its end of all time is said as -1.)
+        let until = if m.action.muted.unwrap_or(false) { m.action.mute_end_timestamp.filter(|t| *t > 0 && *t < 7_258_118_400_000).unwrap_or(-1) } else { 0 };
         under_both(client, &m.jid, "id", json!({ "event": "chat_state", "muted_until": until })).await;
     },
     // Read on the phone (or another device): read here too, up to there; marked unread there: marked here too.
@@ -303,6 +307,16 @@ told! {
         under_both(client, &u.jid, "chat", json!({ "event": "cleared", "delete": false, "keep_starred": !u.delete_starred, "upto": upto })).await;
     },
     GroupUpdate(g) => drop(slow.send(Slow::Group(g.group_jid.clone()))),
+    // The favourite chats, all of them and in their order, each time one changes on any of the person's devices.
+    FavoritesUpdate(u) => {
+        let mut chats = Vec::new();
+        for f in &u.action.favorites {
+            if let Some(id) = &f.id {
+                chats.push(all_ids(client, std::slice::from_ref(id)).await);
+            }
+        }
+        say(json!({ "event": "favourites", "chats": chats }));
+    },
     // A sticker made a favourite, or no longer, on any of the person's devices.
     FavoriteStickerUpdate(u) => say(describe::faved(u)),
     // A channel open in the window: its posts' reaction counts as they change (G38).
@@ -321,9 +335,10 @@ told! {
 async fn group(client: &Client, id: &Jid) {
     let Ok(meta) = client.groups().fetch_metadata(id).await else { return };
     let kind = if meta.is_parent_group { "community" } else { "group" };
-    let mut chat = json!({ "event": "chat", "id": id.to_string(), "name": meta.subject, "kind": kind, "about": meta.description });
+    let mut chat = json!({ "event": "chat", "id": id.to_string(), "name": meta.subject, "kind": kind, "about": meta.description, "lasting": lasting(&meta) });
+    chat["extra"] = json!({ "community": meta.parent_group_jid.as_ref().map(|p| p.to_string()), "announcements": meta.is_default_sub_group, "general": meta.is_general_chat });
+    rules(&meta, &mut chat["extra"]);
     if let Some(parent) = &meta.parent_group_jid {
-        chat["extra"] = json!({ "community": parent.to_string(), "announcements": meta.is_default_sub_group, "general": meta.is_general_chat });
         if let Ok(p) = client.groups().fetch_metadata(parent).await {
             chat["place"] = json!(p.subject);
         }
@@ -360,7 +375,16 @@ async fn read_once(client: &Arc<Client>, read: &Read) {
         }
         read.done("chats");
         read.done("stickers");
+        read.done("favourites");
         eprintln!("demido-whatsapp: pinned, archived and muted chats were read again");
+    }
+    // Favourite chats.
+    if !read.has("favourites") {
+        if !read_again(client, &[WAPatchName::RegularHigh]).await {
+            return;
+        }
+        read.done("favourites");
+        eprintln!("demido-whatsapp: favourite chats were read again");
     }
     // Favourite stickers.
     if !read.has("stickers") {
@@ -405,6 +429,7 @@ mod tests {
             EventKind::CallEndedElsewhere,
             EventKind::NewsletterLiveUpdate,
             EventKind::FavoriteStickerUpdate,
+            EventKind::FavoritesUpdate,
             EventKind::Messages,
             EventKind::ServerAck,
         ] {

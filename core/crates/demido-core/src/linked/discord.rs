@@ -13,7 +13,7 @@
 //! A message is sent with an id of its own (its `nonce`), for which Discord keeps one message however often it is
 //! sent, for a few minutes; after those, a second try looks first for the message in the chat.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -34,6 +34,8 @@ pub const GATEWAY: &str = "wss://gateway.discord.gg/?v=10&encoding=json";
 const DISCORD_EPOCH: i64 = 1_420_070_400_000;
 /// Discord's message flag for a voice message.
 const VOICE_MESSAGE: u64 = 1 << 13;
+/// Sent without a sound.
+const SILENT: u64 = 1 << 12;
 /// How many pages of a hundred messages are looked through for a first try, at most, and the pause between them.
 const LOOKED_AT: usize = 10;
 const BETWEEN: Duration = Duration::from_millis(500);
@@ -70,12 +72,26 @@ fn id_at(at: i64) -> u64 {
     (at.saturating_sub(DISCORD_EPOCH).max(0) as u64) << 22
 }
 
-/// An emoji as Demido keeps a reaction: the character, or `:name:` for a server's own.
+/// The last id there could be before a message: what is read up to it leaves the message unread.
+pub(super) fn just_before(msg: &str) -> Option<String> {
+    msg.parse::<u64>().ok().and_then(|id| (id >> 22).checked_sub(1)).map(|at| (at << 22).to_string())
+}
+
+/// An emoji as Demido keeps a reaction: the character, or a server's own as Discord writes one in a message
+/// (`<:name:id>`, `<a:name:id>` when it moves).
 fn emoji_of(e: &Value) -> String {
     match (e["id"].as_str(), e["name"].as_str()) {
-        (Some(_), Some(name)) => format!(":{name}:"),
+        (Some(id), name) => format!("<{}:{}:{id}>", if e["animated"] == true { "a" } else { "" }, name.unwrap_or("emoji")),
         (_, Some(name)) => name.to_string(),
         _ => String::new(),
+    }
+}
+
+/// The same emoji as Discord's addresses name one: the character, or `name:id`.
+fn emoji_at(emoji: &str) -> String {
+    match emoji.strip_prefix('<').and_then(|e| e.strip_suffix('>')).and_then(|e| e.split_once(':')) {
+        Some((_, named)) => in_path(named),
+        None => in_path(emoji),
     }
 }
 
@@ -89,37 +105,83 @@ fn waveform_in(b64: &str) -> Option<String> {
     Some(base64::engine::general_purpose::STANDARD.encode(bytes.iter().take(256).map(|b| ((u16::from((*b).min(100)) * 255) / 100) as u8).collect::<Vec<_>>()))
 }
 
+/// What a message says and carries: its own, or for one sent on to this chat what it said where it was written.
+fn carried(m: &Value) -> &Value {
+    let on = &m["message_snapshots"][0]["message"];
+    if m["message_reference"]["type"].as_u64() == Some(1) && on.is_object() { on } else { m }
+}
+
+/// A poll as the window shows one, with the votes Discord counts.
+fn poll_of(m: &Value) -> Option<Value> {
+    let p = m["poll"].as_object()?;
+    let counts = m["poll"]["results"]["answer_counts"].as_array();
+    let count = |id: &Value| counts.and_then(|c| c.iter().find(|c| c["id"] == *id));
+    let answers: Vec<Value> = p
+        .get("answers")?
+        .as_array()?
+        .iter()
+        .map(|a| {
+            let (emoji, text) = (emoji_of(&a["poll_media"]["emoji"]), a["poll_media"]["text"].as_str().unwrap_or_default());
+            let theirs = count(&a["answer_id"]);
+            json!({
+                "text": if emoji.is_empty() { text.to_string() } else { format!("{emoji} {text}") },
+                "option": a["answer_id"].to_string(),
+                "voters": theirs.map_or(0, |c| c["count"].as_u64().unwrap_or(0)),
+                "chosen": theirs.is_some_and(|c| c["me_voted"] == true),
+            })
+        })
+        .collect();
+    let over =
+        m["poll"]["results"]["is_finalized"] == true || p.get("expiry").and_then(Value::as_str).and_then(|t| t.parse::<jiff::Timestamp>().ok()).is_some_and(|t| t.as_millisecond() < crate::now_ms());
+    Some(json!({
+        "kind": "poll", "question": m["poll"]["question"]["text"], "answers": answers, "multiple": p.get("allow_multiselect"),
+        "voted": answers.iter().any(|a| a["chosen"] == true), "closed": over, "total": answers.iter().map(|a| a["voters"].as_u64().unwrap_or(0)).sum::<u64>(),
+    }))
+}
+
+/// One of a message's files as the window shows it.
+fn file_of(m: &Value, a: &Value) -> Value {
+    let mime = a["content_type"].as_str().unwrap_or("application/octet-stream");
+    let voice = m["flags"].as_u64().unwrap_or(0) & VOICE_MESSAGE != 0;
+    let kind = if voice {
+        "voice"
+    } else if mime == "image/gif" {
+        "gif"
+    } else if mime.starts_with("image/") {
+        "image"
+    } else if mime.starts_with("video/") {
+        "video"
+    } else if mime.starts_with("audio/") {
+        "audio"
+    } else {
+        "document"
+    };
+    let mut media = json!({ "kind": kind, "mime": mime, "size": a["size"], "name": a["filename"], "width": a["width"], "height": a["height"] });
+    if let Some(s) = a["duration_secs"].as_f64() {
+        media["seconds"] = json!(s.round() as u64);
+    }
+    if let Some(w) = a["waveform"].as_str().and_then(waveform_out) {
+        media["waveform"] = json!(w);
+    }
+    // One its writer hid until it is asked for.
+    if a["flags"].as_u64().unwrap_or(0) & (1 << 3) != 0 || a["filename"].as_str().is_some_and(|n| n.starts_with("SPOILER_")) {
+        media["spoiler"] = json!(true);
+    }
+    // Pictures and videos have a smaller one Discord's own proxy makes: fetched as the bubble's thumbnail.
+    if matches!(kind, "image" | "gif" | "video") {
+        media["preview"] = json!("discord");
+    }
+    media
+}
+
 /// What a message carries, as the window shows it: its first file (a picture, a GIF, a video, a voice message,
-/// a sound, a document), else its sticker, else a GIF a link turned into.
+/// a sound, a document), else its poll, its sticker, or a GIF a link turned into.
 fn media_of(m: &Value) -> Option<Value> {
     if let Some(a) = m["attachments"].as_array().and_then(|a| a.first()) {
-        let mime = a["content_type"].as_str().unwrap_or("application/octet-stream");
-        let voice = m["flags"].as_u64().unwrap_or(0) & VOICE_MESSAGE != 0;
-        let kind = if voice {
-            "voice"
-        } else if mime == "image/gif" {
-            "gif"
-        } else if mime.starts_with("image/") {
-            "image"
-        } else if mime.starts_with("video/") {
-            "video"
-        } else if mime.starts_with("audio/") {
-            "audio"
-        } else {
-            "document"
-        };
-        let mut media = json!({ "kind": kind, "mime": mime, "size": a["size"], "name": a["filename"], "width": a["width"], "height": a["height"] });
-        if let Some(s) = a["duration_secs"].as_f64() {
-            media["seconds"] = json!(s.round() as u64);
-        }
-        if let Some(w) = a["waveform"].as_str().and_then(waveform_out) {
-            media["waveform"] = json!(w);
-        }
-        // Pictures and videos have a smaller one Discord's own proxy makes: fetched as the bubble's thumbnail.
-        if matches!(kind, "image" | "gif" | "video") {
-            media["preview"] = json!("discord");
-        }
-        return Some(media);
+        return Some(file_of(m, a));
+    }
+    if let Some(poll) = poll_of(m) {
+        return Some(poll);
     }
     if let Some(s) = m["sticker_items"].as_array().and_then(|s| s.first()) {
         // 1 PNG, 2 APNG, 4 GIF are pictures; 3 is Lottie, which Discord draws itself: named only.
@@ -132,23 +194,58 @@ fn media_of(m: &Value) -> Option<Value> {
     gif.map(|e| json!({ "kind": "gif", "mime": "video/mp4", "width": e["video"]["width"], "height": e["video"]["height"], "preview": "discord" }))
 }
 
+/// The picture of a link's preview or of a bot's frame: the first there is, where the message has no files of its own.
+/// Its number among them, and its address at Discord's own proxy: never that of the site it comes from.
+fn pictured(m: &Value) -> Option<(usize, &str)> {
+    if m["attachments"].as_array().is_some_and(|a| !a.is_empty()) || m["sticker_items"].as_array().is_some_and(|s| !s.is_empty()) {
+        return None;
+    }
+    m["embeds"].as_array()?.iter().enumerate().find_map(|(n, e)| Some((n, ["image", "thumbnail"].iter().find_map(|k| e[k]["proxy_url"].as_str())?)))
+}
+
 /// A link's preview, as the window shows one.
 fn link_of(m: &Value) -> Option<Value> {
-    let e = m["embeds"].as_array()?.iter().find(|e| e["url"].is_string() && matches!(e["type"].as_str(), Some("link" | "article" | "video" | "rich")))?;
-    Some(json!({ "url": e["url"], "site": e["provider"]["name"], "title": e["title"], "description": e["description"] }))
+    let (n, e) = m["embeds"].as_array()?.iter().enumerate().find(|(_, e)| e["url"].is_string() && matches!(e["type"].as_str(), Some("link" | "article" | "video")))?;
+    let mut link = json!({ "url": e["url"], "site": e["provider"]["name"], "title": e["title"], "description": e["description"] });
+    if pictured(m).is_some_and(|(at, _)| at == n) {
+        link["photo"] = json!(true);
+    }
+    Some(link)
+}
+
+/// What a bot or a website put beside its words: a title, which may lead somewhere, some text, pairs of names and
+/// values (`inline`: beside each other), and a picture.
+fn cards_of(m: &Value) -> Vec<Value> {
+    let picture = pictured(m).map(|(n, _)| n);
+    m["embeds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter(|(_, e)| e["type"] == "rich")
+        .map(|(n, e)| {
+            let fields: Vec<Value> = e["fields"].as_array().into_iter().flatten().map(|f| json!({ "name": f["name"], "value": f["value"], "inline": f["inline"] == true })).collect();
+            let mut card = json!({ "title": e["title"], "text": e["description"], "color": e["color"], "by": e["author"]["name"], "foot": e["footer"]["text"], "fields": fields });
+            if e["url"].is_string() {
+                card["url"] = e["url"].clone();
+            }
+            if picture == Some(n) {
+                card["photo"] = json!(true);
+            }
+            card
+        })
+        .filter(|c| c["title"].is_string() || c["text"].is_string() || c["by"].is_string() || c["fields"].as_array().is_some_and(|f| !f.is_empty()))
+        .collect()
 }
 
 /// A message as Discord gives it, as a line Demido keeps: its words, what it carries, the message it answers,
-/// its reactions (Discord counts them; who reacted is known for the person's own), whether it was changed.
-/// Further files of the same message are named after its words.
-pub(crate) fn line_of(m: &Value, me: &str) -> Line {
+/// its reactions (Discord counts them; who reacted is known for the person's own), whether it was changed, and
+/// whether it names the person: by themselves, by one of their roles (`roles`), as everyone, or by answering them.
+pub(crate) fn line_of(m: &Value, me: &str, roles: &HashSet<String>) -> Line {
     let author = &m["author"];
     let from_id = author["id"].as_str().unwrap_or_default().to_string();
-    let mut text = m["content"].as_str().unwrap_or_default().to_string();
-    let more: Vec<&str> = m["attachments"].as_array().into_iter().flatten().skip(1).filter_map(|f| f["filename"].as_str()).collect();
-    if !more.is_empty() {
-        text.push_str(&format!("{}[and {}: {}]", if text.is_empty() { "" } else { "\n" }, if more.len() == 1 { "a file" } else { "files" }, more.join(", ")));
-    }
+    let said = carried(m);
+    let mut text = said["content"].as_str().unwrap_or_default().to_string();
     let lottie = m["sticker_items"].as_array().and_then(|s| s.first()).filter(|s| s["format_type"].as_u64() == Some(3));
     if let Some(s) = lottie {
         text = format!("[a sticker: {}]", s["name"].as_str().unwrap_or(""));
@@ -175,8 +272,21 @@ pub(crate) fn line_of(m: &Value, me: &str) -> Line {
         .collect();
     let service = m["type"].as_u64().is_some_and(|t| SAID_BY_DISCORD.contains(&t));
     let mut extra = serde_json::Map::new();
-    if let Some(link) = link_of(m) {
+    if let Some(link) = link_of(said) {
         extra.insert("link".into(), link);
+    }
+    let cards = cards_of(said);
+    if !cards.is_empty() {
+        extra.insert("cards".into(), json!(cards));
+    }
+    // A message carries up to ten files: those after the first.
+    let more: Vec<Value> = said["attachments"].as_array().into_iter().flatten().skip(1).map(|a| file_of(said, a)).collect();
+    if !more.is_empty() {
+        extra.insert("more".into(), json!(more));
+    }
+    // A thread begun on it.
+    if let (Some(id), Some(name)) = (m["thread"]["id"].as_str(), m["thread"]["name"].as_str()) {
+        extra.insert("thread".into(), json!({ "id": id, "name": name, "count": m["thread"]["message_count"] }));
     }
     if service {
         extra.insert("service".into(), json!(true));
@@ -191,7 +301,19 @@ pub(crate) fn line_of(m: &Value, me: &str) -> Line {
     }
     let mentions: Vec<&str> = m["mentions"].as_array().into_iter().flatten().filter_map(|u| u["id"].as_str()).collect();
     if !mentions.is_empty() {
+        // Discord says who they are: one who never wrote here has a name too.
+        let names: serde_json::Map<String, Value> = m["mentions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|u| Some((u["id"].as_str()?.to_string(), json!(if u["member"].is_object() { u["member"]["nick"].as_str().map_or_else(|| name_of(u), str::to_string) } else { name_of(u) }))))
+            .collect();
+        extra.insert("names".into(), Value::Object(names));
         extra.insert("mentions".into(), json!(mentions));
+    }
+    let role = m["mention_roles"].as_array().into_iter().flatten().filter_map(Value::as_str).any(|r| roles.contains(r));
+    if from_id != me && (mentions.contains(&me) || role || m["mention_everyone"] == true) {
+        extra.insert("for_me".into(), json!(true));
     }
     Line {
         chat: m["channel_id"].as_str().unwrap_or_default().into(),
@@ -201,7 +323,8 @@ pub(crate) fn line_of(m: &Value, me: &str) -> Line {
         from_id,
         text,
         at,
-        media: media_of(m),
+        media: media_of(said),
+        forwarded: m["message_reference"]["type"].as_u64() == Some(1),
         quote,
         reactions,
         edited: m["edited_timestamp"].as_str().is_some(),
@@ -217,6 +340,8 @@ pub struct Client {
     http: reqwest::Client,
     base: String,
     token: String,
+    /// The person's roles in their servers: what names one of them names the person.
+    roles: Arc<HashSet<String>>,
 }
 
 impl Client {
@@ -225,7 +350,19 @@ impl Client {
     }
 
     pub(super) fn with(http: reqwest::Client, api: &str, token: &str) -> Self {
-        Self { http, base: api.trim_end_matches('/').to_string(), token: token.trim().to_string() }
+        Self { http, base: api.trim_end_matches('/').to_string(), token: token.trim().to_string(), roles: Arc::default() }
+    }
+
+    pub(super) fn of_roles(self, roles: HashSet<String>) -> Self {
+        Self { roles: Arc::new(roles), ..self }
+    }
+
+    fn line(&self, m: &Value, me: &str) -> Line {
+        line_of(m, me, &self.roles)
+    }
+
+    fn lines(&self, all: &Value, me: &str) -> Vec<Value> {
+        all.as_array().into_iter().flatten().map(|m| out(&self.line(m, me))).collect()
     }
 
     async fn ask(&self, request: reqwest::RequestBuilder) -> Result<Value> {
@@ -248,6 +385,21 @@ impl Client {
         Ok(body)
     }
 
+    /// Whether an address is one of Discord's own proxy, which fetches the pictures of other sites for its apps. A made-up
+    /// Discord's are beside its own address.
+    fn proxied(&self, url: &str) -> bool {
+        let Ok(url) = reqwest::Url::parse(url) else { return false };
+        if self.base.starts_with("https://discord.com") {
+            return url.scheme() == "https" && url.host_str().is_some_and(|h| h.ends_with(".discordapp.net"));
+        }
+        reqwest::Url::parse(&self.base).is_ok_and(|own| own.origin() == url.origin())
+    }
+
+    /// Where Discord keeps pictures that anyone may fetch: people's, servers', emoji. A made-up Discord has them itself.
+    fn pictures(&self) -> &str {
+        if self.base.starts_with("https://discord.com") { "https://cdn.discordapp.com" } else { &self.base }
+    }
+
     fn url(&self, path: &str) -> String {
         format!("{}{path}", self.base)
     }
@@ -266,46 +418,170 @@ impl Client {
     async fn page(&self, channel: &str, before: Option<&str>, me: &str) -> Result<Value> {
         let before = before.map(|b| format!("&before={b}")).unwrap_or_default();
         let got = self.ask(self.http.get(self.url(&format!("/channels/{channel}/messages?limit={PAGE}{before}")))).await?;
-        let all: Vec<Value> = got.as_array().into_iter().flatten().map(|m| out(&line_of(m, me))).collect();
+        let all = self.lines(&got, me);
         Ok(json!({ "more": all.len() >= PAGE, "lines": all }))
     }
 
+    /// The messages around one, or the 50 after one; and whether there may be more on each side of them.
+    async fn beside(&self, channel: &str, how: &str, id: &str, me: &str) -> Result<Value> {
+        let limit = if how == "around" { PAGE * 2 } else { PAGE };
+        let got = self.ask(self.http.get(self.url(&format!("/channels/{channel}/messages?limit={limit}&{how}={id}")))).await?;
+        let of = id.parse::<u64>().unwrap_or(0);
+        let ids: Vec<u64> = got.as_array().into_iter().flatten().map(number).collect();
+        let (older, newer) = (ids.iter().filter(|i| **i < of).count(), ids.iter().filter(|i| **i > of).count());
+        let half = if how == "around" { limit / 2 - 1 } else { limit };
+        Ok(json!({ "more": older >= half, "newer": newer >= half, "lines": self.lines(&got, me) }))
+    }
+
+    /// What a search or a list of posts answers, waited for where Discord has not read the channel through yet.
+    async fn searched(&self, path: &str) -> Result<Value> {
+        for _ in 0..3 {
+            let got = self.ask(self.http.get(self.url(path))).await?;
+            if got["code"].as_u64() != Some(110_000) {
+                return Ok(got);
+            }
+            tokio::time::sleep(Duration::from_secs_f64(got["retry_after"].as_f64().unwrap_or(0.0).clamp(1.0, 5.0))).await;
+        }
+        Err(Error::Net("Discord is still reading these messages for its search. Try again in a minute.".into()))
+    }
+
+    /// The posts of a forum, or the threads of a channel, those last written in first: 25 at a time.
+    async fn posts(&self, what: &Value, me: &str) -> Result<Value> {
+        let channel = what["chat"].as_str().unwrap_or_default();
+        let (q, offset) = (what["q"].as_str().unwrap_or_default().trim(), what["offset"].as_u64().unwrap_or(0).min(9_975));
+        let mut path = format!("/channels/{channel}/threads/search?sort_by={}&sort_order=desc&limit=25&offset={offset}", if q.is_empty() { "last_message_time" } else { "relevance" });
+        if !q.is_empty() {
+            path.push_str(&format!("&name={}", in_path(&q.chars().take(100).collect::<String>())));
+        }
+        for tag in what["tags"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            path.push_str(&format!("&tag={}", in_path(tag)));
+        }
+        let got = self.searched(&path).await?;
+        let first = |id: &str| got["first_messages"].as_array().into_iter().flatten().find(|m| m["channel_id"] == id || m["id"] == id);
+        let joined: HashSet<&str> = got["members"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_str()).collect();
+        let posts: Vec<Value> = got["threads"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|t| {
+                let id = t["id"].as_str()?;
+                Some(json!({
+                    "id": id, "name": t["name"], "began": time_of(id), "last": t["last_message_id"].as_str().map_or_else(|| time_of(id), time_of), "count": t["message_count"],
+                    "by": t["owner_id"], "tags": t["applied_tags"], "over": t["thread_metadata"]["archived"], "closed": t["thread_metadata"]["locked"],
+                    "pinned": t["flags"].as_u64().unwrap_or(0) & (1 << 1) != 0, "joined": joined.contains(id), "first": first(id).map(|m| out(&self.line(m, me))), "channel": t,
+                }))
+            })
+            .collect();
+        Ok(json!({ "posts": posts, "more": got["has_more"] == true, "total": got["total_results"] }))
+    }
+
+    /// Messages found by Discord itself, in all there are: in a server's channel, in the whole server, or in one of the
+    /// person's own chats.
+    async fn find(&self, what: &Value, me: &str) -> Result<Value> {
+        let text = |k: &str| what[k].as_str().unwrap_or_default();
+        let mut path = match text("server") {
+            "" => format!("/channels/{}/messages/search?", text("chat")),
+            server if text("chat").is_empty() => format!("/guilds/{server}/messages/search?"),
+            server => format!("/guilds/{server}/messages/search?channel_id={}&", text("chat")),
+        };
+        path.push_str("sort_by=timestamp&sort_order=desc&limit=25");
+        if let Some(before) = what["before"].as_str().filter(|b| !b.is_empty()) {
+            path.push_str(&format!("&max_id={}", in_path(before)));
+        }
+        if !text("q").trim().is_empty() {
+            path.push_str(&format!("&content={}", in_path(&text("q").trim().chars().take(1024).collect::<String>())));
+        }
+        for has in match text("kind") {
+            "photos" => &["image", "video"][..],
+            "files" => &["file"],
+            "links" => &["link"],
+            "voice" => &["sound"],
+            _ => &[],
+        } {
+            path.push_str(&format!("&has={has}"));
+        }
+        let got = self.searched(&path).await?;
+        // Each found message comes with those around it, itself marked.
+        let found: Vec<Value> = got["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|group| group.as_array().and_then(|g| g.iter().find(|m| m["hit"] == true).or_else(|| g.first())))
+            .map(|m| out(&self.line(m, me)))
+            .collect();
+        Ok(json!({ "more": found.len() >= 20, "total": got["total_results"], "lines": found }))
+    }
+
+    /// The part of a message to send that names people: those the person picked, and nobody else a word happens to name.
+    fn naming(what: &Value) -> Value {
+        let picked: Vec<&str> = what["mentions"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        let users: Vec<&str> = picked.iter().copied().filter(|p| p.bytes().all(|b| b.is_ascii_digit())).take(100).collect();
+        let roles: Vec<&str> = picked.iter().filter_map(|p| p.strip_prefix('&')).take(100).collect();
+        let parse: &[&str] = if picked.iter().any(|p| matches!(*p, "everyone" | "here")) { &["everyone"] } else { &[] };
+        json!({ "parse": parse, "users": users, "roles": roles, "replied_user": true })
+    }
+
+    /// Something made at Discord with a new message in it, or with nothing: not done twice by itself, as its answer may be
+    /// lost.
+    async fn made(&self, request: reqwest::RequestBuilder, done: &Reply<Value>) -> Result<Value> {
+        if !done.begin() {
+            return Err(given_up());
+        }
+        send_once(request.header("authorization", &self.token)).await
+    }
+
     /// Sends what the window sends, as the person, mentioning nobody it does not name: words, as a reply to a message,
-    /// with a file, or a voice message (which Discord takes with no words). `done` is begun just before it goes.
+    /// with its files, or a voice message (which Discord takes with no words). `done` is begun just before it goes.
     async fn send(&self, what: &Value, me: &str, done: &Reply<Value>) -> Result<Line> {
         let channel = what["chat"].as_str().unwrap_or_default();
         let mut body = json!({
             "content": what["text"].as_str().unwrap_or_default(),
-            "allowed_mentions": { "parse": [], "replied_user": true },
+            "allowed_mentions": Self::naming(what),
             "nonce": what["sid"],
             "enforce_nonce": true,
         });
         if let Some(q) = what["quote"]["id"].as_str() {
             body["message_reference"] = json!({ "message_id": q, "fail_if_not_exists": false });
         }
+        // One sent on from another chat, as Discord's own app does it: its words are shown as its writer's.
+        if let Some(on) = what["on"].as_object() {
+            body["message_reference"] = json!({ "type": 1, "channel_id": on.get("chat"), "message_id": on.get("id") });
+            body.as_object_mut().map(|b| b.remove("allowed_mentions"));
+        }
+        if let Some(poll) = what["poll"].as_object() {
+            let answers: Vec<Value> = poll.get("options").and_then(Value::as_array).into_iter().flatten().map(|o| json!({ "poll_media": { "text": o } })).collect();
+            body["poll"] = json!({ "question": { "text": poll.get("question") }, "answers": answers, "allow_multiselect": poll.get("multiple"), "duration": 24, "layout_type": 1 });
+        }
+        if what["silent"] == true {
+            body["flags"] = json!(SILENT);
+        }
         let request = self.http.post(self.url(&format!("/channels/{channel}/messages"))).header("authorization", &self.token);
-        let (request, size) = match what["file"].as_object() {
-            None => (request.json(&body), None),
-            Some(file) => {
+        let files: Vec<&serde_json::Map<String, Value>> = what["file"].as_object().into_iter().chain(what["more"].as_array().into_iter().flatten().filter_map(Value::as_object)).collect();
+        let (request, size) = if files.is_empty() {
+            (request.json(&body), None)
+        } else {
+            let (mut parts, mut attachments, mut first) = (Vec::new(), Vec::new(), None);
+            for (n, file) in files.into_iter().enumerate() {
                 let path = file.get("path").and_then(Value::as_str).ok_or_else(|| Error::Invalid("no file".into()))?;
                 let bytes = tokio::fs::read(path).await?;
-                let size = bytes.len() as u64;
+                first = first.or(Some(bytes.len() as u64));
                 let mime = file.get("mime").and_then(Value::as_str).unwrap_or("application/octet-stream").split(';').next().unwrap_or_default().to_string();
                 let voice = file.get("kind").and_then(Value::as_str) == Some("voice");
                 let name = if voice { "voice-message.ogg".to_string() } else { file.get("name").and_then(Value::as_str).unwrap_or("file").to_string() };
-                let mut attachment = json!({ "id": 0, "filename": name });
+                let mut attachment = json!({ "id": n, "filename": name });
                 if voice {
                     body["content"] = json!("");
-                    body["flags"] = json!(VOICE_MESSAGE);
+                    body["flags"] = json!(VOICE_MESSAGE | body["flags"].as_u64().unwrap_or(0));
                     attachment["duration_secs"] = json!(file.get("seconds").and_then(Value::as_f64).unwrap_or(1.0));
                     attachment["waveform"] = json!(file.get("waveform").and_then(Value::as_str).and_then(waveform_in).unwrap_or_default());
                 }
-                body["attachments"] = json!([attachment]);
-                let form = reqwest::multipart::Form::new()
-                    .text("payload_json", body.to_string())
-                    .part("files[0]", reqwest::multipart::Part::bytes(bytes).file_name(name).mime_str(if voice { "audio/ogg" } else { &mime }).map_err(said)?);
-                (request.multipart(form), Some(size))
+                attachments.push(attachment);
+                parts.push(reqwest::multipart::Part::bytes(bytes).file_name(name).mime_str(if voice { "audio/ogg" } else { &mime }).map_err(said)?);
             }
+            body["attachments"] = json!(attachments);
+            let form = reqwest::multipart::Form::new().text("payload_json", body.to_string());
+            let form = parts.into_iter().enumerate().fold(form, |form, (n, part)| form.part(format!("files[{n}]"), part));
+            (request.multipart(form), first)
         };
         if what["again"].is_i64()
             && let Some(line) = self.sent_before(channel, me, &body, size, what).await?
@@ -315,7 +591,7 @@ impl Client {
         if !done.begin() {
             return Err(given_up());
         }
-        Ok(line_of(&send_once(request).await?, me))
+        Ok(self.line(&send_once(request).await?, me))
     }
 
     /// The message a first try became, if it arrived: the first of the person's since then that is like it (`Look`), as
@@ -339,7 +615,7 @@ impl Client {
             let mut all: Vec<&Value> = got.as_array().into_iter().flatten().collect();
             all.sort_by_key(|m| number(m));
             for m in &all {
-                let line = line_of(m, me);
+                let line = self.line(m, me);
                 // Where Discord says the id a message was sent with, that says it all.
                 match m["nonce"].as_str() {
                     Some(nonce) if body["nonce"] == nonce => return Ok(Some(line)),
@@ -378,19 +654,23 @@ impl Client {
                 (_, Some(n)) => n.to_string(),
                 _ => continue,
             };
-            if emoji_of(e) != emoji {
+            if !super::same_emoji(&emoji_of(e), emoji) {
                 self.ask(self.http.delete(self.url(&format!("/channels/{channel}/messages/{id}/reactions/{}/@me", in_path(&named))))).await?;
             }
         }
         if !emoji.is_empty() {
-            self.ask(self.http.put(self.url(&format!("/channels/{channel}/messages/{id}/reactions/{}/@me", in_path(emoji))))).await?;
+            self.ask(self.http.put(self.url(&format!("/channels/{channel}/messages/{id}/reactions/{}/@me", emoji_at(emoji))))).await?;
         }
         Ok(())
     }
 
     /// A file at Discord's CDN, written where it is to be kept. Its address is signed by Discord; no token goes.
     async fn fetch_to(&self, url: &str, path: &str) -> Result<String> {
-        let got = self.http.get(url).send().await.map_err(said)?.error_for_status().map_err(said)?;
+        let got = self.http.get(url).send().await.map_err(said)?;
+        if got.status() == reqwest::StatusCode::NOT_FOUND {
+            return Err(Error::NotFound("It is no longer there on Discord.".into()));
+        }
+        let got = got.error_for_status().map_err(said)?;
         let mime = got.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("application/octet-stream").to_string();
         let bytes = got.bytes().await.map_err(said)?;
         if let Some(parent) = std::path::Path::new(path).parent() {
@@ -433,8 +713,9 @@ pub(super) async fn answer(client: &Client, shared: Option<&super::members::Shar
         "send" => Ok(json!({ "line": out(&client.send(what, me, done).await?) })),
         "history" => client.page(&chat, None, me).await,
         "download" => {
-            let m = raw()?;
-            let url = m["attachments"][0]["url"].as_str().or_else(|| m["embeds"].as_array().and_then(|e| e.iter().find(|e| e["type"] == "gifv")).and_then(|e| e["video"]["url"].as_str()));
+            let (whole, n) = (raw()?, what["part"].as_u64().unwrap_or(0) as usize);
+            let m = carried(&whole);
+            let url = m["attachments"][n]["url"].as_str().or_else(|| m["embeds"].as_array().and_then(|e| e.iter().find(|e| e["type"] == "gifv")).and_then(|e| e["video"]["url"].as_str()));
             let url = match (url, m["sticker_items"][0]["id"].as_str()) {
                 (Some(u), _) => u.to_string(),
                 (None, Some(s)) => format!("https://media.discordapp.net/stickers/{s}.{}", if m["sticker_items"][0]["format_type"].as_u64() == Some(4) { "gif" } else { "png" }),
@@ -444,9 +725,10 @@ pub(super) async fn answer(client: &Client, shared: Option<&super::members::Shar
         }
         // A smaller one, made by Discord's own proxy: a picture's, or a video's first frame.
         "thumb" => {
-            let m = raw()?;
-            let a = &m["attachments"][0];
-            let proxy = a["proxy_url"].as_str().or_else(|| m["embeds"].as_array().and_then(|e| e.iter().find(|e| e["type"] == "gifv")).and_then(|e| e["thumbnail"]["proxy_url"].as_str()));
+            let (whole, n) = (raw()?, what["part"].as_u64().unwrap_or(0) as usize);
+            let m = carried(&whole);
+            let a = &m["attachments"][n];
+            let proxy = a["proxy_url"].as_str().or_else(|| pictured(m).map(|(_, p)| p).filter(|p| client.proxied(p)));
             let url = match (proxy, m["sticker_items"][0]["id"].as_str()) {
                 (Some(p), _) => format!("{p}{}format=jpeg&width=480&height=480", if p.contains('?') { "&" } else { "?" }),
                 (None, Some(s)) => format!("https://media.discordapp.net/stickers/{s}.png?size=160"),
@@ -455,15 +737,96 @@ pub(super) async fn answer(client: &Client, shared: Option<&super::members::Shar
             Ok(json!({ "mime": client.fetch_to(&url, &text("path")).await? }))
         }
         "react" => client.react(&chat, &id, &text("emoji")).await.map(|_| json!({})),
-        "edit" => {
-            client.ask(client.http.patch(client.url(&format!("/channels/{chat}/messages/{id}"))).json(&json!({ "content": text("text") }))).await.map(|m| json!({ "line": out(&line_of(&m, me)) }))
-        }
+        "edit" => client
+            .ask(client.http.patch(client.url(&format!("/channels/{chat}/messages/{id}"))).json(&json!({ "content": text("text"), "allowed_mentions": Client::naming(what) })))
+            .await
+            .map(|m| json!({ "line": out(&client.line(&m, me)) })),
         "delete" => client.ask(client.http.delete(client.url(&format!("/channels/{chat}/messages/{id}")))).await.map(|_| json!({})),
         // Read up to the newest: on the person's other devices too, as Discord's own app does.
         "read" => client.ask(client.http.post(client.url(&format!("/channels/{chat}/messages/{id}/ack"))).json(&json!({ "token": null }))).await.map(|_| json!({})),
+        "unread" => client.ask(client.http.post(client.url(&format!("/channels/{chat}/messages/{id}/ack"))).json(&json!({ "manual": true }))).await.map(|_| json!({})),
+        // Several channels at once, 100 at a time as Discord takes them. The newest of each is what Demido kept, or a newer
+        // one that Discord named when the account connected.
+        "server_read" => {
+            let newest: Vec<Value> = what["chats"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|c| {
+                    let channel = c["channel_id"].as_str()?;
+                    let kept = c["message_id"].as_str().and_then(|m| m.parse::<u64>().ok());
+                    let upto = kept.max(shared.and_then(|s| s.newest(channel)))?;
+                    Some(json!({ "channel_id": channel, "message_id": upto.to_string(), "read_state_type": 0 }))
+                })
+                .collect();
+            for part in newest.chunks(100) {
+                client.ask(client.http.post(client.url("/read-states/ack-bulk")).json(&json!({ "read_states": part }))).await?;
+            }
+            Ok(json!({}))
+        }
         "typing" if what["state"] == "typing" => client.ask(client.http.post(client.url(&format!("/channels/{chat}/typing")))).await.map(|_| json!({})),
         "typing" => Ok(json!({})),
         "older" => client.page(&chat, Some(&id), me).await,
+        "around" => client.beside(&chat, "around", &id, me).await,
+        "newer" => client.beside(&chat, "after", &id, me).await,
+        // The messages around a moment: an id begins with its time.
+        "at" => {
+            let mut got = client.beside(&chat, "around", &id_at(what["at"].as_i64().unwrap_or(0)).to_string(), me).await?;
+            got["around"] = json!(true);
+            Ok(got)
+        }
+        "find" => client.find(what, me).await,
+        "posts" => {
+            let mut got = client.posts(what, me).await?;
+            for post in got["posts"].as_array_mut().into_iter().flatten() {
+                post["chat"] = shared.and_then(|s| s.learnt(&post["channel"], post["joined"] == true, me)).unwrap_or_default();
+            }
+            Ok(got)
+        }
+        // A post of a forum, with its first message; or a thread, on a message or on none.
+        "post_new" => {
+            let body = json!({ "name": text("name"), "auto_archive_duration": 4320, "applied_tags": what["tags"], "message": { "content": text("text"), "allowed_mentions": Client::naming(what) } });
+            let made = client.made(client.http.post(client.url(&format!("/channels/{chat}/threads"))).json(&body), done).await?;
+            Ok(json!({ "chat": shared.and_then(|s| s.learnt(&made, true, me)) }))
+        }
+        "thread_new" => {
+            let (path, body) = match id.as_str() {
+                "" => (format!("/channels/{chat}/threads"), json!({ "name": text("name"), "auto_archive_duration": 4320, "type": 11 })),
+                on => (format!("/channels/{chat}/messages/{on}/threads"), json!({ "name": text("name"), "auto_archive_duration": 4320 })),
+            };
+            let made = client.made(client.http.post(client.url(&path)).json(&body), done).await?;
+            Ok(json!({ "chat": shared.and_then(|s| s.learnt(&made, true, me)) }))
+        }
+        "thread_join" => {
+            let url = client.url(&format!("/channels/{chat}/thread-members/@me"));
+            client.ask(if what["on"] == true { client.http.put(url) } else { client.http.delete(url) }).await.map(|_| json!({}))
+        }
+        // Muted for a time, or until the person says otherwise, on all their devices: a chat, or a whole server.
+        "chat_set" | "server_set" => {
+            let until = what["muted_until"].as_i64().unwrap_or(0);
+            let config = (until > 0).then(|| {
+                let end = jiff::Timestamp::from_millisecond(until).map(|t| t.to_string()).unwrap_or_default();
+                json!({ "end_time": end, "selected_time_window": ((until - crate::now_ms()) / 1000).max(0) })
+            });
+            let config = config.unwrap_or_else(|| json!({ "end_time": null, "selected_time_window": -1 }));
+            let muted = json!({ "muted": until != 0, "mute_config": if until == 0 { Value::Null } else { config } });
+            let server = what["server"].as_str().unwrap_or("@me");
+            let body = if what["do"] == "server_set" { muted } else { json!({ "channel_overrides": { (chat.as_str()): muted } }) };
+            client.ask(client.http.patch(client.url(&format!("/users/@me/guilds/{server}/settings"))).json(&body)).await.map(|_| json!({}))
+        }
+        "vote" => {
+            let picked: Vec<u64> = what["options"].as_array().into_iter().flatten().filter_map(|o| o.as_str()?.parse().ok()).collect();
+            client.ask(client.http.put(client.url(&format!("/channels/{chat}/polls/{id}/answers/@me"))).json(&json!({ "answer_ids": picked }))).await?;
+            client.message(&chat, &id).await.map(|m| json!({ "line": out(&client.line(&m, me)) }))
+        }
+        // A server's own emoji, by its number, from where Discord keeps them all.
+        "emoji" => {
+            if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(Error::Invalid("This is not an emoji of Discord's.".into()));
+            }
+            let mime = client.fetch_to(&format!("{}/emojis/{id}.webp?size=96{}", client.pictures(), if what["moving"] == true { "&animated=true" } else { "" }), &text("path")).await?;
+            Ok(json!({ "mime": mime }))
+        }
         // GIFs as Discord's own app searches them (Tenor's, through Discord; DECISIONS G40), or what is trending
         // when nothing is searched. Each is sent as its link, which Discord shows as the GIF.
         "gif_search" => {
@@ -484,21 +847,30 @@ pub(super) async fn answer(client: &Client, shared: Option<&super::members::Shar
         }
         "pinned" => {
             let got = client.ask(client.http.get(client.url(&format!("/channels/{chat}/pins")))).await?;
-            Ok(json!({ "lines": got.as_array().into_iter().flatten().map(|m| out(&line_of(m, me))).collect::<Vec<_>>() }))
+            Ok(json!({ "lines": client.lines(&got, me) }))
         }
         // A person's picture (or a group's), written where it is kept.
         "picture" => {
             let path = text("path");
+            // A server's, by its id and its picture's name.
+            if let Some((server, icon)) = id.strip_prefix("server:").and_then(|s| s.split_once(':')) {
+                let plain = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+                if !plain(server) || !plain(icon) {
+                    return Ok(json!({}));
+                }
+                client.fetch_to(&format!("{}/icons/{server}/{icon}.png?size=128", client.pictures()), &path).await?;
+                return Ok(json!({ "saved": true }));
+            }
             if let Ok(channel) = client.ask(client.http.get(client.url(&format!("/channels/{id}")))).await
                 && channel["type"].as_u64() == Some(3)
             {
                 let Some(icon) = channel["icon"].as_str() else { return Ok(json!({})) };
-                client.fetch_to(&format!("https://cdn.discordapp.com/channel-icons/{id}/{icon}.png?size=128"), &path).await?;
+                client.fetch_to(&format!("{}/channel-icons/{id}/{icon}.png?size=128", client.pictures()), &path).await?;
                 return Ok(json!({ "saved": true }));
             }
             let user = client.person_of(&id).await?;
             let (Some(uid), Some(avatar)) = (user["id"].as_str(), user["avatar"].as_str()) else { return Ok(json!({})) };
-            client.fetch_to(&format!("https://cdn.discordapp.com/avatars/{uid}/{avatar}.png?size=128"), &path).await?;
+            client.fetch_to(&format!("{}/avatars/{uid}/{avatar}.png?size=128", client.pictures()), &path).await?;
             Ok(json!({ "saved": true }))
         }
         "info" => {
@@ -512,7 +884,35 @@ pub(super) async fn answer(client: &Client, shared: Option<&super::members::Shar
             Some(shared) => shared.members(&chat, me, what["q"].as_str().unwrap_or_default(), what["after"].as_str()).await,
             None => Err(Error::Net("Discord is not connected now.".into())),
         },
+        // Whom a message in a server may name: people by the start of a name, then its roles.
+        "people" => match shared {
+            Some(shared) => shared.people(&chat, me, what["q"].as_str().unwrap_or_default()).await,
+            None => Err(Error::Net("Discord is not connected now.".into())),
+        },
         // A direct message with someone, opened (or the one there is): Discord's own `POST /users/@me/channels`.
+        "friends" => Ok(json!({ "friends": shared.and_then(super::members::Shared::friends) })),
+        "befriend" | "block" => {
+            let at = client.url(&format!("/users/@me/relationships/{id}"));
+            let kind = match (what["do"] == "block", what["blocked"] == true || what["yes"] == true) {
+                (_, false) => None,
+                (true, true) => Some(2),
+                (false, true) => Some(1),
+            };
+            match kind {
+                None => client.ask(client.http.delete(at)).await?,
+                // Said to no kind: it is the answer to the one who asked.
+                Some(1) => client.ask(client.http.put(at).json(&json!({}))).await?,
+                Some(kind) => client.ask(client.http.put(at).json(&json!({ "type": kind }))).await?,
+            };
+            // Discord says it on the Gateway too, in its own time.
+            if let Some(shared) = shared {
+                match kind {
+                    None => shared.friend_was(&id),
+                    Some(kind) => shared.friend_is(&json!({ "id": id, "type": kind })),
+                }
+            }
+            Ok(json!({}))
+        }
         "open_direct" => {
             let c = client.ask(client.http.post(client.url("/users/@me/channels")).json(&json!({ "recipients": [id] }))).await?;
             let chat = chats_of(&json!({ "private_channels": [c] })).into_iter().next().ok_or_else(|| Error::Net("Discord opened no chat.".into()))?;
@@ -522,52 +922,90 @@ pub(super) async fn answer(client: &Client, shared: Option<&super::members::Shar
     }
 }
 
-/// The chats READY gives: direct messages and groups with their people, and each server's text channels. Both
-/// shapes are read: people on the chat (`recipients`) or by their ids beside a list of `users`.
+/// How far something was read, as Discord counts it: up to which message, and how many there are to look at.
+struct Read {
+    last: Option<String>,
+    count: i64,
+}
+
+/// What READY says was read, by the chat. A list, or a list in an object, by what the client says it can take.
+fn read_in(ready: &Value) -> HashMap<String, Read> {
+    let states = ready["read_state"].as_array().or_else(|| ready["read_state"]["entries"].as_array());
+    states
+        .into_iter()
+        .flatten()
+        // Other kinds are of a server's events and the like, whose ids are no chat's.
+        .filter(|r| r["read_state_type"].as_u64().unwrap_or(0) == 0)
+        .filter_map(|r| {
+            let last = &r["last_message_id"];
+            let last = last.as_str().map(str::to_string).or_else(|| last.as_u64().map(|n| n.to_string()));
+            Some((r["id"].as_str()?.to_string(), Read { last, count: r["mention_count"].as_i64().unwrap_or(0) }))
+        })
+        .collect()
+}
+
+fn is_newer(id: &str, than: &str) -> bool {
+    id.parse::<u64>().unwrap_or(0) > than.parse::<u64>().unwrap_or(0)
+}
+
+/// The person's own chats READY gives: direct messages and groups with their people. Both shapes are read: people on
+/// the chat (`recipients`) or by their ids beside a list of `users`. With what is unread in each, as Discord counts it.
 pub(crate) fn chats_of(ready: &Value) -> Vec<NewChat> {
     let users: HashMap<&str, String> = ready["users"].as_array().into_iter().flatten().filter_map(|u| Some((u["id"].as_str()?, name_of(u)))).collect();
+    let read = read_in(ready);
+    let settings = ready["user_guild_settings"].as_array().or_else(|| ready["user_guild_settings"]["entries"].as_array());
+    let muted: HashMap<String, i64> = settings.and_then(|s| s.iter().find(|s| s["guild_id"].is_null())).map(super::servers::own_mutes).unwrap_or_default().into_iter().collect();
     let mut out = Vec::new();
     for c in ready["private_channels"].as_array().into_iter().flatten() {
         let Some(id) = c["id"].as_str() else { continue };
-        let people: Vec<String> = match c["recipients"].as_array() {
-            Some(r) => r.iter().map(name_of).collect(),
-            None => c["recipient_ids"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|i| users.get(i).cloned().unwrap_or_else(|| i.to_string())).collect(),
+        let people: Vec<(String, String)> = match c["recipients"].as_array() {
+            Some(r) => r.iter().map(|u| (u["id"].as_str().unwrap_or_default().to_string(), name_of(u))).collect(),
+            None => c["recipient_ids"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|i| (i.to_string(), users.get(i).cloned().unwrap_or_else(|| i.to_string()))).collect(),
         };
         let named = c["name"].as_str().filter(|n| !n.is_empty()).map(str::to_string);
         let group = c["type"].as_u64() == Some(3);
-        out.push(NewChat { id: id.into(), name: named.unwrap_or_else(|| people.join(", ")), kind: if group { "group" } else { "direct" }.into(), ..NewChat::default() });
-    }
-    for g in ready["guilds"].as_array().into_iter().flatten() {
-        let place = g["name"].as_str().or_else(|| g.pointer("/properties/name").and_then(Value::as_str)).unwrap_or("A server").to_string();
-        out.extend(g["threads"].as_array().into_iter().flatten().filter_map(|t| channel_of(t, Some(&place))));
-        // Text and announcement channels; voice and stage channels too (G37), with who is in each now. Their own
-        // chat is a channel's like any other.
-        let mut channels: Vec<&Value> = g["channels"].as_array().into_iter().flatten().filter(|c| matches!(c["type"].as_u64(), Some(0 | 5 | 2 | 13))).collect();
-        channels.sort_by_key(|c| (matches!(c["type"].as_u64(), Some(2 | 13)), c["position"].as_i64().unwrap_or(0)));
-        let in_voice = voice_of(g, &users);
-        for c in channels {
-            let Some(mut chat) = channel_of(c, Some(&place)) else { continue };
-            if chat.kind == "voice" {
-                let here: Vec<Value> = in_voice.iter().filter(|(_, (channel, _))| *channel == chat.id).map(|(who, (_, name))| json!({ "id": who, "name": name })).collect();
-                chat.members = Some(json!(here));
-            }
-            out.push(chat);
-        }
+        let last = c["last_message_id"].as_str();
+        // Those of a muted chat are not counted by Discord: they are when the chat is read.
+        let unread = match (read.get(id), last) {
+            (Some(r), Some(last)) if r.last.as_deref().is_some_and(|r| !is_newer(last, r)) => Some(0),
+            (Some(r), _) if r.count > 0 => Some(r.count),
+            _ => None,
+        };
+        out.push(NewChat {
+            id: id.into(),
+            name: named.unwrap_or_else(|| people.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", ")),
+            kind: if group { "group" } else { "direct" }.into(),
+            unread,
+            newest: last.filter(|_| unread.is_some()).map(time_of),
+            read_to: read.get(id).and_then(|r| r.last.clone()),
+            muted_until: settings.is_some().then(|| muted.get(id).copied().unwrap_or(0)),
+            members: group.then(|| people.iter().map(|(id, name)| json!({ "id": id, "name": name })).collect()),
+            extra: (!group).then(|| people.first().map(|(who, _)| json!({ "with": who }))).flatten(),
+            ..NewChat::default()
+        });
     }
     out
 }
 
-/// A server's channel, or a thread in one, as a chat: `None` for what holds no messages (a category, a forum's list).
-fn channel_of(c: &Value, place: Option<&str>) -> Option<NewChat> {
-    let (id, name) = (c["id"].as_str()?, c["name"].as_str().unwrap_or("channel"));
-    let (name, kind) = match c["type"].as_u64()? {
-        0 | 5 => (format!("#{name}"), "channel"),
-        2 | 13 => (name.to_string(), "voice"),
-        // A thread has a name of its own, in words.
-        10..=12 => (name.to_string(), "channel"),
-        _ => return None,
-    };
-    Some(NewChat { id: id.into(), name, kind: kind.into(), place: place.map(str::to_string), ..NewChat::default() })
+/// What is unread in a server's channels: Discord says that there is something, and how often it names the person.
+fn unread_in(chats: &mut [NewChat], ready: &Value) {
+    let read = read_in(ready);
+    let newest: HashMap<&str, &str> = ready["guilds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|g| ["channels", "threads"].into_iter().flat_map(|k| g[k].as_array().into_iter().flatten()))
+        .filter_map(|c| Some((c["id"].as_str()?, c["last_message_id"].as_str()?)))
+        .collect();
+    for chat in chats {
+        let (Some(read), Some(last)) = (read.get(&chat.id), newest.get(chat.id.as_str())) else { continue };
+        let new = read.last.as_deref().is_none_or(|r| is_newer(last, r));
+        chat.newest = Some(time_of(last));
+        chat.read_to = read.last.clone();
+        chat.some = new;
+        chat.unread = (!new).then_some(0);
+        chat.mentions = Some(if new { read.count } else { 0 });
+    }
 }
 
 /// Who is in a server's voice channels now, as READY gives it: each person's channel and name.
@@ -590,25 +1028,18 @@ fn voice_of(guild: &Value, users: &HashMap<&str, String>) -> HashMap<String, (St
 /// came there while Demido was away is read now. (A server's channels are read when they are opened: there may be
 /// thousands of messages in them.)
 fn newest_of(ready: &Value) -> Vec<Newest> {
-    // A list, or a list in an object, by what the client says it can take.
-    let states = ready["read_state"].as_array().or_else(|| ready["read_state"]["entries"].as_array());
-    let read: HashMap<&str, String> = states
-        .into_iter()
-        .flatten()
-        .filter_map(|r| {
-            let last = &r["last_message_id"];
-            Some((r["id"].as_str()?, last.as_str().map(str::to_string).or_else(|| last.as_u64().map(|n| n.to_string()))?))
-        })
-        .collect();
+    let read = read_in(ready);
     let newest = |c: &Value, own: bool| {
         let (chat, id) = (c["id"].as_str()?.to_string(), c["last_message_id"].as_str()?.to_string());
         // Where Discord does not say how far it was read, it is taken for read.
-        let read = own.then(|| read.get(chat.as_str()).cloned().unwrap_or_else(|| id.clone()));
-        Some(Newest { mark: Mark { at: time_of(&id), id }, chat, given: false, read })
+        let state = read.get(&chat).filter(|_| own);
+        let read = own.then(|| state.and_then(|r| r.last.clone()).unwrap_or_else(|| id.clone()));
+        Some(Newest { mark: Mark { at: time_of(&id), id }, chat, given: false, read, counted: state.is_some_and(|r| r.count > 0) })
     };
     let own = ready["private_channels"].as_array().into_iter().flatten().filter_map(|c| newest(c, true));
     let servers = ready["guilds"].as_array().into_iter().flatten().flat_map(|g| ["channels", "threads"].into_iter().flat_map(|k| g[k].as_array().into_iter().flatten()));
-    own.chain(servers.filter_map(|c| newest(c, false))).collect()
+    // A forum's newest is a post of its own, not a message in it.
+    own.chain(servers.filter(|c| !matches!(c["type"].as_u64(), Some(15 | 16))).filter_map(|c| newest(c, false))).collect()
 }
 
 /// What a connection to the Gateway leaves to the next: its session, and what it told of the servers and of who is in
@@ -621,7 +1052,7 @@ pub struct Before {
 }
 
 /// The person's account on Discord: what the Gateway tells, kept, until the connection ends. Of the window's orders only
-/// the member lists come here, whose answers come by the Gateway; the others are done by REST (`Linked::place`).
+/// those that need what the Gateway told come here; the others are done by REST (`Linked::place_until`).
 pub async fn run(gateway: String, client: Client, before: Before, me: String, to: mpsc::Sender<Heard>, mut orders: mpsc::Receiver<Order>) -> Result<()> {
     let (shared, ops) = super::members::Shared::new(&before.servers);
     let listening = listen(gateway, client.clone(), shared.clone(), ops, before, me.clone(), to);
@@ -670,6 +1101,14 @@ async fn listen(gateway: String, client: Client, shared: super::members::Shared,
     let identify = json!({ "op": 2, "d": { "token": client.token, "capabilities": 0, "properties": { "os": std::env::consts::OS, "browser": "Demido Studio", "device": "" }, "presence": { "status": "unknown", "since": 0, "activities": [], "afk": false }, "compress": false } });
     let mut gateway = Gateway::open(&gateway, &client.token, identify, before.session.clone()).await?.taking(ops);
     let mut connected = false;
+    // The servers' chats, with who is in their voice channels now.
+    let seated = |mut chats: Vec<NewChat>, in_voice: &HashMap<String, (String, String)>| {
+        for chat in chats.iter_mut().filter(|c| c.kind == "voice") {
+            let here: Vec<Value> = in_voice.iter().filter(|(_, (channel, _))| *channel == chat.id).map(|(who, (_, name))| json!({ "id": who, "name": name })).collect();
+            chat.members = Some(json!(here));
+        }
+        chats
+    };
     loop {
         let (name, d) = gateway.next().await?;
         // Taken in: signed in anew, or gone on with where the last connection broke.
@@ -682,23 +1121,55 @@ async fn listen(gateway: String, client: Client, shared: super::members::Shared,
                 let users: HashMap<&str, String> = d["users"].as_array().into_iter().flatten().filter_map(|u| Some((u["id"].as_str()?, name_of(u)))).collect();
                 *before.in_voice.lock().unwrap_or_else(|e| e.into_inner()) = d["guilds"].as_array().into_iter().flatten().flat_map(|g| voice_of(g, &users)).collect();
                 shared.ready(&d, &me);
-                vec![Heard::Chats(chats_of(&d)), Heard::Newest(newest_of(&d))]
+                let all = shared.all(&me);
+                let mut chats = seated(all.chats, &before.in_voice.lock().unwrap_or_else(|e| e.into_inner()));
+                unread_in(&mut chats, &d);
+                let mut heard = vec![Heard::Places { places: all.places, whole: true }, Heard::Chats([chats_of(&d), chats].concat())];
+                heard.extend(shared.channels().into_iter().map(|(server, all)| Heard::Channels { server, all }));
+                heard.push(Heard::Newest(newest_of(&d)));
+                heard.push(Heard::Friends);
+                heard
             }
             "VOICE_STATE_UPDATE" if d["guild_id"].is_string() => vec![Heard::Chats(moved(&d, &mut before.in_voice.lock().unwrap_or_else(|e| e.into_inner())))],
+            "RELATIONSHIP_ADD" | "RELATIONSHIP_UPDATE" => {
+                shared.friend_is(&d);
+                vec![Heard::Friends]
+            }
+            "RELATIONSHIP_REMOVE" => {
+                shared.friend_was(&s("id"));
+                vec![Heard::Friends]
+            }
             "GUILD_MEMBERS_CHUNK" => {
                 shared.chunk(&d);
                 Vec::new()
             }
             "MESSAGE_CREATE" => {
-                let line = line_of(&d, &me);
+                let mut line = line_of(&d, &me, &shared.my_roles());
                 if let (Some(g), Some(who)) = (d["guild_id"].as_str(), d["author"]["id"].as_str()) {
                     shared.saw(g, who);
+                    // What the person asked Discord not to count: it is still shown as naming them.
+                    let (everyone, roles) = shared.left_out(g);
+                    let roles_of = shared.my_roles();
+                    let by_name = d["mentions"].as_array().is_some_and(|m| m.iter().any(|u| u["id"] == me.as_str()));
+                    let by_role = d["mention_roles"].as_array().is_some_and(|m| m.iter().filter_map(Value::as_str).any(|r| roles_of.contains(r)));
+                    if !by_name
+                        && (everyone || d["mention_everyone"] != true)
+                        && (roles || !by_role)
+                        && let Some(e) = line.extra.as_mut().filter(|e| e["for_me"] == true)
+                    {
+                        e["for_me"] = json!("quietly");
+                    }
                 }
                 // One Demido sent: known by the id it was sent with, also when its answer never came.
                 let settled = d["nonce"].as_str().filter(|_| line.mine).map(|sid| Heard::Settled { sid: sid.into(), chat: line.chat.clone(), id: line.id.clone() });
                 // A new direct message from someone not in the list yet: named after them. A server's channel is not: it
                 // is known by its own name, or by none.
                 let direct = d["guild_id"].is_null();
+                if direct {
+                    shared.own(&line.chat);
+                }
+                // Writing in a chat reads it, at Discord.
+                let mine = line.mine.then(|| Heard::ReadElsewhere { chat: line.chat.clone(), upto: super::ReadTo::Message(line.id.clone()) });
                 let chat = NewChat {
                     id: line.chat.clone(),
                     name: if line.mine || !direct { String::new() } else { line.from_name.clone() },
@@ -707,14 +1178,16 @@ async fn listen(gateway: String, client: Client, shared: super::members::Shared,
                     weak: true,
                     ..NewChat::default()
                 };
-                [Some(Heard::Said { chat, line: Box::new(line), count: true }), settled].into_iter().flatten().collect()
+                [Some(Heard::Said { chat, line: Box::new(line), count: true }), settled, mine].into_iter().flatten().collect()
             }
             // Changed words (marked so), or only what Discord added to it (a link's preview): not marked.
             "MESSAGE_UPDATE" if d["author"].is_object() => {
-                let line = line_of(&d, &me);
+                let line = line_of(&d, &me, &shared.my_roles());
                 let mut said = Vec::new();
                 if line.edited {
-                    said.push(Heard::Edit { chat: line.chat.clone(), id: line.id.clone(), text: line.text.clone() });
+                    // What the new words do not have any more goes with the old ones.
+                    let gone = json!({ "for_me": null, "mentions": null, "names": null, "cards": null, "link": null });
+                    said.push(Heard::Edit { chat: line.chat.clone(), id: line.id.clone(), text: line.text.clone(), extra: Some(gone) });
                 }
                 said.push(Heard::Changed { chat: line.chat, id: line.id, media: line.media, extra: line.extra });
                 said
@@ -725,7 +1198,9 @@ async fn listen(gateway: String, client: Client, shared: super::members::Shared,
                 vec![reacted(&name, &d, &me)]
             }
             "TYPING_START" if s("user_id") != me => vec![Heard::Typing { chat: s("channel_id"), from_id: s("user_id"), state: "typing".into() }],
-            // Read on another of the person's devices, up to a message.
+            // Marked unread on another of the person's devices, from after a message on.
+            "MESSAGE_ACK" if d["manual"] == true => vec![Heard::UnreadAfter { chat: s("channel_id"), id: s("message_id") }],
+            // Read there, up to a message.
             "MESSAGE_ACK" => vec![Heard::ReadElsewhere { chat: s("channel_id"), upto: d["message_id"].as_str().map_or(super::ReadTo::All, |m| super::ReadTo::Message(m.into())) }],
             "PRESENCE_UPDATE" => match d["user"]["id"].as_str() {
                 Some(who) => {
@@ -734,20 +1209,68 @@ async fn listen(gateway: String, client: Client, shared: super::members::Shared,
                 }
                 None => Vec::new(),
             },
-            "CHANNEL_CREATE" if d["guild_id"].is_null() => vec![Heard::Chats(chats_of(&json!({ "private_channels": [d.clone()] })))],
-            // A channel or a thread made, or named anew.
-            "CHANNEL_CREATE" | "CHANNEL_UPDATE" | "THREAD_CREATE" | "THREAD_UPDATE" => {
-                channel_of(&d, d["guild_id"].as_str().and_then(|g| shared.place(g)).as_deref()).map(|c| Heard::Chats(vec![c])).into_iter().collect()
+            "CHANNEL_CREATE" | "CHANNEL_UPDATE" if d["guild_id"].is_null() => {
+                shared.own(&s("id"));
+                vec![Heard::Chats(chats_of(&json!({ "private_channels": [d.clone()] })))]
             }
             // A server the person joined on another device, or one Discord could not reach when the account connected.
             "GUILD_CREATE" => {
                 let one = json!({ "guilds": [d.clone()] });
                 before.in_voice.lock().unwrap_or_else(|e| e.into_inner()).extend(voice_of(&d, &HashMap::new()));
                 shared.joined(&one, &me);
-                vec![Heard::Chats(chats_of(&one)), Heard::Newest(newest_of(&one))]
+                let now = shared.worked_out(&s("id"), &me);
+                let chats = seated(now.chats, &before.in_voice.lock().unwrap_or_else(|e| e.into_inner()));
+                vec![Heard::Places { places: now.places, whole: false }, Heard::Chats(chats), Heard::Newest(newest_of(&one))]
             }
-            _ => Vec::new(),
+            // One Discord cannot reach for a while is still theirs.
+            "GUILD_DELETE" if d["unavailable"] == true => Vec::new(),
+            "GUILD_DELETE" => {
+                shared.left(&s("id"));
+                vec![Heard::PlaceGone(s("id"))]
+            }
+            "CHANNEL_DELETE" | "THREAD_DELETE" => {
+                let mut heard = vec![Heard::ChatGone(s("id"))];
+                if let Some(server) = shared.take(&name, &d, &me) {
+                    heard.push(Heard::Places { places: shared.worked_out(&server, &me).places, whole: false });
+                }
+                heard
+            }
+            // Discord does not send everything written in a big server: it says now and then where there is something new.
+            "CHANNEL_UNREAD_UPDATE" => {
+                let new: Vec<(&str, &str)> = d["channel_unread_updates"].as_array().into_iter().flatten().filter_map(|c| Some((c["id"].as_str()?, c["last_message_id"].as_str()?))).collect();
+                let of = |id: &str| shared.chat(id, &me).filter(|c| c.kind != "forum");
+                let newest = new
+                    .iter()
+                    .filter(|(id, _)| of(id).is_some())
+                    .map(|(chat, id)| Newest { mark: Mark { at: time_of(id), id: (*id).into() }, chat: (*chat).into(), given: false, read: None, counted: true })
+                    .collect();
+                let chats = new.iter().filter_map(|(id, last)| shared.chat(id, &me).map(|c| NewChat { some: true, newest: Some(time_of(last)), ..c })).collect();
+                vec![Heard::Chats(chats), Heard::Newest(newest)]
+            }
+            // The person's own chats muted, on another device.
+            "USER_GUILD_SETTINGS_UPDATE" if d["guild_id"].is_null() => {
+                let muted = super::servers::own_mutes(&d).into_iter().filter(|(id, _)| shared.is_own(id)).map(|(id, until)| NewChat { id, muted_until: Some(until), ..NewChat::default() });
+                vec![Heard::Chats(muted.collect())]
+            }
+            "USER_SETTINGS_UPDATE" => {
+                shared.take(&name, &d, &me);
+                vec![Heard::Places { places: shared.all(&me).places, whole: false }]
+            }
+            // Someone voted, or took it back: the message says how many now.
+            "MESSAGE_POLL_VOTE_ADD" | "MESSAGE_POLL_VOTE_REMOVE" => {
+                vec![Heard::Voted { chat: s("channel_id"), id: s("message_id"), option: d["answer_id"].to_string(), mine: s("user_id") == me, on: name.ends_with("ADD") }]
+            }
+            // Anything else of a server: a channel or a thread made or named anew, its roles, its emoji, what was muted.
+            _ => match shared.take(&name, &d, &me) {
+                Some(server) => {
+                    let now = shared.worked_out(&server, &me);
+                    let chats = seated(now.chats, &before.in_voice.lock().unwrap_or_else(|e| e.into_inner()));
+                    vec![Heard::Places { places: now.places, whole: false }, Heard::Chats(chats)]
+                }
+                None => Vec::new(),
+            },
         };
+        let heard = heard.into_iter().filter(|h| !matches!(h, Heard::Chats(c) if c.is_empty()) && !matches!(h, Heard::Places { places, whole: false } if places.is_empty()));
         for h in heard {
             if to.send(h).await.is_err() {
                 return Ok(());
@@ -796,27 +1319,58 @@ mod tests {
             "embeds": [{ "type": "link", "url": "https://example.org/marsh", "title": "The marsh", "provider": { "name": "Example" } }],
             "mentions": [{ "id": "7" }],
         });
-        let line = line_of(&m, "7");
+        let none = HashSet::new();
+        let line = line_of(&m, "7", &none);
         let media = line.media.unwrap();
         assert_eq!((media["kind"].as_str(), media["name"].as_str(), media["width"].as_u64()), (Some("image"), Some("heron.png"), Some(640)));
-        assert_eq!(line.text, "Look\n[and a file: notes.pdf]");
+        assert_eq!(line.text, "Look");
+        assert_eq!(line.extra.as_ref().unwrap()["more"][0]["name"], "notes.pdf", "its second file");
+        assert_eq!(line.extra.as_ref().unwrap()["for_me"], true, "it names the person");
         assert_eq!(line.quote.unwrap()["text"], "Tea?");
         assert_eq!(line.reactions.len(), 4);
         assert_eq!(line.reactions.iter().filter(|r| r["mine"] == true).count(), 1);
-        assert!(line.reactions.iter().any(|r| r["emoji"] == ":heron:"));
+        assert!(line.reactions.iter().any(|r| r["emoji"] == "<:heron:55>"));
         assert!(line.edited && !line.mine);
         assert_eq!(line.extra.as_ref().unwrap()["link"]["title"], "The marsh");
         assert!(line.raw.is_some());
 
+        // A bot's frame is shown whole, with where its title leads; its picture comes from Discord's own proxy alone.
+        let frame = |proxy: &str| {
+            json!({ "id": "15", "channel_id": "c", "content": "", "author": { "id": "9" }, "embeds": [
+            { "type": "link", "url": "https://example.org/a", "title": "A page" },
+            { "type": "rich", "title": "Water level", "description": "**0.42 m**", "url": "https://example.org/water", "image": { "url": "https://example.org/level.png", "proxy_url": proxy },
+              "fields": [{ "name": "Yesterday", "value": "0.47 m", "inline": true }, { "name": "Note", "value": "falling" }] },
+        ] })
+        };
+        let at_discord = "https://images-ext-1.discordapp.net/external/x/https/example.org/level.png";
+        let extra = line_of(&frame(at_discord), "7", &none).extra.unwrap();
+        let card = &extra["cards"][0];
+        assert_eq!((card["title"].as_str(), card["url"].as_str(), card["photo"].as_bool()), (Some("Water level"), Some("https://example.org/water"), Some(true)), "{extra}");
+        assert_eq!((card["fields"][0]["inline"].as_bool(), card["fields"][1]["inline"].as_bool()), (Some(true), Some(false)));
+        assert!(extra["link"]["title"] == "A page" && extra["link"].get("photo").is_none(), "{extra}");
+        let client = Client::new("https://discord.com/api/v10", "t");
+        assert!(client.proxied(at_discord));
+        for not in [
+            "https://example.org/level.png",
+            "https://evil.example/.discordapp.net/a",
+            "https://media.discordapp.net@evil.example/a",
+            "https://evil.example#.discordapp.net",
+            "http://media.discordapp.net/a",
+            "https://notdiscordapp.net/a",
+            "level.png",
+        ] {
+            assert!(!client.proxied(not), "{not}");
+        }
+
         // A voice message: its waveform drawn as the window draws one, 0 to 100.
         let voice = json!({ "id": "13", "channel_id": "dm-1", "flags": VOICE_MESSAGE, "author": { "id": "7" }, "content": "",
             "attachments": [{ "id": "v", "filename": "voice-message.ogg", "content_type": "audio/ogg", "duration_secs": 4.6, "waveform": base64::engine::general_purpose::STANDARD.encode([0u8, 255, 128]) }] });
-        let media = line_of(&voice, "7").media.unwrap();
+        let media = line_of(&voice, "7", &none).media.unwrap();
         assert_eq!((media["kind"].as_str(), media["seconds"].as_u64()), (Some("voice"), Some(5)));
         assert_eq!(base64::engine::general_purpose::STANDARD.decode(media["waveform"].as_str().unwrap()).unwrap(), [0, 100, 50]);
         assert_eq!(waveform_in(&base64::engine::general_purpose::STANDARD.encode([0u8, 100, 50])).map(|w| base64::engine::general_purpose::STANDARD.decode(w).unwrap()), Some(vec![0, 255, 127]));
         // Someone joining is said by Discord, not a message.
-        let joined = line_of(&json!({ "id": "14", "channel_id": "c", "type": 7, "content": "", "author": { "id": "9", "global_name": "Charles" } }), "7");
+        let joined = line_of(&json!({ "id": "14", "channel_id": "c", "type": 7, "content": "", "author": { "id": "9", "global_name": "Charles" } }), "7", &none);
         assert_eq!((joined.text.as_str(), joined.extra.unwrap()["service"].as_bool()), ("Charles joined", Some(true)));
     }
 }

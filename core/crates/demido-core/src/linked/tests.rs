@@ -274,9 +274,10 @@ async fn discord_rich_stand_in() -> (String, String, Arc<Mutex<Rich>>) {
                         .and_then(|p| p.split("\r\n--").next())
                         .and_then(|p| serde_json::from_str(p).ok())
                         .unwrap_or_default();
-                    let mut m = mine("31", payload["content"].as_str().unwrap_or_default());
+                    let several = payload["attachments"].as_array().is_some_and(|a| a.len() > 1);
+                    let mut m = mine(if several { "310" } else { "31" }, payload["content"].as_str().unwrap_or_default());
                     m["flags"] = payload["flags"].clone();
-                    m["attachments"] = json!([{ "id": "f1", "filename": payload["attachments"][0]["filename"], "size": 3, "url": "https://cdn.example/f", "content_type": if payload["flags"] == 8192 { "audio/ogg" } else { "application/pdf" } }]);
+                    m["attachments"] = payload["attachments"].as_array().into_iter().flatten().map(|a| json!({ "id": format!("f{}", a["id"]), "filename": a["filename"], "size": 3, "url": "https://cdn.example/f", "content_type": if payload["flags"] == 8192 { "audio/ogg" } else { "application/pdf" } })).collect();
                     axum::Json(m).into_response()
                 }
                 ("POST", ["channels", _, "messages"]) => {
@@ -380,6 +381,13 @@ async fn a_discord_account_does_what_whatsapp_and_telegram_do_files_replies_reac
     let file = more::OutFile { upload, kind: "document".into(), name: Some("notes.pdf".into()), mime: Some("application/pdf".into()), ..more::OutFile::default() };
     let sent = linked.send_full(&id, "dm-1", more::Outgoing { text: "Notes".into(), file: Some(file), ..more::Outgoing::default() }).await.unwrap();
     assert_eq!(sent.media.as_ref().unwrap()["name"], "notes.pdf");
+    // Several files in one message, as Discord's own app sends them.
+    let one = |upload: String, name: &str| more::OutFile { upload, kind: "document".into(), name: Some(name.into()), mime: Some("application/pdf".into()), ..more::OutFile::default() };
+    let (first, second) = (one(linked.upload(&id, b"one").await.unwrap(), "one.pdf"), one(linked.upload(&id, b"two").await.unwrap(), "two.pdf"));
+    let sent = linked.send_full(&id, "dm-1", more::Outgoing { text: "Both".into(), file: Some(first), more: vec![second], ..more::Outgoing::default() }).await.unwrap();
+    assert_eq!((sent.text.as_str(), sent.media.as_ref().unwrap()["name"].as_str(), sent.extra.as_ref().unwrap()["more"][0]["name"].as_str()), ("Both", Some("one.pdf"), Some("two.pdf")));
+    let form = asked("POST", "/channels/dm-1/messages").into_iter().find(|b| b.contains("two.pdf")).unwrap();
+    assert!(form.contains("files[0]") && form.contains("files[1]") && form.contains("one") && form.contains("two"));
     let upload = linked.upload(&id, b"ogg").await.unwrap();
     use base64::Engine;
     let wave = base64::engine::general_purpose::STANDARD.encode([0u8, 100]);
@@ -394,14 +402,14 @@ async fn a_discord_account_does_what_whatsapp_and_telegram_do_files_replies_reac
     linked.react(&id, "dm-1", "20", "❤️").await.unwrap();
     assert_eq!(asked("DELETE", "/channels/dm-1/messages/20/reactions/%F0%9F%91%8D/@me").len(), 1, "the earlier one goes");
     assert_eq!(asked("PUT", "/channels/dm-1/messages/20/reactions/%E2%9D%A4%EF%B8%8F/@me").len(), 1);
-    let changed = linked.edit(&id, "dm-1", "30", "A grey heron!").await.unwrap();
+    let changed = linked.edit(&id, "dm-1", "30", "A grey heron!", &[], &[]).await.unwrap();
     assert!(changed.edited && changed.text == "A grey heron!");
     assert!(asked("PATCH", "/channels/dm-1/messages/30")[0].contains("A grey heron!"));
     linked.delete(&id, "dm-1", "30").await.unwrap();
     assert_eq!(asked("DELETE", "/channels/dm-1/messages/30?").len(), 1);
     linked.typing(&id, "dm-1", "typing").await.unwrap();
     assert_eq!(asked("POST", "/channels/dm-1/typing").len(), 1);
-    linked.pin(&id, "dm-1", "20", true).await.unwrap();
+    linked.pin(&id, "dm-1", "20", true, None).await.unwrap();
     assert_eq!(asked("PUT", "/channels/dm-1/pins/20").len(), 1);
     assert_eq!(linked.pinned(&id, "dm-1").await.unwrap()[0].id, "20");
     linked.db.with(|c| c.execute("UPDATE linked_chats SET unread = 2 WHERE id = 'dm-1'", [])).unwrap();
@@ -487,22 +495,22 @@ async fn a_telegram_account_is_linked_with_its_code_and_password_and_then_reads_
     // unread there, then read in full.
     let unread = |chat: &str| linked.chats(&account.id).unwrap().into_iter().find(|c| c.id == chat).map(|c| (c.unread, c.marked)).unwrap();
     linked.db.with(|c| c.execute("UPDATE linked_chats SET unread = 5 WHERE id = '-200'", [])).unwrap();
-    linked.heard(&account.id, Heard::UnreadAtMost { chat: "-200".into(), unread: 2, marked: None, asked: None }).unwrap();
+    linked.heard(&account.id, Heard::UnreadAtMost { chat: "-200".into(), unread: 2, mentions: None, marked: None, asked: None }).unwrap();
     assert_eq!(unread("-200"), (2, false), "read in part on the phone");
-    linked.heard(&account.id, Heard::UnreadAtMost { chat: "-200".into(), unread: 7, marked: Some(false), asked: None }).unwrap();
+    linked.heard(&account.id, Heard::UnreadAtMost { chat: "-200".into(), unread: 7, mentions: None, marked: Some(false), asked: None }).unwrap();
     assert_eq!(unread("-200"), (2, false), "a count looked at again never raises one");
     linked.read(&account.id, "100").await.unwrap();
-    linked.heard(&account.id, Heard::UnreadAtMost { chat: "100".into(), unread: 3, marked: Some(false), asked: Some(crate::now_ms()) }).unwrap();
+    linked.heard(&account.id, Heard::UnreadAtMost { chat: "100".into(), unread: 3, mentions: None, marked: Some(false), asked: Some(crate::now_ms()) }).unwrap();
     assert_eq!(unread("100").0, 0, "a chat read in Demido stays read");
     // A message that came while the counts were being asked for is not counted read by them.
     linked.db.with(|c| c.execute("UPDATE linked_chats SET unread = 1, last_at = ?1 WHERE id = '100'", [crate::now_ms()])).unwrap();
-    linked.heard(&account.id, Heard::UnreadAtMost { chat: "100".into(), unread: 0, marked: Some(false), asked: Some(crate::now_ms() - 2_000) }).unwrap();
+    linked.heard(&account.id, Heard::UnreadAtMost { chat: "100".into(), unread: 0, mentions: None, marked: Some(false), asked: Some(crate::now_ms() - 2_000) }).unwrap();
     assert_eq!(unread("100").0, 1, "left for the next look");
     linked.heard(&account.id, Heard::MarkedIs { chat: "-200".into(), marked: true }).unwrap();
     assert_eq!(unread("-200"), (2, true), "marked unread on the phone, the count kept");
     linked.heard(&account.id, Heard::ReadElsewhere { chat: "-200".into(), upto: ReadTo::All }).unwrap();
     assert_eq!(unread("-200"), (0, false), "read in full on the phone");
-    linked.heard(&account.id, Heard::UnreadAtMost { chat: "-999".into(), unread: 0, marked: Some(true), asked: None }).unwrap();
+    linked.heard(&account.id, Heard::UnreadAtMost { chat: "-999".into(), unread: 0, mentions: None, marked: Some(true), asked: None }).unwrap();
     assert!(linked.chats(&account.id).unwrap().iter().all(|c| c.id != "-999"), "a chat Demido does not keep is not made");
 
     linked.unlink(&account.id).await.unwrap();
@@ -616,15 +624,15 @@ async fn a_whatsapp_account_is_linked_by_the_phone_through_the_helper_and_sends_
     assert_eq!(asked("read"), 1);
 
     // Edited and deleted, the person's own only.
-    let edited = linked.edit(&account.id, charles, &sent.id, "Yes!").await.unwrap();
+    let edited = linked.edit(&account.id, charles, &sent.id, "Yes!", &[], &[]).await.unwrap();
     assert!(edited.edited && edited.text == "Yes!");
-    assert!(linked.edit(&account.id, charles, "m1", "Mine now").await.unwrap_err().to_string().contains("your own"));
-    assert!(linked.edit(&account.id, charles, &sent.id, "fail").await.is_err(), "what WhatsApp refused is said");
+    assert!(linked.edit(&account.id, charles, "m1", "Mine now", &[], &[]).await.unwrap_err().to_string().contains("your own"));
+    assert!(linked.edit(&account.id, charles, &sent.id, "fail", &[], &[]).await.is_err(), "what WhatsApp refused is said");
     let deleted = linked.delete(&account.id, charles, &sent.id).await.unwrap();
     assert!(deleted.deleted && deleted.text.is_empty());
 
     // Archived; a group's members named as Demido knows them; a search; no picture.
-    linked.set_chat(&account.id, charles, None, Some(true), None, None).await.unwrap();
+    linked.set_chat(&account.id, charles, more::ChatChange { archived: Some(true), ..more::ChatChange::default() }).await.unwrap();
     assert!(linked.chats(&account.id).unwrap().iter().find(|c| c.id == charles).unwrap().archived);
     linked.info(&account.id, charles).await.unwrap();
     assert_eq!(linked.chats(&account.id).unwrap().iter().find(|c| c.id == charles).unwrap().kind, "direct", "a person is never made a group");
@@ -666,7 +674,8 @@ async fn a_whatsapp_account_is_linked_by_the_phone_through_the_helper_and_sends_
     // What was sent, found by kind, by who and by dates; saved into a session's folder (G43, IDEAS 68).
     let found = linked.find_for_model("", "voice", "", "charles", "", "").unwrap();
     assert!(found.contains("whatsapp:Charles [m2]") && found.contains("a voice message"), "{found}");
-    assert!(linked.find_for_model("Charles", "document", "", "", "", "").unwrap().starts_with("Nothing like that"));
+    assert!(linked.find_for_model("Charles", "document", "", "", "", "").unwrap().contains("menu.pdf"), "what the person sent is found too");
+    assert!(linked.find_for_model("Charles", "video", "", "", "", "").unwrap().starts_with("Nothing like that"));
     assert!(linked.find_for_model("", "voice", "", "", "2026-01", "").unwrap().starts_with("Nothing like that"), "not sent in that month");
     assert!(linked.find_for_model("", "voice", "", "", "1970-01", "").unwrap().contains("[m2]"));
     assert!(linked.find_for_model("", "", "", "", "October", "").is_err(), "a date it can read");
@@ -1061,7 +1070,7 @@ async fn whatsapps_big_file_is_served_as_the_helper_writes_it_and_its_polls_are_
     assert_eq!(linked.forward(&account.id, charles, &["l1".into()], &["15550003@s.whatsapp.net".into()], None).await.unwrap(), 1);
     assert!(linked.kept(&account.id, "15550003@s.whatsapp.net", None).unwrap().iter().any(|l| l.forwarded && l.mine));
     linked.star(&account.id, charles, "l1", true).await.unwrap();
-    assert_eq!(linked.starred(&account.id).unwrap().len(), 1);
+    assert_eq!(linked.starred(&account.id, None).unwrap().len(), 1);
     linked.delete_for_me(&account.id, charles, "k1").await.unwrap();
     assert!(linked.one(&account.id, charles, "k1").is_err(), "gone for the person");
     assert_eq!(linked.start_chat(&account.id, "+1 555 0007").await.unwrap().id, "15550007@s.whatsapp.net");
@@ -1489,3 +1498,5 @@ fn whatsapps_reads_and_marks_from_the_phone_are_heard() {
 
 /// What goes wrong between Demido and the services, played one by one.
 mod faults;
+mod rest;
+mod servers;

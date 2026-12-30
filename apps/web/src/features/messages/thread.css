@@ -32,6 +32,8 @@
   .wa__day, .wa__service { display: flex; justify-content: center; margin-block: var(--d-space-16) var(--d-space-6); color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); text-align: center; }
   .wa__service { margin-block: var(--d-space-8); }
   .wa__service span { max-width: 80%; overflow-wrap: anywhere; }
+  .wa__folded { display: inline-flex; gap: var(--d-space-8); padding: var(--d-space-4) var(--d-space-8); border: 0; border-radius: var(--d-radius-sm); background: none; color: inherit; font: inherit; cursor: pointer; }
+  .wa__folded > span { max-width: none; color: var(--d-color-text-secondary); text-decoration: underline; text-underline-offset: 0.2em; }
   .wa__unread-sep { display: flex; align-items: center; gap: var(--d-space-12); margin-block: var(--d-space-12); color: var(--chat-tone); font-size: var(--d-type-caption-size); font-weight: var(--d-font-weight-medium); }
   .wa__unread-sep::before, .wa__unread-sep::after { content: ""; flex: 1; height: 1px; background: color-mix(in oklab, var(--chat-tone) 40%, transparent); }
 
@@ -108,6 +110,16 @@
   .wa__button { flex: 1 1 0; min-width: 0; min-height: 2rem; padding: var(--d-space-4) var(--d-space-10); overflow: hidden; border: 0; border-radius: var(--d-radius-md); background: var(--d-color-fill-control); color: var(--d-color-text-primary); font: inherit; font-size: var(--d-type-caption-size); font-weight: var(--d-font-weight-medium); text-overflow: ellipsis; white-space: nowrap; cursor: pointer; transition: background-color var(--d-duration-fast) var(--d-ease-standard), transform var(--d-duration-instant) var(--d-ease-out); }
   .wa__button:active { transform: scale(0.98); }
   .wa__button:disabled { opacity: var(--d-opacity-disabled); cursor: default; }
+  .wa__thread-name { max-width: 18rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .wa__framed { display: grid; gap: var(--d-space-4); width: fit-content; max-width: min(32rem, 100%); padding: var(--d-space-8) var(--d-space-12); border-inline-start: 3px solid var(--d-color-border-strong); border-radius: var(--d-radius-sm); background: var(--d-color-fill-control); overflow-wrap: anywhere; }
+  .wa__framed > p { margin: 0; }
+  .wa__framed-by { color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); }
+  .wa__framed > dl { display: flex; flex-wrap: wrap; gap: var(--d-space-8) var(--d-space-24); margin: 0; }
+  .wa__framed > dl > div { flex: 1 1 100%; min-width: 0; }
+  .wa__framed > dl > div[data-inline] { flex: 0 1 auto; min-width: 6rem; max-width: 100%; }
+  .wa__framed > img { max-width: 100%; max-height: 18rem; border-radius: var(--d-radius-sm); object-fit: contain; }
+  .wa__framed dt { font-weight: var(--d-font-weight-semibold); }
+  .wa__framed dd { margin: 0; color: var(--d-color-text-secondary); }
   .wa__comments-open { display: inline-flex; align-items: center; gap: var(--d-space-6); min-height: var(--d-size-hit); margin-block-start: var(--d-space-4); padding-inline: var(--d-space-10); border: 0; border-radius: var(--d-radius-full); background: var(--d-color-fill-control); color: var(--d-color-text-primary); font: inherit; font-size: var(--d-type-caption-size); font-weight: var(--d-font-weight-medium); cursor: pointer; }
 
   /* Found, or jumped to: it is marked for a moment. */
@@ -160,6 +172,9 @@
   /* ───────── over the messages ───────── */
   .wa__down { position: absolute; inset: auto var(--d-space-20) var(--d-space-12) auto; z-index: 4; display: grid; place-items: center; width: 2.25rem; height: 2.25rem; padding: 0; border: 0; border-radius: var(--d-radius-full); background: var(--d-color-bg-raised); box-shadow: 0 0 0 1px var(--d-color-border-default), var(--d-shadow-2); color: var(--d-color-text-secondary); cursor: pointer; animation: wa-in var(--d-duration-base) var(--d-ease-out); transition: transform var(--d-duration-instant) var(--d-ease-out); }
   .wa__down:active { transform: scale(0.95); }
+  .wa__down--named { inset-block-end: calc(var(--d-space-12) + 2.75rem); }
+  .wa__down--named[data-alone] { inset-block-end: var(--d-space-12); }
+  .wa__down--named > .d-unread { background: var(--d-color-info-base); }
   .wa__down > .d-unread { position: absolute; inset-block-start: -0.375rem; inset-inline-end: -0.25rem; background: var(--chat-tone); }
   .wa__drop { position: absolute; inset: var(--d-space-12); z-index: 5; display: grid; align-content: center; justify-items: center; gap: var(--d-space-6); border: 1.5px dashed var(--chat-tone); border-radius: var(--d-radius-xl); background: color-mix(in oklab, var(--d-color-bg-surface) 92%, var(--chat-tone)); color: var(--d-color-text-secondary); text-align: center; pointer-events: none; animation: wa-in var(--d-duration-fast) var(--d-ease-out); }
   .wa__drop > strong { color: var(--d-color-text-primary); font-size: var(--d-type-title-3-size); font-weight: var(--d-type-title-3-weight); }
@@ -179,6 +194,7 @@
   .wa__find-bar { display: flex; align-items: center; gap: var(--d-space-2); min-width: 0; }
   .wa__find-n { flex: none; min-width: 4.5rem; padding-inline: var(--d-space-8); color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); font-variant-numeric: tabular-nums; text-align: end; }
   .wa__find-list { position: absolute; inset-block-start: 100%; inset-inline: var(--d-space-12); z-index: 6; max-height: min(20rem, 50vh); padding: var(--d-space-6) 0 var(--d-space-6) var(--d-space-6); border-radius: var(--d-radius-lg); background: var(--d-color-bg-overlay); box-shadow: 0 0 0 1px var(--d-color-border-default), var(--d-shadow-2); }
+  .wa__find-more { display: inline-flex; align-items: center; gap: var(--d-space-6); margin: var(--d-space-4) var(--d-space-4) 0; color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); }
   .wa__find-none { margin: var(--d-space-8) 0 0; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); }
 
   /* ───────── comments of a post, in the column beside the chat ───────── */
@@ -197,7 +213,7 @@
   @media (hover: hover) and (pointer: fine) {
     .wa__row:hover .wa__actions, .wa__thread[data-look="plain"] .wa__row:hover .wa__face > .wa__when { opacity: 1; }
     .wa__thread[data-look="plain"] .wa__row:not([data-for-me]):hover { background: var(--d-color-fill-hover); }
-    .wa__action:hover, .wa__pinbar-main:hover { background: var(--d-color-fill-hover); }
+    .wa__action:hover, .wa__folded:hover, .wa__pinbar-main:hover { background: var(--d-color-fill-hover); }
     .wa__action:hover { color: var(--d-color-text-primary); }
     button.wa__quote:hover { background: var(--d-color-fill-selected); }
     .wa__button:hover, .wa__comments-open:hover { background: var(--d-color-fill-pressed); }

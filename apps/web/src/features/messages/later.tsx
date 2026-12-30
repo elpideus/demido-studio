@@ -13,7 +13,7 @@ export interface Scheduled { chat: string; id: string; at: number; text: string;
 /** Whether it goes no further without the person. */
 export const asks = (s: Scheduled) => s.state === 'late' || s.state === 'failed' || s.state === 'unknown'
 
-const said = (s: Scheduled) => s.text || `[${s.carries ?? 'file'}]`
+const said = (s: Scheduled, words: Does['words']) => (s.text ? words(s.text) : `[${s.carries ?? 'file'}]`)
 /** How it stands, in a few words. */
 function stands(s: Scheduled): string {
   switch (s.state) {
@@ -26,8 +26,8 @@ function stands(s: Scheduled): string {
   }
 }
 
-interface Does { onNow: (s: Scheduled) => void; onDrop: (s: Scheduled) => void }
-const Do = ({ s, onNow, onDrop }: Does & { s: Scheduled }) => (
+interface Does { /** The words as a person reads them, with names in place of numbers. */ words: (text: string) => string; onNow: (s: Scheduled) => void; onDrop: (s: Scheduled) => void }
+const Do = ({ s, onNow, onDrop }: Omit<Does, 'words'> & { s: Scheduled }) => (
   <span className="later__do">
     <Button size="sm" variant="ghost" onClick={() => onNow(s)}><Icon icon={SendHorizontal} size="sm" />{s.state === 'unknown' ? 'Send again' : 'Send now'}</Button>
     <Button size="sm" variant="ghost" onClick={() => onDrop(s)}><Icon icon={Trash2} size="sm" />{s.state === 'unknown' ? 'Remove' : 'Delete'}</Button>
@@ -42,7 +42,7 @@ export function ScheduledList({ items, ...does }: Does & { items: Scheduled[] })
       {inOrder.map((s) => (
         <li key={s.id} className="later" data-state={s.state}>
           <span className="later__when">{moment(s.at)}</span>
-          <span className="later__text">{said(s)}</span>
+          <span className="later__text" dir="auto">{said(s, does.words)}</span>
           {stands(s) && <span className="later__stands">{stands(s)}</span>}
           {s.state !== 'sending' && s.state !== 'sent' && <Do s={s} {...does} />}
         </li>
@@ -62,7 +62,7 @@ export function LateBar({ items, onLook, ...does }: Does & { items: Scheduled[];
       <Icon icon={CalendarX2} size="sm" />
       <span className="later__bar-text">
         <strong>{waits.length > 1 ? `${waits.length} scheduled messages did not go by themselves` : s.state === 'late' ? 'A scheduled message is late. Send it now, or delete it?' : s.state === 'unknown' ? 'It is not known whether a scheduled message arrived' : 'A scheduled message was not sent'}</strong>
-        {waits.length === 1 && <span>{said(s)}</span>}
+        {waits.length === 1 && <span dir="auto">{said(s, does.words)}</span>}
       </span>
       {waits.length === 1 ? <Do s={s} {...does} /> : <Button size="sm" variant="ghost" onClick={onLook}>Look</Button>}
     </div>

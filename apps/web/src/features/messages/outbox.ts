@@ -17,16 +17,25 @@ import { back, draftNames, draftOf, dropDraft, setDraft } from '@/data/drafts'
 import { freshId } from '@/data/ids'
 import { change, known, readAll, refresh, shownKeys } from '@/data/read'
 import { dismissToast, toast, useToasts } from '@/data/toasts'
-import { changeWaiting, inChat, linesKey, listKey, replyOf, storiesKey, wordsOf, type Place } from './box'
+import { changeWaiting, inChat, linesKey, listKey, picksOf, replyOf, storiesKey, wordsOf, type Place } from './box'
 import { api, type Media } from './carried'
 import type { Line } from './chat'
 import type { Pending } from './files'
 import { fileOf, forgetFile, forgetOthers, keepFile } from './kept-files'
+import { NO_PICKS, type Pick } from './marks'
+import type { Entity } from './words'
 
 /** How a message is shown while it is not a line of the chat. */
 export interface Look { text: string; media: Media | null; forwarded?: boolean; quote?: { who: string; text: string } | null
   /** Where what it carries can be seen: a message that has it already, or a sticker's or a GIF's own address. */
-  of?: { chat: string; id: string }; src?: string }
+  of?: { chat: string; id: string }; src?: string
+  /** The files after its first, where several go in one message. */
+  more?: Media[]
+  /** Its formatting and who it names, as the chat will show them; and as it was written, to go back in the box. */
+  entities?: Entity[]; mentions?: string[]; said?: string; picks?: Pick[] }
+
+/** What the core is told of a file, and its upload once it has it. */
+type Given = Omit<Pending, 'file' | 'preview'> & { name: string; mime?: string; upload?: string }
 
 export interface Unsent extends Place {
   key: string
@@ -36,8 +45,9 @@ export interface Unsent extends Place {
   /** What the core is asked, the same at every try. */
   path: string
   body: Record<string, unknown>
-  /** What the core is told of its file, and the file's upload once it has it. */
-  file: (Omit<Pending, 'file' | 'preview'> & { name: string; mime?: string; upload?: string }) | null
+  file: Given | null
+  /** Further files of the same message: an album in Telegram, up to ten files in Discord. */
+  more?: Given[]
   look: Look
   /** What it answers, to have it back in the box. */
   reply: Line | null
@@ -98,12 +108,16 @@ function set(key: string, now: Partial<Unsent>) {
   hold(key, item)
   write(key, item)
 }
+/** The name one of its files is kept under in this browser: the first has the message's own. */
+export const nth = (key: string, n: number) => (n ? `${key}#${n}` : key)
 /** Lets go of it: it went, or the person deleted it. */
 export function letGo(key: string) {
   unsay(key)
+  const { more } = useUnsent.getState()[key] ?? {}
   hold(key, null)
   write(key, null)
   forgetFile(key)
+  more?.forEach((_, n) => forgetFile(nth(key, n + 1)))
 }
 
 /* ───────── shown ───────── */
@@ -211,38 +225,48 @@ function notGone(key: string, e: CoreProblem | Error) {
 
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
-/** Gives the core a message's file. `false`: it could not be given, so the message did not go, for certain. */
-async function give(key: string): Promise<boolean> {
-  const { account, file } = useUnsent.getState()[key]
-  const kept = await fileOf(key)
-  if (!kept) { notGone(key, new Error('This browser no longer has its file. Add it again.')); return false }
-  try {
-    const res = await fetch(api(`/linked/${encodeURIComponent(account)}/uploads`), { method: 'POST', body: kept, headers: { 'content-type': 'application/octet-stream' } }).catch(() => { throw new Error('Demido is not answering.') })
-    if (!res.ok) throw await problemOf(res)
-    set(key, { file: { ...file!, upload: ((await res.json()) as { upload: string }).upload } })
-    return true
-  } catch (e) {
-    const [code, why] = [e instanceof CoreProblem ? e.code : 'unreachable', (e as Error).message]
-    // The message itself was not asked for: this is never "not known", unless an earlier try was.
-    if (useUnsent.getState()[key]?.maybe) notGone(key, new CoreProblem(why, code, 400))
-    else set(key, { state: 'failed', code, why })
-    return false
+/** Gives the core a message's files, those it does not have. `false`: one could not be given, so the message did not go, for
+    certain. */
+async function give(key: string, again = false): Promise<boolean> {
+  const item = () => useUnsent.getState()[key]
+  for (let n = 0; n <= (item()?.more?.length ?? 0); n++) {
+    const { account, file, more } = item()
+    if (!again && (n ? more![n - 1]! : file!).upload) continue
+    const kept = await fileOf(nth(key, n))
+    if (!kept) { notGone(key, new Error('This browser no longer has its file. Add it again.')); return false }
+    try {
+      const res = await fetch(api(`/linked/${encodeURIComponent(account)}/uploads`), { method: 'POST', body: kept, headers: { 'content-type': 'application/octet-stream' } }).catch(() => { throw new Error('Demido is not answering.') })
+      if (!res.ok) throw await problemOf(res)
+      const { upload } = (await res.json()) as { upload: string }
+      // Deleted while its file was on the way.
+      const now = item()
+      if (!now) return false
+      set(key, n ? { more: now.more!.map((f, i) => (i === n - 1 ? { ...f, upload } : f)) } : { file: { ...now.file!, upload } })
+    } catch (e) {
+      const [code, why] = [e instanceof CoreProblem ? e.code : 'unreachable', (e as Error).message]
+      // The message itself was not asked for: this is never "not known", unless an earlier try was.
+      if (item()?.maybe) notGone(key, new CoreProblem(why, code, 400))
+      else set(key, { state: 'failed', code, why })
+      return false
+    }
   }
+  return true
 }
 
 /** One message, given to the core. `true`: it went. */
 async function deliver(key: string): Promise<boolean> {
   const item = () => useUnsent.getState()[key]
   // The core keeps a file it was given for some days only: given again once, when a later try finds it gone.
-  let given = !item().file || !item().file!.upload
-  if (item().file && given && !(await give(key))) return false
+  const { file, more = [] } = item()
+  let given = !file || [file, ...more].some((f) => !f.upload)
+  if (file && given && !(await give(key))) return false
   for (;;) {
     const now = item()
     if (!now) return true
     if (now.became !== null) return true
     if (now.began === null) set(key, { began: Date.now(), after: known<Line[]>(linesKey(now))?.at(-1)?.id ?? null })
     try {
-      const answer = await coreSend<unknown>('POST', now.path, { ...now.body, file: now.file ? item()?.file ?? now.file : undefined, key })
+      const answer = await coreSend<unknown>('POST', now.path, { ...now.body, file: now.file ? item()?.file ?? now.file : undefined, more: now.more?.length ? item()?.more ?? now.more : undefined, key })
       const line = answer && typeof answer === 'object' && 'chat' in answer && 'id' in answer && now.what !== 'story' ? (answer as Line) : null
       await landed(key, line?.id ?? null, line)
       return true
@@ -252,7 +276,7 @@ async function deliver(key: string): Promise<boolean> {
       const code = e instanceof CoreProblem ? e.code : null
       if (code === 'invalid' && !given) {
         given = true
-        if (!(await give(key))) return false
+        if (!(await give(key, true))) return false
         continue
       }
       if (code !== 'busy') { notGone(key, e as Error); return false }
@@ -284,22 +308,25 @@ async function run(spot: string) {
 
 let last = 0
 /** What to send: everything of a message but what is only known once it goes. */
-export type Outgoing = Omit<Unsent, 'key' | 'at' | 'asked' | 'state' | 'why' | 'code' | 'behind' | 'maybe' | 'by' | 'began' | 'after' | 'told' | 'became' | 'file'> & { told?: (key: string) => string; file?: Pending | null }
+export type Outgoing = Omit<Unsent, 'key' | 'at' | 'asked' | 'state' | 'why' | 'code' | 'behind' | 'maybe' | 'by' | 'began' | 'after' | 'told' | 'became' | 'file' | 'more'> & { told?: (key: string) => string; file?: Pending | null; more?: Pending[] }
+
+const given = (f: Pending): Given => ({ kind: f.kind, name: f.file.name, mime: f.file.type || undefined, seconds: f.seconds, width: f.width, height: f.height, thumb: f.thumb, waveform: f.waveform })
 
 /** Sends a message: it is in its chat from this moment. */
 export function sendOut(out: Outgoing) {
   listen()
-  const { told, file, ...rest } = out
+  const { told, file, more = [], ...rest } = out
   const key = freshId()
   // Written one after another within a millisecond, they still have an order.
   last = Math.max(Date.now(), last + 1)
   const item: Unsent = {
     ...rest, key, at: last, asked: Date.now(), state: 'queued', why: null, code: null, behind: false, maybe: false, by: ME, began: null, after: null, became: null, told: told?.(key) ?? key,
-    file: file ? { kind: file.kind, name: file.file.name, mime: file.file.type || undefined, seconds: file.seconds, width: file.width, height: file.height, thumb: file.thumb, waveform: file.waveform } : null,
+    file: file ? given(file) : null, ...(more.length ? { more: more.map(given) } : {}),
   }
   hold(key, item)
   write(key, item)
   if (file) keepFile(key, file.file)
+  more.forEach((f, n) => keepFile(nth(key, n + 1), f.file))
   void run(spotOf(item))
 }
 
@@ -327,13 +354,13 @@ export const waitsFor = (item: Unsent, others: Unsent[]) => (item.behind ? other
 export async function putBack(key: string) {
   const item = useUnsent.getState()[key]
   if (!item || item.state !== 'failed') return
-  const file = item.file ? await fileOf(key) : null
-  if (item.look.text.trim()) setDraft(wordsOf(item), '', (since) => back(item.look.text, since))
+  const files = item.file ? await Promise.all([item.file, ...(item.more ?? [])].map(async (f, n) => ({ said: f, file: await fileOf(nth(key, n)) }))) : []
+  const said = item.look.said ?? item.look.text
+  if (said.trim()) setDraft(wordsOf(item), '', (since) => back(said, since))
+  if (item.look.picks?.length) setDraft(picksOf(wordsOf(item)), NO_PICKS, (now) => [...now, ...item.look.picks!.filter((p) => !now.some((n) => n.at === p.at))])
   if (item.reply) setDraft<Line | null>(replyOf(item), null, (now) => now ?? item.reply)
-  if (file && item.file) {
-    const { upload: _, name: _name, mime: _mime, ...known } = item.file
-    changeWaiting(wordsOf(item), (was) => [{ ...known, file, preview: file.type.startsWith('image/') || file.type.startsWith('video/') ? URL.createObjectURL(file) : undefined }, ...was])
-  }
+  const waiting = files.flatMap(({ said: { upload: _, name: _name, mime: _mime, ...known }, file }): Pending[] => (file ? [{ ...known, file, preview: file.type.startsWith('image/') || file.type.startsWith('video/') ? URL.createObjectURL(file) : undefined }] : []))
+  if (waiting.length) changeWaiting(wordsOf(item), (was) => [...waiting, ...was])
   letGo(key)
 }
 
@@ -404,7 +431,7 @@ export function begin() {
     }
   } catch { return }
   useUnsent.setState(kept, true)
-  void forgetOthers((key) => { try { return localStorage.getItem(PLACE + key) !== null } catch { return true } })
+  void forgetOthers((key) => { try { return localStorage.getItem(PLACE + key.split('#')[0]) !== null } catch { return true } })
   if (!all().length) return
   listen()
   for (const i of all()) {
@@ -437,7 +464,7 @@ if (typeof window !== 'undefined') {
 
 /* ───────── an account linked again ───────── */
 
-const NAMES = ['chat', 'reply', 'comment', 'comment-reply', 'story', 'key/later', 'key/story-key']
+const NAMES = ['chat', 'named/chat', 'reply', 'comment', 'named/comment', 'comment-reply', 'story', 'key/later', 'key/story-key']
 /** The account was linked anew and has another id: what was typed to its chats, and what did not go, is its own still. */
 export function moveTo(from: string, to: string) {
   for (const kind of NAMES) {
@@ -449,7 +476,7 @@ export function moveTo(from: string, to: string) {
   for (const i of all()) {
     if (i.account !== from) continue
     // The core forgot what it was given for the old one: the file is given again.
-    set(i.key, { account: to, path: i.path.replace(`/linked/${encodeURIComponent(from)}/`, `/linked/${encodeURIComponent(to)}/`), file: i.file && { ...i.file, upload: undefined } })
+    set(i.key, { account: to, path: i.path.replace(`/linked/${encodeURIComponent(from)}/`, `/linked/${encodeURIComponent(to)}/`), file: i.file && { ...i.file, upload: undefined }, ...(i.more ? { more: i.more.map((f) => ({ ...f, upload: undefined })) } : {}) })
   }
 }
 /** The person took the account out of Demido: what was typed there goes with it. */

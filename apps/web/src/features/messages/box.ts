@@ -7,7 +7,9 @@ import { create } from 'zustand'
 import { draftOf, dropDraft, setDraft } from '@/data/drafts'
 import { freshId } from '@/data/ids'
 import { api } from './carried'
+import type { Line } from './chat'
 import type { Pending } from './files'
+import { NO_PICKS, unwire, wire, type Pick, type Wire } from './marks'
 
 export interface Place { account: string; chat: string; topic: string | null; /** The post, for a comment under it. */ post?: string }
 const enc = encodeURIComponent
@@ -15,6 +17,8 @@ const enc = encodeURIComponent
 export const wordsOf = (p: Place) => (p.post ? `comment/${p.account}/${p.chat}/${p.post}` : `chat/${p.account}/${p.chat}/${p.topic ?? ''}`)
 export const replyOf = (p: Place) => (p.post ? `comment-reply/${p.account}/${p.chat}/${p.post}` : `reply/${p.account}/${p.chat}/${p.topic ?? ''}`)
 export const editOf = (p: Place, line: string) => `edit/${p.account}/${p.chat}/${line}`
+/** Who is named in the words kept under a name (marks.ts). */
+export const picksOf = (words: string) => `named/${words}`
 
 /** What of an account's chats is read is kept under these names (data/read.ts). */
 export const listKey = (account: string) => `linked/${account}/list`
@@ -38,9 +42,24 @@ export async function upload(account: string, file: File): Promise<string> {
 /** What the core is told of a file, beside its upload. */
 export const facts = (p: Pending) => ({ kind: p.kind, name: p.file.name, mime: p.file.type || undefined, seconds: p.seconds, width: p.width, height: p.height, thumb: p.thumb, waveform: p.waveform })
 
+/** What is in a place's box this moment, as its service takes it. */
+export const written = (service: string, place: Place): Wire & { said: string; picks: Pick[] } => {
+  const said = draftOf(wordsOf(place), ''), picks = draftOf(picksOf(wordsOf(place)), NO_PICKS)
+  return { ...wire(service, said, picks), said, picks }
+}
+
+const asBefore = new WeakMap<Line, { text: string; picks: Pick[] }>()
+/** A sent message as its box has it before anything of it is changed. The same for as long as the message is. */
+export function before(service: string, line: Line, name: (id: string) => string | null | undefined): { text: string; picks: Pick[] } {
+  let it = asBefore.get(line)
+  if (!it) asBefore.set(line, (it = unwire(service, line.text, line.extra, name)))
+  return it
+}
+
 /** Takes what is in a place's box out of it, to be sent. */
 export function takeOut(place: Place) {
   dropDraft(wordsOf(place))
+  dropDraft(picksOf(wordsOf(place)))
   dropDraft(replyOf(place))
   changeWaiting(wordsOf(place), () => NO_FILES)
 }

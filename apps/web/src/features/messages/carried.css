@@ -45,6 +45,7 @@
   .wa__doc-icon { display: grid; place-items: center; width: 2.25rem; height: 2.25rem; border-radius: var(--d-radius-sm); background: var(--d-color-fill-control); color: var(--d-color-text-secondary); }
   .wa__doc-thumb { width: 2.25rem; height: 2.25rem; border-radius: var(--d-radius-sm); object-fit: cover; }
   .wa__doc-text { display: grid; min-width: 0; }
+  .wa__doc-acts { display: flex; }
   .wa__doc-text > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .wa__doc[data-why] .wa__doc-text > span { overflow-wrap: anywhere; white-space: normal; }
   .wa__doc-text > strong { font-weight: var(--d-font-weight-medium); }

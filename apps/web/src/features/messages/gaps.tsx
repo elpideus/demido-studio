@@ -39,6 +39,16 @@ export function around(was: Line[], got: Line[]): Line[] {
   return filled(was, open ? [...got.slice(0, -1), { ...last, gap: true }] : got)
 }
 
+/** What comes after a message, put under it: somebody reads an old part of the chat and comes down. It closes the gap once it
+    reaches the next one shown. */
+export function below(was: Line[], after: string, got: Line[]): Line[] {
+  const at = was.findIndex((l) => l.id === after)
+  if (at < 0) return was
+  const next = was[at + 1], last = got.at(-1)
+  const meets = !last || !next || got.some((l) => l.id === next.id)
+  return filled(was.map((l) => (l.id === after ? { ...l, gap: false } : l)), meets ? got : [...got.slice(0, -1), { ...last, gap: true }])
+}
+
 /** `asked`: the phone was asked, and sends them as it can. `failed`: they could not be asked for now. */
 export type GapState = 'loading' | 'asked' | 'failed'
 

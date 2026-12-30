@@ -22,7 +22,7 @@ use tokio::sync::mpsc;
 use crate::{Error, Result};
 
 /// Discord's permission bits that let a person's account ask for a server's whole list.
-const ADMINISTRATOR: u64 = 1 << 3;
+pub(super) const ADMINISTRATOR: u64 = 1 << 3;
 const LIST_ALL: u64 = (1 << 1) | (1 << 2) | (1 << 28) | ADMINISTRATOR;
 /// The most kept of one answer: Discord's own cap for Search Recent Members, used for the whole list too.
 pub const MOST: usize = 10_000;
@@ -37,6 +37,22 @@ pub(crate) struct Role {
     pub hoist: bool,
     pub color: u64,
     pub permissions: u64,
+    /// Whether anyone may name it in a message.
+    pub mentionable: bool,
+}
+
+impl Role {
+    pub fn of(r: &Value) -> Option<Role> {
+        Some(Role {
+            id: r["id"].as_str()?.to_string(),
+            name: r["name"].as_str().unwrap_or_default().to_string(),
+            position: r["position"].as_i64().unwrap_or(0),
+            hoist: r["hoist"].as_bool().unwrap_or(false),
+            color: r["colors"]["primary_color"].as_u64().or_else(|| r["color"].as_u64()).unwrap_or(0),
+            permissions: bits(&r["permissions"]),
+            mentionable: r["mentionable"].as_bool().unwrap_or(false),
+        })
+    }
 }
 
 /// A server as READY tells it, with what Demido saw since.
@@ -48,7 +64,20 @@ pub(crate) struct Guild {
     /// The person's own roles there.
     pub mine: Vec<String>,
     pub count: Option<u64>,
-    pub channels: HashSet<String>,
+    /// Its channels, its groups of them and its threads, as Discord says them.
+    pub channels: HashMap<String, Value>,
+    /// The threads the person is in.
+    pub joined: HashSet<String>,
+    pub icon: Option<String>,
+    pub emoji: Vec<Value>,
+    /// What the person muted there, and what they are told of.
+    pub settings: Value,
+    /// Where it stands among the person's servers, and in which folder.
+    pub position: i64,
+    pub folder: Value,
+    /// What the store was last told of it and of its channels.
+    pub said: Option<super::Place>,
+    pub told: HashMap<String, super::NewChat>,
 }
 
 /// What is known of an account's servers, kept from one connection to the next: one that goes on where the last broke
@@ -57,14 +86,26 @@ pub(crate) struct Guild {
 pub(crate) struct Servers(Arc<Mutex<State>>);
 
 #[derive(Default)]
-struct State {
-    guilds: HashMap<String, Guild>,
+pub(super) struct State {
+    pub(super) guilds: HashMap<String, Guild>,
+    /// The person's own chats: direct messages and groups.
+    pub(super) own: HashSet<String>,
+    pub(super) nitro: bool,
+    /// The person's friends and the like (DECISIONS G71); none until Discord has said them.
+    pub(super) friends: Option<HashMap<String, super::friends::Friend>>,
     /// Who is online, by user id: Discord's status (online, idle, dnd, offline).
     status: HashMap<String, String>,
     /// Chunks awaited, by nonce.
     waiting: HashMap<String, mpsc::UnboundedSender<Value>>,
     seen: HashMap<String, Vec<String>>,
     nonce: u64,
+}
+
+impl State {
+    /// Whether somebody is online, as Discord last said.
+    pub(super) fn status_of(&self, who: &str) -> Option<&str> {
+        self.status.get(who).map(String::as_str)
+    }
 }
 
 /// What the Gateway's listener and the account's REST side share: the servers, who is online, and the way to
@@ -75,7 +116,7 @@ pub(crate) struct Shared {
     gateway: mpsc::UnboundedSender<Value>,
 }
 
-fn bits(v: &Value) -> u64 {
+pub(super) fn bits(v: &Value) -> u64 {
     v.as_str().and_then(|s| s.parse().ok()).or_else(|| v.as_u64()).unwrap_or(0)
 }
 
@@ -91,21 +132,7 @@ pub(crate) fn guilds_of(ready: &Value, me: &str) -> HashMap<String, Guild> {
     for (i, g) in ready["guilds"].as_array().into_iter().flatten().enumerate() {
         let Some(id) = g["id"].as_str() else { continue };
         let field = |k: &str| if g[k].is_null() { g["properties"][k].clone() } else { g[k].clone() };
-        let roles = g["roles"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|r| {
-                Some(Role {
-                    id: r["id"].as_str()?.to_string(),
-                    name: r["name"].as_str().unwrap_or_default().to_string(),
-                    position: r["position"].as_i64().unwrap_or(0),
-                    hoist: r["hoist"].as_bool().unwrap_or(false),
-                    color: r["colors"]["primary_color"].as_u64().or_else(|| r["color"].as_u64()).unwrap_or(0),
-                    permissions: bits(&r["permissions"]),
-                })
-            })
-            .collect();
+        let roles = g["roles"].as_array().into_iter().flatten().filter_map(Role::of).collect();
         let own = |list: &Value| {
             list.as_array()
                 .into_iter()
@@ -114,17 +141,17 @@ pub(crate) fn guilds_of(ready: &Value, me: &str) -> HashMap<String, Guild> {
                 .map(|m| m["roles"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>())
         };
         let mine = own(&g["members"]).or_else(|| own(&ready["merged_members"][i])).unwrap_or_default();
-        out.insert(
-            id.to_string(),
-            Guild {
-                name: field("name").as_str().unwrap_or("A server").to_string(),
-                owner: field("owner_id").as_str().unwrap_or_default().to_string(),
-                roles,
-                mine,
-                count: g["member_count"].as_u64(),
-                channels: g["channels"].as_array().into_iter().flatten().filter_map(|c| c["id"].as_str().map(str::to_string)).collect(),
-            },
-        );
+        let mut guild = Guild {
+            name: field("name").as_str().unwrap_or("A server").to_string(),
+            owner: field("owner_id").as_str().unwrap_or_default().to_string(),
+            roles,
+            mine,
+            count: g["member_count"].as_u64(),
+            channels: ["channels", "threads"].into_iter().flat_map(|k| g[k].as_array().into_iter().flatten()).filter_map(|c| Some((c["id"].as_str()?.to_string(), c.clone()))).collect(),
+            ..Guild::default()
+        };
+        guild.furnish(g, ready);
+        out.insert(id.to_string(), guild);
     }
     out
 }
@@ -203,20 +230,33 @@ impl Shared {
         (Shared { state: servers.0.clone(), gateway }, rx)
     }
 
-    /// A server the account came to be in since READY.
+    pub(super) fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A server the account came to be in since READY, or one that can be reached again: what was known of its place and
+    /// of what the person muted there stays.
     pub fn joined(&self, one: &Value, me: &str) {
-        let more = guilds_of(one, me);
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).guilds.extend(more);
+        let mut s = self.lock();
+        for (id, mut new) in guilds_of(one, me) {
+            let old = s.guilds.get(&id);
+            new.position = old.map_or(-1, |o| o.position);
+            new.folder = old.map(|o| o.folder.clone()).unwrap_or_default();
+            if new.settings.is_null() {
+                new.settings = old.map(|o| o.settings.clone()).unwrap_or_default();
+            }
+            s.guilds.insert(id, new);
+        }
     }
 
     /// A server's name, where it is known.
     pub fn place(&self, guild: &str) -> Option<String> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).guilds.get(guild).map(|g| g.name.clone())
+        self.lock().guilds.get(guild).map(|g| g.name.clone())
     }
 
     /// READY came: the servers, and who is online.
     pub fn ready(&self, d: &Value, me: &str) {
-        let mut s = self.state.lock().expect("not poisoned");
+        let mut s = self.lock();
         s.guilds = guilds_of(d, me);
         let mut status: HashMap<String, String> = statuses(&d["presences"]).collect();
         for g in d["guilds"].as_array().into_iter().flatten() {
@@ -225,16 +265,20 @@ impl Shared {
         for list in d["merged_presences"]["guilds"].as_array().into_iter().flatten() {
             status.extend(statuses(list));
         }
+        status.extend(statuses(&d["merged_presences"]["friends"]));
         s.status = status;
+        drop(s);
+        self.furnished(d);
+        self.befriended(d);
     }
 
     pub fn presence(&self, who: &str, status: &str) {
-        self.state.lock().expect("not poisoned").status.insert(who.into(), status.into());
+        self.lock().status.insert(who.into(), status.into());
     }
 
     /// Someone spoke in a server: remembered, the newest last.
     pub fn saw(&self, guild: &str, who: &str) {
-        let mut s = self.state.lock().expect("not poisoned");
+        let mut s = self.lock();
         let list = s.seen.entry(guild.into()).or_default();
         list.retain(|x| x != who);
         list.push(who.into());
@@ -245,7 +289,7 @@ impl Shared {
 
     /// A chunk came: to whoever waits for its nonce.
     pub fn chunk(&self, d: &Value) {
-        let mut s = self.state.lock().expect("not poisoned");
+        let mut s = self.lock();
         s.status.extend(statuses(&d["presences"]));
         if let Some(n) = d["nonce"].as_str()
             && let Some(tx) = s.waiting.get(n)
@@ -257,15 +301,15 @@ impl Shared {
 
     /// The server a chat is in, by the chat's id or the server's own.
     fn guild_of(&self, chat: &str) -> Option<(String, Guild)> {
-        let s = self.state.lock().expect("not poisoned");
-        s.guilds.get(chat).map(|g| (chat.to_string(), g.clone())).or_else(|| s.guilds.iter().find(|(_, g)| g.channels.contains(chat)).map(|(id, g)| (id.clone(), g.clone())))
+        let s = self.lock();
+        s.guilds.get(chat).map(|g| (chat.to_string(), g.clone())).or_else(|| s.guilds.iter().find(|(_, g)| g.channels.contains_key(chat)).map(|(id, g)| (id.clone(), g.clone())))
     }
 
     /// Sends an op whose answer is chunks, and gathers them: until the last one, `most` members, or 20 seconds.
     async fn gather(&self, op: u64, mut d: Value, most: usize) -> Result<(Vec<Value>, usize)> {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let nonce = {
-            let mut s = self.state.lock().expect("not poisoned");
+            let mut s = self.lock();
             s.nonce += 1;
             let n = format!("demido-{}", s.nonce);
             s.waiting.insert(n.clone(), tx);
@@ -291,7 +335,7 @@ impl Shared {
                 Err(_) => break Err(Error::Net("Discord did not answer for the members in 20 seconds.".into())),
             }
         };
-        self.state.lock().expect("not poisoned").waiting.remove(&nonce);
+        self.lock().waiting.remove(&nonce);
         result.map(|()| {
             members.truncate(most);
             (members, chunks)
@@ -332,7 +376,7 @@ impl Shared {
                 }
             }
         };
-        let status = self.state.lock().expect("not poisoned").status.clone();
+        let status = self.lock().status.clone();
         Ok(json!({
             "server": guild.name,
             "count": guild.count,
@@ -343,9 +387,30 @@ impl Shared {
         }))
     }
 
+    /// Whom a message in a server's channel may name (DECISIONS G65): people whose name begins with some letters, or, with
+    /// none, those who spoke there last; then the roles, and everyone, where Discord lets the person name them.
+    pub async fn people(&self, chat: &str, me: &str, q: &str) -> Result<Value> {
+        let (guild_id, _) = self.guild_of(chat).ok_or_else(|| Error::NotFound("This is not a server's channel.".into()))?;
+        let q = q.trim().to_lowercase();
+        let ask = if q.is_empty() {
+            let seen: Vec<String> = self.seen_in(&guild_id).into_iter().take(20).collect();
+            (!seen.is_empty()).then(|| json!({ "guild_id": [guild_id], "user_ids": seen, "presences": false }))
+        } else {
+            Some(json!({ "guild_id": [guild_id], "query": q, "limit": 20, "presences": false }))
+        };
+        let found = match ask {
+            Some(ask) => self.gather(8, ask, 20).await?.0,
+            None => Vec::new(),
+        };
+        let mut people: Vec<Value> =
+            found.iter().filter(|m| m["user"]["id"] != me).map(|m| json!({ "id": m["user"]["id"], "name": member_name(m), "username": m["user"]["username"], "kind": "person" })).collect();
+        people.extend(self.nameable(chat, me).into_iter().filter(|r| r["name"].as_str().is_some_and(|n| n.to_lowercase().contains(&q))));
+        Ok(json!({ "people": people }))
+    }
+
     /// The people Demido saw speak in a server, newest first (for a model, and when Discord answers nothing).
     pub fn seen_in(&self, guild: &str) -> Vec<String> {
-        self.state.lock().expect("not poisoned").seen.get(guild).map(|l| l.iter().rev().cloned().collect()).unwrap_or_default()
+        self.lock().seen.get(guild).map(|l| l.iter().rev().cloned().collect()).unwrap_or_default()
     }
 }
 

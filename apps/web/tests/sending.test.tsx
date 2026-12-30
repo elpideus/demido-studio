@@ -322,6 +322,33 @@ describe('everything that is sent has a key', () => {
     expect(useWaiting.getState()['chat/acc/a/'].map((f) => f.file.name)).toEqual(['mine.pdf'])
   })
 
+  it('several photos, which go as one album where the service has such, each uploaded once', async () => {
+    const service = (id: string) => render(<MemoryRouter><Chats account={{ ...account, service: id }} svc={{ id, name: id, icon: MessageCircle } as never} onRemove={() => {}} /></MemoryRouter>)
+    const photo = (name: string, kind: 'image' | 'document' = 'image') => ({ file: new File([name], name, { type: kind === 'image' ? 'image/jpeg' : 'application/pdf' }), kind, width: 4, height: 3 })
+    let n = 0, down = true
+    core.reply('POST', /uploads$/, () => { if (n === 1 && down) throw new Refusal(503, 'busy_disk', 'The disk is busy.'); return { upload: `up-${++n}` } })
+    core.reply('POST', path('a/send$'), () => mine('a', 'a9', 'Two herons', { media: { kind: 'image' } as Line['media'], extra: { album: 'al' } }))
+    const page = service('telegram'); await open('Chat a')
+    act(() => useWaiting.setState({ 'chat/acc/a/': [photo('one.jpg'), photo('two.jpg'), photo('list.pdf', 'document')] }))
+    await write('Two herons')
+    // The second could not be given: nothing went, and what waits is still one album.
+    expect(sends('a')).toHaveLength(0)
+    expect(Object.values(useUnsent.getState()).map((i) => [i.state, i.more?.length ?? 0])).toEqual([['failed', 1], ['failed', 0]])
+    down = false
+    await press('Try again'); await settle(60)
+    const [album, list] = sends('a').map((a) => a.body as { text: string; file: { upload: string; name: string }; more?: { upload: string }[] })
+    expect([album!.text, album!.file.upload, album!.more!.map((f) => f.upload)]).toEqual(['Two herons', 'up-1', ['up-2']])
+    expect([list!.text, list!.file.name, list!.more]).toEqual(['', 'list.pdf', undefined])
+    page.unmount()
+    // WhatsApp's are each a message of their own.
+    act(() => useUnsent.setState({}, true))
+    show(); await open('Chat a')
+    act(() => useWaiting.setState({ 'chat/acc/a/': [photo('one.jpg'), photo('two.jpg')] }))
+    const before = sends('a').length
+    await write('Both'); await settle(60)
+    expect(sends('a').slice(before).map((a) => (a.body as { more?: unknown }).more)).toEqual([undefined, undefined])
+  })
+
   it('a file the core no longer has, which is given again', async () => {
     let n = 0
     core.reply('POST', /^\/linked\/acc\/uploads$/, () => ({ upload: `up${++n}` }))
@@ -334,6 +361,18 @@ describe('everything that is sent has a key', () => {
     expect(sends('a').map((s) => (s.body as { file: { upload: string } }).file.upload)).toEqual(['up1', 'up1', 'up2'])
     expect(new Set(sends('a').map(key)).size).toBe(1)
     expect(document.querySelectorAll('.uns')).toHaveLength(0)
+  })
+
+  it('a card, which cannot go back in the box and so is not lost by "Edit"', async () => {
+    core.reply('GET', /\/contacts$/, () => [{ id: 'm', name: 'Mary', phone: '+447700900123' }])
+    core.reply('POST', path('a/send$'), () => new Refusal(502, 'upstream', 'No.'))
+    show(); await settle(5); await open('Chat a')
+    await press('Attach')
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Contact' })); await settle(20)
+    fireEvent.click(await screen.findByRole('checkbox', { name: /Mary/ }))
+    fireEvent.click(screen.getAllByRole('button', { name: 'Send' }).at(-1)!); await settle(20)
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull()
   })
 
   it('a poll, and a message forwarded to two chats', async () => {

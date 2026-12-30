@@ -411,7 +411,7 @@ fn entities_of(entities: &[tl::enums::MessageEntity]) -> Vec<Value> {
                 E::Code(x) => ("code", x.offset, x.length, json!({})),
                 E::Pre(x) => ("pre", x.offset, x.length, json!({ "language": x.language })),
                 E::Spoiler(x) => ("spoiler", x.offset, x.length, json!({})),
-                E::Blockquote(x) => ("quote", x.offset, x.length, json!({})),
+                E::Blockquote(x) => ("quote", x.offset, x.length, if x.collapsed { json!({ "folded": true }) } else { json!({}) }),
                 E::TextUrl(x) => ("link", x.offset, x.length, json!({ "url": x.url })),
                 E::Url(x) => ("url", x.offset, x.length, json!({})),
                 E::Email(x) => ("email", x.offset, x.length, json!({})),
@@ -432,6 +432,36 @@ fn entities_of(entities: &[tl::enums::MessageEntity]) -> Vec<Value> {
             Some(v)
         })
         .collect()
+}
+
+/// A message's formatting as the person gave it, for Telegram: what `entities_of` reads, the other way. A mention of
+/// someone without a username is their account, behind their name. What Telegram finds by itself (an address, a username)
+/// is not said.
+fn entities_in(known: &Known, all: &Value) -> Option<Vec<tl::enums::MessageEntity>> {
+    use tl::types as t;
+    let out: Vec<tl::enums::MessageEntity> = all
+        .as_array()?
+        .iter()
+        .filter_map(|e| {
+            let at = |k: &str| e[k].as_i64().and_then(|n| i32::try_from(n).ok()).filter(|n| *n >= 0);
+            let (offset, length) = (at("offset")?, at("length").filter(|l| *l > 0)?);
+            Some(match e["kind"].as_str()? {
+                "bold" => t::MessageEntityBold { offset, length }.into(),
+                "italic" => t::MessageEntityItalic { offset, length }.into(),
+                "underline" => t::MessageEntityUnderline { offset, length }.into(),
+                "strike" => t::MessageEntityStrike { offset, length }.into(),
+                "spoiler" => t::MessageEntitySpoiler { offset, length }.into(),
+                "code" => t::MessageEntityCode { offset, length }.into(),
+                "pre" => t::MessageEntityPre { offset, length, language: text(e, "language") }.into(),
+                "quote" => t::MessageEntityBlockquote { collapsed: e["folded"] == true, offset, length }.into(),
+                "link" => t::MessageEntityTextUrl { offset, length, url: text(e, "url") }.into(),
+                "mention" => t::InputMessageEntityMentionName { offset, length, user_id: known.peer_opt(e["id"].as_str()?)?.into() }.into(),
+                "emoji" => t::MessageEntityCustomEmoji { offset, length, document_id: e["id"].as_str()?.parse().ok()? }.into(),
+                _ => return None,
+            })
+        })
+        .collect();
+    (!out.is_empty()).then_some(out)
 }
 
 /// A bot's buttons under its message, row by row; and its reply keyboard, which stands in for the keyboard.
@@ -510,6 +540,9 @@ fn extra_of(raw: &tl::types::Message) -> Value {
     }
     if let Some(views) = raw.views {
         extra["views"] = views.into();
+    }
+    if raw.mentioned && !raw.out {
+        extra["for_me"] = true.into();
     }
     if raw.post {
         extra["post"] = true.into();
@@ -656,12 +689,16 @@ fn body_of(raw: &tl::types::Message, base: Line, me: &str, read_up_to: i32) -> L
         state: base.mine.then(|| if read { "read" } else { "sent" }.to_string()),
         extra: Some(extra_of(raw)),
         pinned: raw.pinned,
+        expires: raw.ttl_period.map(|lasts| base.at + i64::from(lasts) * 1000),
         ..base
     }
 }
 
 fn service_extra(s: &tl::types::MessageService) -> Value {
     let mut extra = json!({ "service": true });
+    if s.mentioned && !s.out {
+        extra["for_me"] = true.into();
+    }
     // A topic made is its topic's first message.
     let topic = if matches!(s.action, tl::enums::MessageAction::TopicCreate(_)) { Some(s.id) } else { topic_of(s.reply_to.as_ref()) };
     if let Some(topic) = topic {
@@ -757,25 +794,7 @@ async fn deliver(client: &Client, me: &str, peer: PeerRef, going: Going, what: &
         return Ok(line);
     }
     let to = input_peer(peer);
-    let reply_to = match (going.story, going.answers) {
-        (Some(story_id), _) => Some(tl::types::InputReplyToStory { peer: to.clone(), story_id }.into()),
-        (None, Some(reply_to_msg_id)) => Some(
-            tl::types::InputReplyToMessage {
-                reply_to_msg_id,
-                top_msg_id: None,
-                reply_to_peer_id: None,
-                quote_text: None,
-                quote_entities: None,
-                quote_offset: None,
-                monoforum_peer_id: None,
-                todo_item_id: None,
-                poll_option: None,
-                quote_rich: None,
-            }
-            .into(),
-        ),
-        (None, None) => None,
-    };
+    let reply_to = going.reply_to(&to);
     begin(done)?;
     let went = match going.media.clone() {
         Some(media) => {
@@ -847,6 +866,29 @@ async fn deliver(client: &Client, me: &str, peer: PeerRef, going: Going, what: &
 }
 
 impl Going {
+    /// What it answers, as Telegram takes it.
+    fn reply_to(&self, to: &tl::enums::InputPeer) -> Option<tl::enums::InputReplyTo> {
+        match (self.story, self.answers) {
+            (Some(story_id), _) => Some(tl::types::InputReplyToStory { peer: to.clone(), story_id }.into()),
+            (None, Some(reply_to_msg_id)) => Some(
+                tl::types::InputReplyToMessage {
+                    reply_to_msg_id,
+                    top_msg_id: None,
+                    reply_to_peer_id: None,
+                    quote_text: None,
+                    quote_entities: None,
+                    quote_offset: None,
+                    monoforum_peer_id: None,
+                    todo_item_id: None,
+                    poll_option: None,
+                    quote_rich: None,
+                }
+                .into(),
+            ),
+            (None, None) => None,
+        }
+    }
+
     fn look(&self, what: &Value) -> Look {
         let mut look = Look::of(what);
         // What goes, whichever way it was said: a comment answers its post, a topic's message its topic's first.
@@ -892,6 +934,93 @@ async fn sent_before(client: &Client, me: &str, peer: PeerRef, look: &Look) -> R
         None if all && !like.contains(&Like::Maybe) => Ok(None),
         None => Err(not_found_again("Telegram")),
     }
+}
+
+/// The messages of an album's first try, if it arrived. `Unsure` where only some of them are there, or nobody can say.
+async fn album_before(client: &Client, me: &str, peer: PeerRef, looks: &[Look]) -> Result<Option<Vec<Line>>> {
+    let (lines, all) = since(client, me, peer, &looks[0]).await?;
+    match found_of(looks, lines.into_iter().map(|(line, _)| line).collect()) {
+        (found, _) if found.len() == looks.len() => Ok(Some(found)),
+        (found, false) if found.is_empty() && all => Ok(None),
+        _ => Err(not_found_again("Telegram")),
+    }
+}
+
+/// Which messages of a chat are those of an album, each file's once; and whether another one may be.
+fn found_of(looks: &[Look], lines: Vec<Line>) -> (Vec<Line>, bool) {
+    let mut left: Vec<&Look> = looks.iter().collect();
+    let (mut found, mut maybe) = (Vec::new(), false);
+    for line in lines {
+        match left.iter().position(|look| look.like(&line) == Like::Same) {
+            Some(at) => {
+                left.remove(at);
+                found.push(line);
+            }
+            None => maybe |= left.iter().any(|look| look.like(&line) == Like::Maybe),
+        }
+    }
+    (found, maybe)
+}
+
+/// Sends several files as one album, once: each is a message with an id of its own, made of the sending's, and the words
+/// stand under the first.
+async fn album(client: &Client, me: &str, peer: PeerRef, going: Going, files: &[&Value], what: &Value, done: &Reply<Value>) -> Result<Vec<Line>> {
+    let sid = random_id(what).to_string();
+    let random_ids: Vec<i64> = (0..files.len()).map(|n| nth_random_id(&sid, n)).collect();
+    let looks: Vec<Look> = files
+        .iter()
+        .enumerate()
+        .map(|(n, file)| {
+            let look = going.look(what);
+            Look { media: Some((*file).clone()), text: if n == 0 { look.text.clone() } else { String::new() }, more: 0, ..look }
+        })
+        .collect();
+    if what["again"].is_i64()
+        && let Some(lines) = album_before(client, me, peer, &looks).await?
+    {
+        return Ok(lines);
+    }
+    let mut multi_media = Vec::new();
+    for (n, file) in files.iter().enumerate() {
+        let media = upload(client, file.as_object().ok_or_else(|| Error::Invalid("no file".into()))?).await?;
+        // An album takes only what Telegram has already.
+        let media = client.upload_media(peer, media).await.map_err(net)?.and_then(|m| m.to_raw_input_media()).ok_or_else(|| Error::Net("Telegram did not take one of the files.".into()))?;
+        let (message, entities) = if n == 0 { (going.text.clone(), going.entities.clone()) } else { (String::new(), None) };
+        multi_media.push(tl::types::InputSingleMedia { media, random_id: random_ids[n], message, entities }.into());
+    }
+    let to = input_peer(peer);
+    let reply_to = going.reply_to(&to);
+    let send = tl::functions::messages::SendMultiMedia {
+        silent: going.silent,
+        background: false,
+        clear_draft: false,
+        noforwards: false,
+        update_stickersets_order: false,
+        invert_media: false,
+        allow_paid_floodskip: false,
+        peer: to,
+        reply_to,
+        multi_media,
+        schedule_date: None,
+        send_as: None,
+        quick_reply_shortcut: None,
+        effect: None,
+        allow_paid_stars: None,
+    };
+    begin(done)?;
+    let updates = match client.invoke(&send).await {
+        Ok(updates) => updates,
+        Err(e) if sent_already(&e) => {
+            let found = album_before(client, me, peer, &looks).await?;
+            return found.ok_or_else(|| Error::Unsure("Telegram has these files already: they were sent the first time. Look in the chat.".into()));
+        }
+        Err(e) => return Err(went_or_not(e)),
+    };
+    let lines: Vec<Line> = made(updates, &random_ids, me).into_iter().flatten().collect();
+    if lines.is_empty() {
+        return Err(Error::Unsure("Telegram took the files, but did not say which messages they are. Look in the chat.".into()));
+    }
+    Ok(lines)
 }
 
 /// The messages of a first forwarding, if it arrived: known by when each was first written, and by what it says. `Unsure`
@@ -999,6 +1128,21 @@ async fn page(client: &Client, me: &str, peer: PeerRef, before: i32, read_up_to:
     lines.reverse();
     let more = read >= most || lines.len() >= PAGE;
     Ok(json!({ "lines": lines, "more": more }))
+}
+
+/// So many messages of a chat, or of a forum's topic, from a place in it.
+async fn beside(client: &Client, peer: PeerRef, topic: Option<&str>, offset_id: i32, add_offset: i32, limit: i32) -> Result<tl::enums::messages::Messages> {
+    let peer = input_peer(peer);
+    if let Some(topic) = topic.and_then(|t| t.parse::<i32>().ok()) {
+        let ask = tl::functions::messages::GetReplies { peer: peer.clone(), msg_id: topic, offset_id, offset_date: 0, add_offset, limit, max_id: 0, min_id: 0, hash: 0 };
+        match client.invoke(&ask).await {
+            // The General topic, where it is the group's own history: what is of other topics is told apart by the store.
+            Err(e) if topic == GENERAL && no_thread(&e) => {}
+            got => return got.map_err(net),
+        }
+    }
+    let ask = tl::functions::messages::GetHistory { peer, offset_id, offset_date: 0, add_offset, limit, max_id: 0, min_id: 0, hash: 0 };
+    client.invoke(&ask).await.map_err(net)
 }
 
 /// How many messages a page holds.
@@ -1113,12 +1257,18 @@ pub fn chat_of(peer: &Peer) -> NewChat {
         _ => "channel",
     };
     let mut chat = NewChat { id: chat_id(peer.id()), name: peer.name().unwrap_or_default().to_string(), kind: kind.into(), ..NewChat::default() };
-    // A forum: a group whose messages are in topics (DECISIONS G39).
-    if let Peer::Group(g) = peer
-        && let tl::enums::Chat::Channel(c) = &g.raw
-        && c.forum
-    {
-        chat.extra = Some(json!({ "forum": true }));
+    // One that is open to all, looked at without being in it; and a forum: a group whose messages are in topics
+    // (DECISIONS G39).
+    let left = match peer {
+        Peer::Group(g) => match &g.raw {
+            tl::enums::Chat::Channel(c) => Some((c.left, c.forum)),
+            _ => None,
+        },
+        Peer::Channel(c) => Some((c.raw.left, false)),
+        _ => None,
+    };
+    if let Some((left, forum)) = left {
+        chat.extra = Some(if forum { json!({ "left": left, "forum": true }) } else { json!({ "left": left }) });
     }
     if let Peer::User(u) = peer {
         if u.is_self() {
@@ -1135,6 +1285,8 @@ pub fn chat_of_dialog(dialog: &grammers_client::peer::Dialog, known: &Known) -> 
     let mut chat = chat_of(peer);
     if let tl::enums::Dialog::Dialog(d) = &dialog.raw {
         chat.unread = Some(i64::from(d.unread_count));
+        chat.mentions = Some(i64::from(d.unread_mentions_count));
+        chat.lasting = Some(i64::from(d.ttl_period.unwrap_or(0)));
         chat.newest = dialog.last_message.as_ref().map(|m| m.date().as_millisecond());
         chat.pinned = Some(d.pinned);
         chat.archived = Some(d.folder_id == Some(1));
@@ -1162,7 +1314,13 @@ pub async fn unread_counts(client: &grammers_client::Client, many: usize) -> Vec
     let mut heard = Vec::new();
     while let Ok(Some(dialog)) = dialogs.next().await {
         if let tl::enums::Dialog::Dialog(d) = &dialog.raw {
-            heard.push(Heard::UnreadAtMost { chat: chat_id(dialog.peer().id()), unread: i64::from(d.unread_count), marked: Some(d.unread_mark), asked });
+            heard.push(Heard::UnreadAtMost {
+                chat: chat_id(dialog.peer().id()),
+                unread: i64::from(d.unread_count),
+                mentions: Some(i64::from(d.unread_mentions_count)),
+                marked: Some(d.unread_mark),
+                asked,
+            });
         }
         if heard.len() >= many {
             break;
@@ -1193,8 +1351,10 @@ pub fn heard_raw(raw: &tl::enums::Update, known: &Known, me: &str) -> Vec<Heard>
             vec![Heard::ReadUpTo { chat, upto: i64::from(u.max_id) }]
         }
         // Read on the phone, all of it or part: Telegram says how many are still unread.
-        U::ReadHistoryInbox(u) => vec![Heard::UnreadAtMost { chat: chat_id(PeerId::from(u.peer.clone())), unread: i64::from(u.still_unread_count), marked: None, asked: None }],
-        U::ReadChannelInbox(u) => vec![Heard::UnreadAtMost { chat: chat_id(PeerId::channel_unchecked(u.channel_id)), unread: i64::from(u.still_unread_count), marked: None, asked: None }],
+        U::ReadHistoryInbox(u) => vec![Heard::UnreadAtMost { chat: chat_id(PeerId::from(u.peer.clone())), unread: i64::from(u.still_unread_count), mentions: None, marked: None, asked: None }],
+        U::ReadChannelInbox(u) => {
+            vec![Heard::UnreadAtMost { chat: chat_id(PeerId::channel_unchecked(u.channel_id)), unread: i64::from(u.still_unread_count), mentions: None, marked: None, asked: None }]
+        }
         U::UserTyping(u) => {
             let who = chat_id(PeerId::user_unchecked(u.user_id));
             vec![Heard::Typing { chat: who.clone(), from_id: who, state: typing(&u.action).into() }]
@@ -1224,6 +1384,8 @@ pub fn heard_raw(raw: &tl::enums::Update, known: &Known, me: &str) -> Vec<Heard>
         },
         U::PinnedMessages(u) => vec![Heard::Pinned { chat: chat_id(PeerId::from(u.peer.clone())), ids: u.messages.iter().map(i32::to_string).collect(), pinned: u.pinned }],
         U::PinnedChannelMessages(u) => vec![Heard::Pinned { chat: chat_id(PeerId::channel_unchecked(u.channel_id)), ids: u.messages.iter().map(i32::to_string).collect(), pinned: u.pinned }],
+        // How long new messages stay, changed by either side.
+        U::PeerHistoryTtl(u) => vec![Heard::Chats(vec![NewChat { id: chat_id(PeerId::from(u.peer.clone())), lasting: Some(i64::from(u.ttl_period.unwrap_or(0))), ..NewChat::default() }])],
         U::DialogUnreadMark(u) => match &u.peer {
             tl::enums::DialogPeer::Peer(p) => vec![Heard::Chats(vec![NewChat { id: chat_id(PeerId::from(p.peer.clone())), marked: Some(u.unread), ..NewChat::default() }])],
             _ => Vec::new(),
@@ -1856,7 +2018,13 @@ pub async fn ask(client: &Client, known: &Known, me: &str, what: &Value, done: &
     match what["do"].as_str().unwrap_or_default() {
         "send" => {
             let peer = known.peer(&chat)?;
-            let mut going = Going { text: text(what, "text"), silent: what["silent"] == true, schedule: what["schedule"].as_i64().map(|at| at as i32), ..Going::default() };
+            let mut going = Going {
+                text: text(what, "text"),
+                entities: entities_in(known, &what["entities"]),
+                silent: what["silent"] == true,
+                schedule: what["schedule"].as_i64().map(|at| at as i32),
+                ..Going::default()
+            };
             // Into a forum's topic: an answer to its first message (the General topic takes none).
             going.answers = what["quote"]["id"].as_str().and_then(|q| q.parse().ok()).or_else(|| what["topic"].as_str().and_then(|t| t.parse::<i32>().ok()).filter(|t| *t > 1));
             if let Some(p) = what["poll"].as_object() {
@@ -1887,6 +2055,10 @@ pub async fn ask(client: &Client, known: &Known, me: &str, what: &Value, done: &
                 };
                 going.carries = Some(json!({ "kind": "poll", "question": question }));
                 going.media = Some(tl::types::InputMediaPoll { poll: poll.into(), correct_answers: None, attached_media: None, solution: None, solution_entities: None, solution_media: None }.into());
+            } else if what["contact"].is_object() {
+                let card = &what["contact"];
+                going.media = Some(tl::types::InputMediaContact { phone_number: text(card, "phone"), first_name: text(card, "name"), last_name: String::new(), vcard: String::new() }.into());
+                going.carries = Some(json!({ "kind": "contact", "name": card["name"] }));
             } else if let Some(sticker) = what["sticker"].as_str() {
                 going.media = Some(sticker_media(known, sticker)?.into());
                 let size = sticker.parse().ok().and_then(|id: i64| locked(&known.docs).get(&id).map(|d| d.size));
@@ -1904,6 +2076,10 @@ pub async fn ask(client: &Client, known: &Known, me: &str, what: &Value, done: &
                 let m = client.get_messages_by_id(from, &[id]).await.map_err(net)?.into_iter().flatten().next().ok_or_else(|| Error::NotFound("Telegram has no such message any more.".into()))?;
                 let media = m.media().and_then(|m| m.to_raw_input_media()).ok_or_else(|| Error::NotFound("That message carries nothing to send.".into()))?;
                 (going.media, going.carries) = (Some(media), m.media().and_then(media_json));
+            } else if let Some(more) = what["more"].as_array().filter(|m| !m.is_empty()) {
+                let files: Vec<&Value> = std::iter::once(&what["file"]).chain(more).collect();
+                let lines = album(client, me, peer, going, &files, what, done).await?;
+                return Ok(json!({ "lines": lines.iter().map(super::more::line_json).collect::<Vec<_>>() }));
             } else if let Some(f) = what["file"].as_object() {
                 going.media = Some(upload(client, f).await?);
                 going.carries = Some(Value::Object(f.clone()));
@@ -2010,7 +2186,12 @@ pub async fn ask(client: &Client, known: &Known, me: &str, what: &Value, done: &
             Ok(json!({}))
         }
         "read" => {
-            client.mark_as_read(known.peer(&chat)?).await.map_err(net)?;
+            let peer = known.peer(&chat)?;
+            client.mark_as_read(peer).await.map_err(net)?;
+            // Those that name the person are counted apart, and read apart.
+            if what["named"] == true {
+                client.invoke(&tl::functions::messages::ReadMentions { peer: input_peer(peer), top_msg_id: None }).await.map_err(net)?;
+            }
             Ok(json!({}))
         }
         // A forum group's topics, as Telegram lists them, the latest active first (DECISIONS G39).
@@ -2082,7 +2263,7 @@ pub async fn ask(client: &Client, known: &Known, me: &str, what: &Value, done: &
                 .ok_or_else(|| Error::NotFound("This post takes no comments now.".into()))?;
             let group = chat_id(PeerId::from(first.peer_id.clone()));
             let to = what["quote"]["id"].as_str().and_then(|q| q.parse::<i32>().ok()).unwrap_or(first.id);
-            let going = Going { text: text(what, "text"), answers: Some(to), ..Going::default() };
+            let going = Going { text: text(what, "text"), entities: entities_in(known, &what["entities"]), answers: Some(to), ..Going::default() };
             Ok(json!({ "line": super::more::line_json(&deliver(client, me, known.peer(&group)?, going, what, done).await?) }))
         }
         "typing" => {
@@ -2097,6 +2278,122 @@ pub async fn ask(client: &Client, known: &Known, me: &str, what: &Value, done: &
         // A chat's newest messages, or the 50 before one.
         "history" => page(client, me, known.peer(&chat)?, 0, known.read_out(&chat), false).await,
         "older" => page(client, me, known.peer(&chat)?, text(what, "id").parse().unwrap_or(0), known.read_out(&chat), false).await,
+        // The messages around one, or the 50 after one, in the chat or in one of a forum's topics.
+        "around" | "newer" => {
+            let (id, around) = (msg_id(what)?, what["do"] == "around");
+            let limit = if around { 2 * PAGE as i32 } else { PAGE as i32 };
+            // Counted from the first message that is newer than this one, so many places back.
+            let (offset_id, add_offset) = if around { (id, -(limit / 2)) } else { (id + 1, -limit) };
+            let got = beside(client, known.peer(&chat)?, what["topic"].as_str(), offset_id, add_offset, limit).await?;
+            let mut lines = lines_of_raw(got, me, known.read_out(&chat));
+            if !around {
+                lines.retain(|l| l["id"].as_str().and_then(|i| i.parse::<i32>().ok()).is_some_and(|i| i > id));
+            }
+            let of = |newer: bool| lines.iter().filter_map(|l| l["id"].as_str()?.parse::<i32>().ok()).filter(|i| if newer { *i > id } else { *i < id }).count() as i32;
+            let half = if around { limit / 2 - 1 } else { limit };
+            Ok(json!({ "more": of(false) >= half, "newer": of(true) >= half, "lines": lines }))
+        }
+        // The first message of a day: Telegram counts from a time as well as from a message.
+        "at" => {
+            let peer = known.peer(&chat)?;
+            let date = i32::try_from(what["at"].as_i64().unwrap_or(0) / 1000).unwrap_or(0);
+            let ask = tl::functions::messages::GetHistory { peer: input_peer(peer), offset_id: 0, offset_date: date, add_offset: -1, limit: 1, max_id: 0, min_id: 0, hash: 0 };
+            Ok(json!({ "lines": lines_of_raw(client.invoke(&ask).await.map_err(net)?, me, 0) }))
+        }
+        // Messages found by Telegram itself, in all there are of a chat: by words, or by what they carry.
+        "find" => {
+            use tl::enums::MessagesFilter as F;
+            let filter = match what["kind"].as_str().unwrap_or_default() {
+                "photos" => F::InputMessagesFilterPhotoVideo,
+                "files" => F::InputMessagesFilterDocument,
+                "links" => F::InputMessagesFilterUrl,
+                "voice" => F::InputMessagesFilterRoundVoice,
+                "music" => F::InputMessagesFilterMusic,
+                "named" => F::InputMessagesFilterMyMentions,
+                _ => F::InputMessagesFilterEmpty,
+            };
+            let ask = tl::functions::messages::Search {
+                peer: input_peer(known.peer(&chat)?),
+                q: text(what, "q"),
+                from_id: None,
+                saved_peer_id: None,
+                saved_reaction: None,
+                top_msg_id: what["topic"].as_str().and_then(|t| t.parse().ok()),
+                filter,
+                min_date: 0,
+                max_date: 0,
+                offset_id: text(what, "before").parse().unwrap_or(0),
+                add_offset: 0,
+                limit: PAGE as i32,
+                max_id: 0,
+                min_id: 0,
+                hash: 0,
+            };
+            let got = client.invoke(&ask).await.map_err(net)?;
+            let total = match &got {
+                tl::enums::messages::Messages::Slice(m) => m.count as usize,
+                tl::enums::messages::Messages::ChannelMessages(m) => m.count as usize,
+                all => many_in(all),
+            };
+            let more = many_in(&got) >= PAGE;
+            let mut lines = lines_of_raw(got, me, known.read_out(&chat));
+            lines.reverse();
+            Ok(json!({ "lines": lines, "more": more, "total": total }))
+        }
+        // Whom a message may name: a group's members by a part of their name, those who wrote last first.
+        "people" => {
+            let peer = known.peer(&chat)?;
+            let mut people = Vec::new();
+            let mut users = Vec::new();
+            if basic_group(&chat).is_some() {
+                let mut them = client.iter_participants(peer);
+                while let Some(p) = them.next().await.map_err(net)? {
+                    users.push(Peer::User(p.user));
+                    if users.len() >= 200 {
+                        break;
+                    }
+                }
+            } else {
+                let q = text(what, "q");
+                let filter = tl::types::ChannelParticipantsMentions { q: Some(q).filter(|q| !q.trim().is_empty()), top_msg_id: what["topic"].as_str().and_then(|t| t.parse().ok()) };
+                let ask = tl::functions::channels::GetParticipants { channel: peer.into(), filter: filter.into(), offset: 0, limit: 30, hash: 0 };
+                if let tl::enums::channels::ChannelParticipants::Participants(got) = client.invoke(&ask).await.map_err(net)? {
+                    users.extend(got.users.into_iter().map(|u| Peer::User(grammers_client::peer::User::from_raw(client, u))));
+                }
+            }
+            for user in users {
+                let Peer::User(u) = &user else { continue };
+                let id = chat_id(u.id());
+                if u.is_self() || u.deleted() {
+                    continue;
+                }
+                people.push(json!({ "id": id, "name": u.full_name(), "username": u.username(), "kind": "person" }));
+                if let Ok(Some(r)) = user.to_ref().await {
+                    known.set_peer(id.clone(), r);
+                }
+                known.set_whole(id, user);
+            }
+            Ok(json!({ "people": people }))
+        }
+        // Who read one of the person's own messages, and when: Telegram says it for a week, in groups of a hundred at most;
+        // of a chat with one person, only when it was read.
+        "read_by" => {
+            let (peer, id) = (known.peer(&chat)?, msg_id(what)?);
+            if matches!(known.whole(&chat), Some(Peer::User(_))) {
+                let tl::enums::OutboxReadDate::Date(d) = client.invoke(&tl::functions::messages::GetOutboxReadDate { peer: input_peer(peer), msg_id: id }).await.map_err(net)?;
+                return Ok(json!({ "read": [{ "id": chat, "at": i64::from(d.date) * 1000 }] }));
+            }
+            let them = client.invoke(&tl::functions::messages::GetMessageReadParticipants { peer: input_peer(peer), msg_id: id }).await.map_err(net)?;
+            let read: Vec<Value> = them
+                .into_iter()
+                .map(|tl::enums::ReadParticipantDate::Date(r)| {
+                    let who = chat_id(PeerId::user_unchecked(r.user_id));
+                    let name = known.whole(&who).and_then(|p| p.name().map(str::to_string));
+                    json!({ "id": who, "name": name, "at": i64::from(r.date) * 1000 })
+                })
+                .collect();
+            Ok(json!({ "read": read }))
+        }
         "pinned" => {
             let peer = known.peer(&chat)?;
             let mut found = client.search_messages(peer).filter(tl::enums::MessagesFilter::InputMessagesFilterPinned).limit(20);
@@ -2116,7 +2413,10 @@ pub async fn ask(client: &Client, known: &Known, me: &str, what: &Value, done: &
             Ok(json!({}))
         }
         "edit" => {
-            client.edit_message(known.peer(&chat)?, msg_id(what)?, InputMessage::new().text(text(what, "text"))).await.map_err(net)?;
+            client
+                .edit_message(known.peer(&chat)?, msg_id(what)?, InputMessage::new().text(text(what, "text")).fmt_entities(entities_in(known, &what["entities"]).unwrap_or_default()))
+                .await
+                .map_err(net)?;
             Ok(json!({}))
         }
         "delete" => {
@@ -2165,11 +2465,15 @@ pub async fn ask(client: &Client, known: &Known, me: &str, what: &Value, done: &
             if let Some(marked) = what["marked"].as_bool() {
                 client.invoke(&tl::functions::messages::MarkDialogUnread { unread: marked, parent_peer: None, peer: tl::types::InputDialogPeer { peer: peer.clone() }.into() }).await.map_err(net)?;
             }
-            if let Some(muted) = what["muted"].as_bool() {
+            // How long new messages stay for both sides: 0 is for good.
+            if let Some(lasting) = what["lasting"].as_i64() {
+                client.invoke(&tl::functions::messages::SetHistoryTtl { peer: peer.clone(), period: lasting.clamp(0, i64::from(i32::MAX)) as i32 }).await.map_err(net)?;
+            }
+            if let Some(until) = what["muted_until"].as_i64() {
                 let settings = tl::types::InputPeerNotifySettings {
                     show_previews: None,
                     silent: None,
-                    mute_until: Some(if muted { i32::MAX } else { 0 }),
+                    mute_until: Some(if until < 0 { i32::MAX } else { i32::try_from(until / 1000).unwrap_or(i32::MAX) }),
                     sound: None,
                     stories_muted: None,
                     stories_hide_sender: None,
@@ -2198,6 +2502,68 @@ pub async fn ask(client: &Client, known: &Known, me: &str, what: &Value, done: &
             }
             known.set_whole(chat.id.clone(), peer);
             Ok(json!({ "chat": { "id": chat.id, "name": chat.name, "kind": chat.kind, "extra": chat.extra } }))
+        }
+        // What an invite link, or the name of an open group or channel, leads to; and going in. Neither by itself.
+        "group_about" => {
+            let whole = |peer: &Peer| json!({ "id": chat_id(peer.id()), "name": peer.name(), "inside": chat_of(peer).extra.is_none_or(|e| e["left"] != true) });
+            match text(what, "link").strip_prefix('@') {
+                Some(name) => {
+                    let peer = client.resolve_username(name).await.map_err(net)?.ok_or_else(|| Error::NotFound(format!("Telegram has nobody and nothing called \"{name}\".")))?;
+                    if let Peer::User(u) = &peer {
+                        return Ok(json!({ "id": format!("@{name}"), "name": u.full_name(), "person": true }));
+                    }
+                    let at = peer.to_ref().await.ok().flatten().ok_or_else(|| Error::NotFound("Telegram did not say how to reach it.".into()))?;
+                    known.set_peer(chat_id(peer.id()), at);
+                    let mut said = whole(&peer);
+                    known.set_whole(chat_id(peer.id()), peer);
+                    let tl::enums::messages::ChatFull::Full(f) = client.invoke(&tl::functions::channels::GetFullChannel { channel: at.into() }).await.map_err(net)?;
+                    if let tl::enums::ChatFull::ChannelFull(c) = f.full_chat {
+                        (said["about"], said["members"]) = (json!(c.about), json!(c.participants_count));
+                    }
+                    Ok(said)
+                }
+                None => match client.invoke(&tl::functions::messages::CheckChatInvite { hash: text(what, "link") }).await.map_err(net)? {
+                    tl::enums::ChatInvite::Invite(i) => Ok(json!({ "name": i.title, "about": i.about, "members": i.participants_count, "asks": i.request_needed, "inside": false })),
+                    tl::enums::ChatInvite::Already(a) => {
+                        let peer = Peer::from_raw(client, a.chat.clone());
+                        learn_chats(client, known, vec![a.chat]).await;
+                        let mut said = whole(&peer);
+                        said["inside"] = json!(true);
+                        Ok(said)
+                    }
+                    tl::enums::ChatInvite::Peek(p) => Ok(whole(&Peer::from_raw(client, p.chat))),
+                },
+            }
+        }
+        "group_join" => {
+            use tl::enums::messages::ChatInviteJoinResult as Joined;
+            let link = text(what, "link");
+            let got = match link.strip_prefix('@') {
+                // One that is looked at already, by its number.
+                None if link.is_empty() => client.invoke(&tl::functions::channels::JoinChannel { channel: known.peer(&chat)?.into() }).await,
+                Some(name) => {
+                    let peer = client.resolve_username(name).await.map_err(net)?.ok_or_else(|| Error::NotFound(format!("Telegram has no group or channel called \"{name}\".")))?;
+                    let at = peer.to_ref().await.ok().flatten().ok_or_else(|| Error::NotFound("Telegram did not say how to reach it.".into()))?;
+                    client.invoke(&tl::functions::channels::JoinChannel { channel: at.into() }).await
+                }
+                None => client.invoke(&tl::functions::messages::ImportChatInvite { hash: link }).await,
+            };
+            let updates = match got {
+                Ok(Joined::Ok(r)) => r.updates,
+                Ok(Joined::WebView(_)) => return Err(Error::Invalid("This one asks something before it lets anybody in, in a window of its own. Join it in Telegram's own app.".into())),
+                // Its admins let people in one by one.
+                Err(e) if e.is("INVITE_REQUEST_SENT") => return Ok(json!({ "waits": true })),
+                Err(e) => return Err(net(e)),
+            };
+            let chats = match updates {
+                tl::enums::Updates::Updates(u) => u.chats,
+                tl::enums::Updates::Combined(u) => u.chats,
+                _ => Vec::new(),
+            };
+            let joined = chats.first().map(|c| chat_of(&Peer::from_raw(client, c.clone())));
+            learn_chats(client, known, chats).await;
+            let joined = joined.ok_or_else(|| Error::Net("Telegram let you in, but did not say to which chat. It comes into the list by itself.".into()))?;
+            Ok(json!({ "chat": joined.id, "whole": { "id": joined.id, "name": joined.name, "kind": joined.kind, "extra": joined.extra } }))
         }
         "contacts" => {
             let got = client.invoke(&tl::functions::contacts::GetContacts { hash: 0 }).await.map_err(net)?;

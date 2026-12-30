@@ -85,9 +85,31 @@ fn line_of(client: &Client, to: &Jid, id: &MessageId, message: &wa::Message) -> 
 /// Sends a message: words, a file with a caption, a voice message or a poll, perhaps in answer to another.
 async fn send(client: &Client, v: &Value, until: Instant) -> Answer {
     let (to, id) = (jid(v, "chat")?, own_id(v)?);
-    let message = written(client, v, &id).await?;
+    let mut message = written(client, v, &id).await?;
+    in_context(&mut message, v);
     acks::send(client, &to, &message, &id, until).await?;
     Ok(json!({ "line": line_of(client, &to, &id, &message) }))
+}
+
+/// Whom the words name, who are told so, and how long the message stays where the chat's messages disappear: both are said
+/// in the message itself.
+fn in_context(message: &mut wa::Message, v: &Value) {
+    let named: Vec<String> = v["mentions"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|m| *m != "everyone").map(str::to_string).collect();
+    let everyone = v["mentions"].as_array().into_iter().flatten().any(|m| m == "everyone");
+    let lasting = v["lasting"].as_u64().filter(|l| *l > 0).map(|l| l as u32);
+    if named.is_empty() && !everyone && lasting.is_none() {
+        return;
+    }
+    let Some(context) = crate::describe::context_of(message) else { return };
+    if !named.is_empty() {
+        context.mentioned_jid = named;
+    }
+    if everyone {
+        context.non_jid_mentions = Some(1);
+    }
+    if lasting.is_some() {
+        context.expiration = lasting;
+    }
 }
 
 /// The message an order says, its file uploaded.
@@ -96,6 +118,13 @@ async fn written(client: &Client, v: &Value, id: &MessageId) -> Result<wa::Messa
     let quote = if v["quote"].is_object() { quote_context(client, &v["quote"]) } else { None };
     if let Some(p) = v["poll"].as_object() {
         return poll(client, p, id);
+    }
+    if v["contact"].is_object() {
+        let mut m = wa::Message::default();
+        let mut card = contact(&v["contact"]);
+        card.context_info = quote.map(|c| MessageField::some(*c)).unwrap_or_default();
+        m.contact_message = MessageField::some(card);
+        return Ok(m);
     }
     Ok(if let Some(again) = v["copy"]["raw"].as_str() {
         // What another message carries (a sticker, a GIF), sent again from the same file, as WhatsApp's own apps do.
@@ -322,11 +351,25 @@ async fn info(client: &Client, v: &Value) -> Result<Value, String> {
             .iter()
             .map(|p| json!({ "id": p.jid.to_string(), "phone": p.phone_number.as_ref().map(|j| j.to_string()), "lid": p.lid.as_ref().map(|j| j.to_string()), "admin": format!("{:?}", p.participant_type) != "Member" }))
             .collect();
-        return Ok(json!({ "name": g.subject, "about": g.description, "members": members }));
+        let mut out = json!({ "name": g.subject, "about": g.description, "members": members, "lasting": crate::lasting(&g), "extra": {} });
+        crate::rules(&g, &mut out["extra"]);
+        return Ok(out);
     }
     let users = client.contacts().get_user_info(std::slice::from_ref(&who)).await.map_err(|e| e.to_string())?;
     let u = users.values().next();
     Ok(json!({ "about": u.and_then(|u| u.status.clone()), "business": u.is_some_and(|u| u.is_business), "phone": who.is_pn().then(|| format!("+{}", who.user)) }))
+}
+
+/// Somebody's name and number, as WhatsApp's apps write a card: they know the person by `waid`.
+fn contact(v: &Value) -> wa::message::ContactMessage {
+    let (name, phone) = (text(v, "name"), text(v, "phone"));
+    let digits: String = phone.chars().filter(char::is_ascii_digit).collect();
+    // What stands for something in a card is said to be only a sign.
+    let said = name.replace('\\', "\\\\").replace(';', "\\;").replace(',', "\\,").replace(['\n', '\r'], " ");
+    let mut card = wa::message::ContactMessage::default();
+    card.vcard = Some(format!("BEGIN:VCARD\nVERSION:3.0\nN:;{said};;;\nFN:{said}\nTEL;type=CELL;waid={digits}:+{digits}\nEND:VCARD"));
+    card.display_name = Some(name);
+    card
 }
 
 /// A poll: its question and answers, one answer or several to pick; kept with its secret, to count votes.
@@ -489,6 +532,42 @@ async fn group_set(client: &Client, v: &Value) -> Answer {
             Err(e) => problems.push(format!("the description: {e}")),
         }
     }
+    // What the group's admins decide: each on its own, and what did not work is said.
+    let rule = |key: &str| v[key].as_bool();
+    if let Some(on) = rule("only_admins_write")
+        && let Err(e) = g.set_announce(chat.clone(), on).await
+    {
+        problems.push(format!("who may write: {e}"));
+    }
+    if let Some(on) = rule("only_admins_edit")
+        && let Err(e) = g.set_locked(chat.clone(), on).await
+    {
+        problems.push(format!("who may change the group: {e}"));
+    }
+    if let Some(on) = rule("everyone_adds") {
+        let mode = if on { whatsapp_rust::MemberAddMode::AllMemberAdd } else { whatsapp_rust::MemberAddMode::AdminAdd };
+        if let Err(e) = g.set_member_add_mode(chat.clone(), mode).await {
+            problems.push(format!("who may add people: {e}"));
+        }
+    }
+    if let Some(on) = rule("asks_to_join") {
+        let mode = if on { whatsapp_rust::MembershipApprovalMode::On } else { whatsapp_rust::MembershipApprovalMode::Off };
+        if let Err(e) = g.set_membership_approval(chat.clone(), mode).await {
+            problems.push(format!("who is let in: {e}"));
+        }
+    }
+    if let Some(path) = v["picture"].as_str() {
+        let went = match path {
+            "" => g.remove_profile_picture(chat.clone()).await.map(|_| ()).map_err(|e| e.to_string()),
+            path => match std::fs::read(path) {
+                Ok(bytes) => g.set_profile_picture(chat.clone(), bytes).await.map(|_| ()).map_err(|e| e.to_string()),
+                Err(e) => Err(format!("it could not be read ({e})")),
+            },
+        };
+        if let Err(e) = went {
+            problems.push(format!("the picture: {e}"));
+        }
+    }
     for (key, what) in [("add", "adding"), ("remove", "removing"), ("promote", "making admins"), ("demote", "taking admins away")] {
         let them = members(v, key);
         if them.is_empty() {
@@ -607,7 +686,9 @@ async fn vote(client: &Client, v: &Value, until: Instant) -> Answer {
 /// A message sent on as WhatsApp's apps forward: marked forwarded, from the same file.
 async fn forward(client: &Client, v: &Value, until: Instant) -> Answer {
     let (to, id) = (jid(v, "to")?, own_id(v)?);
-    let message = unraw(v["raw"].as_str().unwrap_or_default()).ok_or("the message could not be read")?.get_base_message().prepare_for_forward();
+    let mut message = unraw(v["raw"].as_str().unwrap_or_default()).ok_or("the message could not be read")?.get_base_message().prepare_for_forward();
+    // In a chat whose messages disappear this one does too.
+    in_context(&mut message, &json!({ "lasting": v["lasting"] }));
     acks::send(client, &to, &message, &id, until).await?;
     let mut line = line_of(client, &to, &id, &message);
     line["forwarded"] = json!(true);
@@ -685,7 +766,7 @@ async fn read(client: &Client, v: &Value) -> Answer {
 }
 
 /// A chat pinned, archived, muted or marked unread, or no longer: each is tried, whatever came of the one before.
-async fn chat_set(client: &Client, v: &Value) -> Answer {
+async fn chat_set(client: &Client, v: &Value, until: Instant) -> Answer {
     let chat = jid(v, "chat")?;
     let a = client.chat_actions();
     let mut went = Ok(());
@@ -695,13 +776,73 @@ async fn chat_set(client: &Client, v: &Value) -> Answer {
     if let Some(x) = v["archived"].as_bool() {
         went = went.and(if x { a.archive_chat(&chat, None).await } else { a.unarchive_chat(&chat, None).await });
     }
-    if let Some(m) = v["muted"].as_bool() {
-        went = went.and(if m { a.mute_chat(&chat).await } else { a.unmute_chat(&chat).await });
+    if let Some(until) = v["muted_until"].as_i64() {
+        went = went.and(match until {
+            0 => a.unmute_chat(&chat).await,
+            t if t > 0 => a.mute_chat_until(&chat, t).await,
+            _ => a.mute_chat(&chat).await,
+        });
     }
     if let Some(m) = v["marked"].as_bool() {
         went = went.and(a.mark_chat_as_read(&chat, !m, None).await);
     }
-    went.map(|()| json!({})).map_err(failed)
+    went.map_err(failed)?;
+    // How long new messages stay, for everyone in the chat: a group's is the group's, a person's is said to them.
+    if let Some(lasting) = v["lasting"].as_u64() {
+        let lasting = u32::try_from(lasting).map_err(|_| "that is too long")?;
+        if chat.is_group() {
+            client.groups().set_ephemeral(chat, lasting).await.map_err(failed)?;
+        } else {
+            let breaks = ACKS.breaks();
+            return acted(client.set_chat_disappearing_timer(chat, lasting).await, breaks, until).await;
+        }
+    }
+    Ok(json!({}))
+}
+
+/// The favourite chats: WhatsApp keeps them as one list, which goes whole each time (`schemas::FAVORITES`).
+async fn favourites(client: &Client, v: &Value) -> Answer {
+    let mut act = wa::sync_action_value::FavoritesAction::default();
+    act.favorites = v["chats"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|id| {
+            let mut one = wa::sync_action_value::favorites_action::Favorite::default();
+            one.id = Some(id.to_string());
+            one
+        })
+        .collect();
+    let mut value = wa::SyncActionValue::default();
+    value.favorites_action = MessageField::some(act);
+    value.timestamp = Some(now_ms());
+    client.send_app_state_action(&whatsapp_rust::schemas::FAVORITES, &[], &value).await.map(|()| json!({})).map_err(failed)
+}
+
+/// Who asked to join a group; or the answer to them.
+async fn group_requests(client: &Client, v: &Value) -> Answer {
+    let (chat, g) = (jid(v, "chat")?, client.groups());
+    let them = members(v, "who");
+    if them.is_empty() {
+        let all = g.get_membership_requests(chat).await.map_err(failed)?;
+        return Ok(json!({ "requests": all.iter().map(|r| json!({ "id": r.jid.to_string(), "at": r.request_time.map(|t| t * 1000) })).collect::<Vec<_>>() }));
+    }
+    let went = if v["let_in"] == true { g.approve_membership_requests(chat, &them).await } else { g.reject_membership_requests(chat, &them).await }.map_err(failed)?;
+    match went.iter().find(|a| a.status.as_deref().is_some_and(|s| s != "200")) {
+        Some(a) => Err(Fail::Not(format!("WhatsApp said {} about {}", a.status.as_deref().unwrap_or("no"), a.jid))),
+        None => Ok(json!({})),
+    }
+}
+
+/// How long a message stays pinned: WhatsApp's apps offer a day, a week and a month.
+fn pin_for(seconds: Option<i64>) -> whatsapp_rust::PinDuration {
+    use whatsapp_rust::PinDuration as For;
+    match seconds {
+        Some(s) if s <= 86_400 => For::Hours24,
+        Some(s) if s > 604_800 => For::Days30,
+        _ => For::Days7,
+    }
 }
 
 /// What needs nothing of WhatsApp now: counting votes, and a call that is going, which has a connection of its own.
@@ -781,7 +922,7 @@ async fn done(client: &Arc<Client>, v: &Value, until: Instant) -> Answer {
         "pin" => {
             let m = Addressed::of(v, false)?;
             let at = m.at()?;
-            let went = if v["pinned"] == false { client.unpin_message(&at).await } else { client.pin_message(&at, whatsapp_rust::PinDuration::Days7).await };
+            let went = if v["pinned"] == false { client.unpin_message(&at).await } else { client.pin_message(&at, pin_for(v["lasts"].as_i64())).await };
             acted(went, breaks, until).await
         }
         "star" => {
@@ -862,18 +1003,52 @@ async fn done(client: &Arc<Client>, v: &Value, until: Instant) -> Answer {
             let chat = jid(v, "chat")?;
             client.fetch_message_history(&chat, &text(v, "id"), v["mine"].as_bool().unwrap_or(false), v["at"].as_i64().unwrap_or(0), 50).await.map(|_| nothing()).map_err(failed)
         }
-        // Only the person's own messages are changed or deleted for everyone (the core says so before it asks).
+        // The person's own messages are changed or deleted for everyone, and as a group's admin those of others are deleted
+        // (the core says so before it asks).
         "edit" | "delete" if channel => post_changed(client, v, until).await,
         "edit" => {
             let m = Addressed::of(v, true)?;
-            let edit = whatsapp_rust::EditRequest::new(m.at()?, wa::Message::text(text(v, "text").as_str()));
+            let mut words = wa::Message::text(text(v, "text").as_str());
+            in_context(&mut words, v);
+            let edit = whatsapp_rust::EditRequest::new(m.at()?, words);
             acted(client.edit_message(edit).await, breaks, until).await
         }
         "delete" => {
             let m = Addressed::of(v, true)?;
             acted(client.revoke_message(&m.at()?).await, breaks, until).await
         }
-        "chat_set" => chat_set(client, v).await,
+        "chat_set" => chat_set(client, v, until).await,
+        "favourites" => favourites(client, v).await,
+        "group_requests" => group_requests(client, v).await,
+        // A group's link: what it leads to, before the person joins; and joining.
+        "group_about" => {
+            let g = client.groups().get_invite_info(&text(v, "link")).await.map_err(failed)?;
+            Ok(json!({ "id": g.id.to_string(), "name": g.subject, "about": g.description, "members": g.participant_count, "asks": g.membership_approval }))
+        }
+        "group_join" => {
+            let went = client.groups().join_with_invite_code(&text(v, "link")).await.map_err(failed)?;
+            Ok(json!({ "chat": went.group_jid().to_string(), "waits": matches!(went, whatsapp_rust::JoinGroupResult::PendingApproval(_)) }))
+        }
+        // One message of a chat whose messages disappear, kept in it for everyone, or no longer.
+        "keep" => {
+            let m = Addressed::of(v, false)?;
+            acted(client.keep_message(&m.at()?, v["stays"] != false).await, breaks, until).await
+        }
         other => Err(Fail::Not(format!("the helper does not know \"{other}\""))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_card_is_known_by_its_number_and_its_name_stays_a_name() {
+        let card = contact(&json!({ "name": "Anning; Mary, \"M\"", "phone": "+447700900123" }));
+        assert_eq!(card.display_name.as_deref(), Some("Anning; Mary, \"M\""));
+        let vcard = card.vcard.unwrap();
+        assert!(vcard.contains("FN:Anning\\; Mary\\, \"M\"\n") && vcard.contains("TEL;type=CELL;waid=447700900123:+447700900123\n"), "{vcard}");
+        // A name cannot put a line of its own in the card.
+        assert_eq!(contact(&json!({ "name": "Mary\nTEL:+1", "phone": "+447700900123" })).vcard.unwrap().lines().count(), 6);
     }
 }

@@ -12,9 +12,9 @@
 //! It is told whole and in WhatsApp's order (`events.rs`).
 //!
 //! What the core asks is done (`orders.rs`), and is said to be done when WhatsApp says so (`acks.rs`): sending (words, files, voice messages, stickers, polls, replies),
-//! forwarding, fetching a file as it comes, a picture, a group's members, reacting, voting and counting votes,
+//! forwarding, fetching a file as it comes, a picture, a group's members, its rules and who asks to join it, reacting, voting and counting votes,
 //! marking as read or unread, typing, presence, older messages, editing, deleting (for everyone or the person),
-//! pinning and starring messages, pinning, archiving, muting, clearing and deleting chats, blocking, and finding
+//! pinning, starring and keeping messages, pinning, archiving, muting (for a time), favourites, how long messages stay, clearing and deleting chats, blocking, and finding
 //! whether a number is on WhatsApp.
 
 mod acks;
@@ -97,6 +97,22 @@ fn state_of(status: Option<i32>) -> Option<&'static str> {
     }
 }
 
+/// Whether a message names the person, or answers them: by either of the ids they go by.
+fn for_me(client: &Client, d: &Value) -> bool {
+    let mine: Vec<String> = [client.pn(), client.lid()].into_iter().flatten().map(|j| j.to_non_ad().to_string()).collect();
+    let me = |id: &Value| id.as_str().and_then(|i| i.parse::<Jid>().ok()).is_some_and(|j| mine.contains(&j.to_non_ad().to_string()));
+    d["extra"]["everyone"] == true || d["extra"]["mentions"].as_array().into_iter().flatten().any(me) || me(&d["quote"]["from_id"])
+}
+
+fn mark_for_me(client: &Client, d: &mut Value, mine: bool) {
+    if !mine && for_me(client, d) {
+        if !d["extra"].is_object() {
+            d["extra"] = json!({});
+        }
+        d["extra"]["for_me"] = json!(true);
+    }
+}
+
 /// Messages from history are old: they are kept, not counted as new. Each chat's unread count is WhatsApp's own.
 pub(crate) async fn history(client: &Client, sync: &wa::HistorySync) {
     for p in &sync.pushnames {
@@ -110,7 +126,8 @@ pub(crate) async fn history(client: &Client, sync: &wa::HistorySync) {
         let id = c.id.clone();
         let name = c.name.clone().or_else(|| c.display_name.clone()).unwrap_or_default();
         say(
-            json!({ "event": "chat", "id": id, "name": name, "kind": kind_of(&id), "unread": c.unread_count.unwrap_or(0), "pinned": c.pinned.unwrap_or(0) > 0, "archived": c.archived.unwrap_or(false), "muted_until": c.mute_end_time.unwrap_or(0) }),
+            json!({ "event": "chat", "id": id, "name": name, "kind": kind_of(&id), "unread": c.unread_count.unwrap_or(0), "pinned": c.pinned.unwrap_or(0) > 0, "archived": c.archived.unwrap_or(false),
+                    "muted_until": muted_until(c.mute_end_time), "lasting": c.ephemeral_expiration.unwrap_or(0) }),
         );
         let mut messages: Vec<&wa::WebMessageInfo> = c.messages.iter().filter_map(|m| m.message.as_option()).collect();
         messages.sort_by_key(|m| m.message_timestamp.unwrap_or(0));
@@ -142,8 +159,29 @@ pub(crate) async fn history(client: &Client, sync: &wa::HistorySync) {
             for (k, v) in fields.as_object().into_iter().flatten() {
                 d[k] = v.clone();
             }
+            mark_for_me(client, &mut d, mine);
+            // How long it stays is counted from when it came, or was read; one that someone kept in the chat stays.
+            let kept = m.keep_in_chat.as_option().and_then(|k| k.keep_type).map(|k| k as i32) == Some(1);
+            if let Some(lasts) = m.ephemeral_duration.filter(|s| *s > 0) {
+                let from = m.ephemeral_start_timestamp.or(m.message_timestamp).unwrap_or(0);
+                d["expires"] = json!((from as i64 + i64::from(lasts)) * 1000);
+            }
+            if kept {
+                d["stays"] = json!(true);
+            }
             say(d);
         }
+    }
+}
+
+/// Until when a chat is muted, in milliseconds as everywhere else: history says it in seconds. -1: until the person says
+/// otherwise, which WhatsApp also says as the end of all time.
+fn muted_until(seconds: Option<u64>) -> i64 {
+    match seconds.map(|s| s as i64) {
+        None | Some(0) => 0,
+        // After the year 2200.
+        Some(s) if !(0..7_258_118_400).contains(&s) => -1,
+        Some(s) => s * 1000,
     }
 }
 
@@ -179,14 +217,25 @@ pub(crate) async fn heard(client: &Client, ctx: &MessageContext) {
         }
         return;
     }
+    // A message of a chat whose messages disappear, kept in it by someone, or no longer.
+    if let Some(k) = base.keep_in_chat_message.as_option() {
+        let target = k.key.as_option().and_then(|k| k.id.clone()).unwrap_or_default();
+        let stays = k.keep_type.map(|t| t as i32) == Some(1);
+        under_both(client, &s.chat, "chat", json!({ "event": "stays", "id": target, "stays": stays })).await;
+        return;
+    }
     if let Some(p) = base.protocol_message.as_option() {
         let target = p.key.as_option().and_then(|k| k.id.clone()).unwrap_or_default();
         match p.r#type.map(|t| t as i32) {
             Some(0) => under_both(client, &s.chat, "chat", json!({ "event": "deleted", "id": target, "from_id": s.sender.to_string() })).await,
+            // How long new messages of the chat stay, changed by either side.
+            Some(3) => under_both(client, &s.chat, "id", json!({ "event": "chat_state", "lasting": p.ephemeral_expiration.unwrap_or(0) })).await,
             Some(14) => {
                 if let Some(edited) = p.edited_message.as_option() {
-                    let d = describe(edited);
-                    under_both(client, &s.chat, "chat", json!({ "event": "edit", "id": target, "text": d["text"] })).await;
+                    let mut d = describe(edited);
+                    mark_for_me(client, &mut d, s.is_from_me);
+                    let extra = json!({ "mentions": d["extra"]["mentions"], "for_me": d["extra"]["for_me"] });
+                    under_both(client, &s.chat, "chat", json!({ "event": "edit", "id": target, "text": d["text"], "extra": extra })).await;
                 }
             }
             _ => {}
@@ -209,6 +258,7 @@ pub(crate) async fn heard(client: &Client, ctx: &MessageContext) {
     for (k, v) in fields.as_object().into_iter().flatten() {
         d[k] = v.clone();
     }
+    mark_for_me(client, &mut d, s.is_from_me);
     say(d);
 }
 
@@ -227,6 +277,20 @@ impl log::Log for Log {
     fn flush(&self) {}
 }
 
+/// How long a group's new messages stay, in seconds; 0: for good.
+pub(crate) fn lasting(g: &whatsapp_rust::GroupMetadata) -> u32 {
+    g.ephemeral.as_ref().and_then(|e| e.expiration).unwrap_or(0)
+}
+
+/// What a group's admins decided for it: who writes, who changes its name, who adds people, and whether those who come by
+/// its link wait to be let in.
+pub(crate) fn rules(g: &whatsapp_rust::GroupMetadata, extra: &mut Value) {
+    extra["only_admins_write"] = json!(g.is_announcement);
+    extra["only_admins_edit"] = json!(g.is_locked);
+    extra["everyone_adds"] = json!(g.member_add_mode == Some(whatsapp_rust::MemberAddMode::AllMemberAdd));
+    extra["asks_to_join"] = json!(g.membership_approval);
+}
+
 /// Every group the person is in, with its name and members, and the community it is part of (DECISIONS G38): one
 /// question, at each connection. A community itself is said as one, not as a chat.
 pub(crate) async fn groups(client: &Client) {
@@ -243,9 +307,12 @@ pub(crate) async fn groups(client: &Client) {
         let members: Vec<Value> = g.participants.iter().map(|p| json!({ "id": p.jid.to_string(), "phone": p.phone_number.as_ref().map(|j| j.to_string()), "lid": p.lid.as_ref().map(|j| j.to_string()), "admin": format!("{:?}", p.participant_type) != "Member" })).collect();
         let community = g.parent_group_jid.as_ref().map(|p| p.to_string());
         let community_name = community.as_ref().and_then(|c| names.get(c)).cloned();
-        let extra = json!({ "community": community, "announcements": g.is_default_sub_group, "general": g.is_general_chat });
+        let mut extra = json!({ "community": community, "announcements": g.is_default_sub_group, "general": g.is_general_chat });
+        rules(&g, &mut extra);
         let kind = if g.is_parent_group { "community" } else { "group" };
-        say(json!({ "event": "chat", "id": id.to_string(), "name": g.subject, "kind": kind, "about": g.description, "members": members, "place": community_name, "extra": extra }));
+        say(
+            json!({ "event": "chat", "id": id.to_string(), "name": g.subject, "kind": kind, "about": g.description, "members": members, "place": community_name, "extra": extra, "lasting": lasting(&g) }),
+        );
     }
 }
 
@@ -257,6 +324,18 @@ pub(crate) async fn channels(client: &Client) {
         let role = c.role.map(|r| format!("{r:?}").to_lowercase());
         let extra = json!({ "followers": c.subscriber_count, "verified": format!("{:?}", c.verification) == "Verified", "role": role, "picture_url": c.picture_url });
         say(json!({ "event": "chat", "id": c.jid.to_string(), "name": c.name, "kind": "channel", "about": c.description, "extra": extra }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mute_is_said_in_milliseconds_and_for_ever_as_such() {
+        assert_eq!(muted_until(None), 0);
+        assert_eq!(muted_until(Some(1_800_000_000)), 1_800_000_000_000);
+        assert_eq!(muted_until(Some(u64::MAX)), -1, "WhatsApp's -1, in a number without a sign");
     }
 }
 

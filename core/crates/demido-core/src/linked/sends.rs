@@ -89,6 +89,8 @@ pub(super) struct Look {
     pub text: String,
     /// What it carries: its `kind`, `size`, `width` and `height`, a poll's `question`.
     pub media: Option<Value>,
+    /// How many files it carries after the first, in the same message (Discord).
+    pub more: usize,
     pub quote: Option<String>,
     pub topic: Option<String>,
 }
@@ -112,6 +114,7 @@ impl Look {
             taken: what["taken"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_string)).collect(),
             text: what["text"].as_str().unwrap_or_default().to_string(),
             media: what["file"].as_object().map(|f| Value::Object(f.clone())),
+            more: what["more"].as_array().map_or(0, Vec::len),
             quote: what["quote"]["id"].as_str().map(str::to_string),
             topic,
         }
@@ -141,6 +144,7 @@ impl Look {
             || self.taken.contains(&line.id)
             || words(&self.text) != words(&line.text)
             || !same_file(self.media.as_ref(), line.media.as_ref())
+            || self.more != line.extra.as_ref().and_then(|e| e["more"].as_array()).map_or(0, Vec::len)
             || (topic != self.topic.as_deref() && !(self.topic.is_none() && self.quote.is_some()))
         {
             return Like::Not;
@@ -172,6 +176,9 @@ fn same_file(ours: Option<&Value>, theirs: Option<&Value>) -> bool {
     };
     if ours["kind"] == "poll" || theirs["kind"] == "poll" {
         return ours["kind"] == theirs["kind"] && ours["question"].as_str().map(str::trim) == theirs["question"].as_str().map(str::trim);
+    }
+    if ours["kind"] == "contact" || theirs["kind"] == "contact" {
+        return ours["kind"] == theirs["kind"] && ours["name"].as_str().map(str::trim) == theirs["name"].as_str().map(str::trim);
     }
     match (ours["size"].as_u64(), theirs["size"].as_u64()) {
         (Some(ours), Some(theirs)) if ours == theirs => return true,
@@ -576,6 +583,7 @@ impl Linked {
                 taken: Vec::new(),
                 text: draft.text,
                 media: draft.media,
+                more: draft.extra.as_ref().and_then(|e| e["more"].as_array()).map_or(0, Vec::len),
                 quote: draft.quote.as_ref().and_then(|q| q["id"].as_str().map(str::to_string)),
                 topic: draft.extra.as_ref().and_then(|e| e["topic"].as_str().map(str::to_string)),
             };
@@ -681,6 +689,8 @@ mod tests {
         assert!(same(json!({ "kind": "gif", "mime": "image/gif", "size": 900 }), json!({ "kind": "gif", "mime": "video/mp4", "size": 80 })));
         let poll = |q: &str| json!({ "kind": "poll", "question": q });
         assert!(same(poll("When?"), poll("When? ")) && !same(poll("When?"), poll("Where?")));
+        let card = |n: &str| json!({ "kind": "contact", "name": n });
+        assert!(same(card("Mary"), card("Mary")) && !same(card("Mary"), card("Percy")));
         // A link that shows a GIF was sent as words.
         assert!(same(Value::Null, json!({ "kind": "gif" })) && !same(Value::Null, file("gif", 9)) && !same(file("gif", 9), Value::Null));
     }

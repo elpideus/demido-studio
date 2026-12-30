@@ -76,10 +76,9 @@ for (const service of ['whatsapp', 'telegram', 'discord']) {
   if (!accounts.some((a) => a.service === service)) continue
   add(`messages-${service}`, `/messages/${service}`)
   const open = async (page) => {
-    if (service === 'discord') await page.press(/^(MA|Makers)/, true)
+    // The stand-in's own server: it answers for its members, its history and its forum.
+    if (service === 'discord') await page.press(/^Heron Watch/, true)
     await page.press(service === 'discord' ? '#general' : 'Allotment volunteers', true)
-    // The member list is asked of the service itself, which does not know the channels the demo wrote.
-    if (service === 'discord') await page.press(/^Member list$/, true)
     await sleep(900)
   }
   add(`messages-${service}-chat`, `/messages/${service}`, open)

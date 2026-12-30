@@ -3,7 +3,7 @@
    video stickers playing by themselves while they are seen; Telegram's animated stickers (Lottie); round videos;
    voice messages with their waveform; documents; places; contacts; polls to vote in; a link's preview. */
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Check, Copy, FileText, ImageIcon, MapPin, Pause, Play, UserRound } from 'lucide-react'
+import { Check, Copy, FileText, ImageIcon, MapPin, MessageCircle, Pause, Play, UserRound } from 'lucide-react'
 import { toast } from '@/data/toasts'
 import { Button, Icon } from '@/ui'
 import { copyText } from '@/ui/clipboard'
@@ -267,7 +267,7 @@ export interface Carrier { chat: string; id: string; mine: boolean; media: Media
 
 /** What a message carries, as its service shows it. `local`: the address of its file here, for one that is on its way or
     was sent from this window: nothing is fetched back that the person has just given. */
-export function Carried({ line, account, service, local, onOpen, onVote }: { line: Carrier; account: string; service: string; local?: string; onOpen: (src: string, kind: 'image' | 'video') => void; onVote?: (options: string[]) => Promise<void> }) {
+export function Carried({ line, account, service, local, onOpen, onVote, onWrite }: { line: Carrier; account: string; service: string; local?: string; onOpen: (src: string, kind: 'image' | 'video') => void; onVote?: (options: string[]) => Promise<void>; /** Opens a chat with the number on a card. */ onWrite?: (number: string) => void }) {
   const m = line.media
   if (!m) return null
   const src = local ?? fileUrl(account, line.chat, line.id)
@@ -314,7 +314,10 @@ export function Carried({ line, account, service, local, onOpen, onVote }: { lin
         <div className="wa__doc">
           <span className="wa__doc-icon"><Icon icon={UserRound} /></span>
           <span className="wa__doc-text"><strong>{m.name || 'Contact'}</strong><span className="d-type-caption d-text-tertiary">{number}</span></span>
-          {number && <Button size="sm" variant="ghost" iconOnly aria-label="Copy the number" onClick={() => void copyText(number)}><Icon icon={Copy} size="sm" /></Button>}
+          <span className="wa__doc-acts">
+            {number && onWrite && <Button size="sm" variant="ghost" iconOnly aria-label={`Write to ${m.name || 'them'}`} onClick={() => onWrite(number)}><Icon icon={MessageCircle} size="sm" /></Button>}
+            {number && <Button size="sm" variant="ghost" iconOnly aria-label="Copy the number" onClick={() => void copyText(number)}><Icon icon={Copy} size="sm" /></Button>}
+          </span>
         </div>
       )
     }
@@ -326,14 +329,14 @@ export function Carried({ line, account, service, local, onOpen, onVote }: { lin
 }
 
 /** Photos and videos sent together: a grid, as an album shows them. */
-export function Album({ lines, account, service, onOpen }: { lines: Carrier[]; account: string; service: string; onOpen: (src: string, kind: 'image' | 'video') => void }) {
+export function Album({ lines, account, service, local, onOpen }: { lines: Carrier[]; account: string; service: string; /** The addresses of the person's own files, while they are on their way. */ local?: (string | null)[]; onOpen: (src: string, kind: 'image' | 'video') => void }) {
   const shown = lines.slice(0, 4)
   return (
     <div className="wa__album" data-count={Math.min(4, lines.length)}>
       {shown.map((l, i) => {
         const m = l.media!
-        const src = fileUrl(account, l.chat, l.id)
-        const pic = (service === 'telegram' || service === 'discord') && m.preview ? thumbUrl(account, l.chat, l.id) : m.kind === 'image' && service !== 'telegram' ? src : tinyUrl(m.thumb)
+        const src = local ? local[i] ?? '' : fileUrl(account, l.chat, l.id)
+        const pic = local ? (m.kind === 'image' ? src || undefined : tinyUrl(m.thumb)) : (service === 'telegram' || service === 'discord') && m.preview ? thumbUrl(account, l.chat, l.id) : m.kind === 'image' && (service !== 'telegram' || !m.thumb) ? src : tinyUrl(m.thumb)
         return (
           <button key={l.id} type="button" style={{ backgroundImage: m.thumb ? `url(${tinyUrl(m.thumb)})` : undefined }} onClick={() => onOpen(src, m.kind === 'image' ? 'image' : 'video')}>
             {pic && <img src={pic} alt="" loading="lazy" />}

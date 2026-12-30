@@ -19,3 +19,17 @@ export async function prepare(file: File): Promise<Pending> {
   return { file, kind, preview, thumb, width, height, seconds: element instanceof HTMLVideoElement ? Math.round(element.duration) : undefined }
 }
 
+/** At most this many go in one message. */
+const TOGETHER = 10
+/** Which of some files go in one message. Telegram puts photos and videos together, files with files, and music with music;
+    a Discord message takes any; on WhatsApp each is a message of its own, which its apps show together. */
+export function bundled(service: string, files: Pending[]): Pending[][] {
+  const kind = (f: Pending) => (service === 'discord' ? (f.kind === 'voice' ? null : 'any') : service !== 'telegram' ? null : f.kind === 'image' || f.kind === 'video' ? 'seen' : f.kind === 'document' || f.kind === 'audio' ? f.kind : null)
+  const out: Pending[][] = []
+  for (const f of files) {
+    const last = out.at(-1)
+    if (last && kind(f) !== null && kind(last[0]!) === kind(f) && last.length < TOGETHER) last.push(f)
+    else out.push([f])
+  }
+  return out
+}

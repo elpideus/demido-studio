@@ -81,6 +81,13 @@ impl Linked {
         for (chat, msg, _) in gone {
             thumbs(chat, msg).iter().for_each(|t| remove(&folder.join("thumbs"), t));
         }
+        // A Discord message's further files are named after it and their place (`more::part_of`).
+        if self.get(id).is_ok_and(|a| a.service == "discord") {
+            let theirs: Vec<String> = gone.iter().map(|(chat, msg, _)| format!("{}-{}_", safe(chat), safe(msg))).collect();
+            for dir in ["media", "thumbs"].map(|d| folder.join(d)) {
+                older(&dir, Duration::ZERO).iter().filter(|f| theirs.iter().any(|t| f.starts_with(t.as_str()))).for_each(|f| remove(&dir, f));
+            }
+        }
         Ok(())
     }
 
@@ -97,6 +104,15 @@ impl Linked {
     pub(super) fn file_came(&self, id: &str, chat: &str, msg: &str, file: &str) -> Result<()> {
         let kept = self.db.with(|c| c.execute("UPDATE linked_messages SET file = ?4 WHERE account = ?1 AND chat = ?2 AND id = ?3 AND deleted = 0", [id, chat, msg, file]))?;
         if kept > 0 {
+            return Ok(());
+        }
+        remove(&self.folder(id).join("media"), file);
+        Err(Error::NotFound("This message was deleted.".into()))
+    }
+
+    /// One of its further files came: named after the message, which does not name it.
+    pub(super) fn part_came(&self, id: &str, chat: &str, msg: &str, file: &str) -> Result<()> {
+        if self.one(id, chat, msg).is_ok_and(|line| !line.deleted) {
             return Ok(());
         }
         remove(&self.folder(id).join("media"), file);
@@ -152,12 +168,22 @@ impl Linked {
             left.iter().filter(|f| !named.contains(*f)).for_each(|f| remove(&dir, f));
             Ok(())
         };
-        sweep("media", NEW, &|| names("SELECT file FROM linked_messages WHERE account = ?1 AND file IS NOT NULL"))?;
+        // Of each message, by its chat and its id: a further file of one is known by what it begins with.
+        let parts = |dir: &str, named: HashSet<String>| -> Result<HashSet<String>> {
+            let all: Vec<(String, String)> = self.db.with(|c| {
+                c.prepare("SELECT chat, id FROM linked_messages WHERE account = ?1 AND deleted = 0 AND json_extract(extra, '$.more') IS NOT NULL")?
+                    .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect()
+            })?;
+            let theirs: Vec<String> = all.iter().map(|(chat, msg)| format!("{}-{}_", safe(chat), safe(msg))).collect();
+            Ok(older(&folder.join(dir), Duration::ZERO).into_iter().filter(|f| theirs.iter().any(|t| f.starts_with(t.as_str()))).chain(named).collect())
+        };
+        sweep("media", NEW, &|| parts("media", names("SELECT file FROM linked_messages WHERE account = ?1 AND file IS NOT NULL")?))?;
         sweep("stories", NEW, &|| names("SELECT file FROM linked_stories WHERE account = ?1 AND file IS NOT NULL"))?;
         sweep("thumbs", NEW, &|| {
             let all: Vec<(String, String)> =
                 self.db.with(|c| c.prepare("SELECT chat, id FROM linked_messages WHERE account = ?1 AND deleted = 0")?.query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())?;
-            Ok(all.iter().flat_map(|(chat, msg)| thumbs(chat, msg)).collect())
+            parts("thumbs", all.iter().flat_map(|(chat, msg)| thumbs(chat, msg)).collect())
         })?;
         // A message that waits for its time has its file; one whose fate is not known has what it is sent again with.
         sweep("outbox", ADDED, &|| {
