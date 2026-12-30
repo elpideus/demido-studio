@@ -2,6 +2,8 @@
 
 A local-first, open-source AI harness that makes small models behave.
 
+![Demido's desktop with two windows side by side: a conversation that worked through a list of tasks, and an inbox with a newsletter open](docs/pictures/desktop.webp)
+
 Demido runs language models on your own computer and gives them what small models need to be useful: a short
 question first (does this need a tool, and which) before any tool is used, plans walked one task at a time, what they
 write checked and mended (a tool request, a chart), and rules in code where a small model would guess. It also works
@@ -27,7 +29,8 @@ when it can see. Long conversations are made shorter without losing anything. Se
 group, and named and tagged by a model.
 
 **Reaching outside, with permission.** Give a session a folder and its model reads and changes files there and runs
-programs there, and nowhere else: on Linux inside a sandbox (bubblewrap), and everything it changed can be undone.
+programs there, and nowhere else: inside a sandbox (bubblewrap on Linux, Seatbelt on macOS, a user of its own on
+Windows), and everything it changed can be undone.
 It can search the internet and read pages (several sources, tried in turn, with or without a key), and drive a
 browser of its own. Each session has a level that says what it may do without asking; text from outside is given to
 the model as data, not as instructions.
@@ -45,9 +48,17 @@ Pine-compatible engine with strategies and backtesting on downloaded history, al
 Obsidian-compatible vault with its graph. Schedules and monitors that run with nobody there. Characters. Tools other
 people write (WebAssembly packages checked against their publisher's signature, MCP servers, skills).
 
-**The window.** A desktop of windows you can drag, pin and resize, with themes that can move things, wallpapers, apps
-a model makes for you, and changes to Demido's own window made by a model when you ask, each with Undo. It is a web
-app served by the core, so it works in a browser, from another device when you let it, and in the desktop app.
+**The window.** A desktop with an AI at its centre: everything is a window you can move, resize and pin, over a home
+screen and a wallpaper of your own. Demido is one key away wherever you are, by keyboard or by voice, shows what it is
+doing, and arranges windows when you ask. One search goes through all of it. There are three layouts, themes, an app
+launcher and a dock with pages; a model can make apps for you and change Demido's own window, each with Undo. It is a
+web app served by the core, so it works in a browser, from another computer when you let it, and in the desktop app.
+
+![The home screen: the date, one box to search or to ask Demido, what needs you, and what to go on with](docs/pictures/home.webp)
+
+![Markets, in the dark theme: a chart of Bitcoin in euros with an average, a watchlist and alerts](docs/pictures/markets.webp)
+
+The people, the mail and the chats in these pictures are made up.
 
 ## Install it
 

@@ -1,0 +1,40 @@
+# Builds Demido from its source on clean systems, by the lines of docs/INSTALL.md as they stand (scripts/from-source.sh): what the
+# checks' own machines bring along would hide a package that the document forgets.
+name: From the source
+
+on:
+  push:
+    branches: [main]
+    paths: [docs/INSTALL.md, scripts/from-source.sh, .github/workflows/from-source.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: from-source-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.system }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: 'debian:13', with: apt }
+          - { system: 'ubuntu:24.04', with: apt }
+          - { system: 'fedora:45', with: dnf }
+          - { system: 'archlinux:latest', with: pacman }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: As the document says
+        env:
+          SYSTEM: ${{ matrix.system }}
+          WITH: ${{ matrix.with }}
+        # The container has the source and nothing else of this machine; what it builds stays in it.
+        run: docker run --rm -e CI=1 -v "$PWD:/source:ro" "$SYSTEM" sh -c 'cp -a /source /demido && exec bash /demido/scripts/from-source.sh "$0"' "$WITH"

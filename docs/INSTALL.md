@@ -151,9 +151,9 @@ keyring, under "demido"; the app's Providers and accounts pages remove them.
 You need:
 
 - **Rust**: install [rustup](https://rustup.rs); it fetches the version the project uses by itself.
-- **Node.js**, the version in `.node-version`, and **pnpm** (`corepack enable` brings it).
+- **Node.js**, the version in `.node-version`, and **pnpm**: `npm install --global pnpm`. It takes the version the project uses by itself.
 - **cmake**, a **C and C++ compiler**, and **libclang**: one part, the TLS that pages are read with, is built from C.
-- For the desktop app on Linux, WebKitGTK's development files.
+- For the desktop app on Linux, the development files of WebKitGTK and of the tray.
 
 On Debian and Ubuntu:
 
@@ -173,7 +173,13 @@ On Fedora:
 sudo dnf install gcc gcc-c++ cmake pkgconf clang-devel bubblewrap
 ```
 
-On Arch:
+and for the desktop app as well:
+
+```bash
+sudo dnf install webkit2gtk4.1-devel libayatana-appindicator-gtk3-devel librsvg2-devel libxdo-devel openssl-devel
+```
+
+On Arch, with what the desktop app needs:
 
 ```bash
 sudo pacman -S --needed base-devel cmake clang bubblewrap webkit2gtk-4.1 libayatana-appindicator librsvg xdotool
@@ -182,5 +188,6 @@ sudo pacman -S --needed base-devel cmake clang bubblewrap webkit2gtk-4.1 libayat
 On macOS, `xcode-select --install` and cmake. On Windows, the Visual Studio Build Tools with "Desktop development with C++", cmake and
 LLVM.
 
-The first build takes a while and about 15 GB of disk. It also downloads one library already built: sherpa-onnx, for voices, from its
+These lines are followed as they stand, on clean systems, whenever they change (`scripts/from-source.sh`). The first build takes a while and
+about 15 GB of disk. It also downloads one library already built: sherpa-onnx, for voices, from its
 makers' releases. What to run then is in the [README](../README.md#run-it-from-the-source).
