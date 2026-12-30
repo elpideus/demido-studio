@@ -19,6 +19,11 @@ concurrency:
   group: checks-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # Enough to say where a test failed, and no more: what a debugger would want besides made the kept builds of three
+  # systems bigger than the 10 GB GitHub keeps for a repository, and the next run built everything again.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
 jobs:
   web:
     name: Web UI
@@ -88,6 +93,7 @@ jobs:
           # target folder itself, not `debug`), which the cache otherwise leaves out while keeping the build's
           # note that points there.
           cache-directories: core/target/sherpa-onnx-prebuilt
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: sherpa-onnx's library, fetched again when a cache came without it
         shell: bash
         # Its build script is made to run again by removing what cargo kept of it, in either layout of the
@@ -109,6 +115,14 @@ jobs:
       - name: Lints
         if: matrix.tidy
         run: cargo clippy --manifest-path core/Cargo.toml --all-targets --locked -- -D warnings
+      - name: The example tool is what its source gives
+        if: matrix.tidy
+        # Its component lies in the repository, built (tools/word-count/package/tool.wasm): the same source gives the
+        # same file wherever it is built, so anyone can tell that it is that and nothing else.
+        run: |
+          rustup target add wasm32-wasip2
+          bash tools/word-count/build.sh --component "$RUNNER_TEMP/tool.wasm"
+          cmp tools/word-count/package/tool.wasm "$RUNNER_TEMP/tool.wasm"
       - name: A sandbox, so that the sandbox is tested (Linux)
         if: runner.os == 'Linux'
         # bubblewrap is what Demido shuts a program in. Ubuntu (since 24.04) does not let ordinary programs make the
@@ -178,6 +192,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: core/helpers/whatsapp
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Formatting
         if: matrix.tidy
         run: cargo fmt --manifest-path core/helpers/whatsapp/Cargo.toml --all --check
@@ -214,6 +229,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: apps/desktop/src-tauri
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Formatting
         if: matrix.tidy
         run: cargo fmt --manifest-path apps/desktop/src-tauri/Cargo.toml --all --check
