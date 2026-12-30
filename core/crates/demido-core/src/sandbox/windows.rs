@@ -948,6 +948,8 @@ fn powershell(script: &str, given: Option<&str>) -> Result<String, String> {
 }
 
 /// What setup made, taken away: the user with its profile, the firewall's rules, and its line off the sign-in screen.
+/// What goes wrong ends it before its last line, which is there for a computer that has none of it: PowerShell gives the
+/// failure of the last thing it asked as its own, also where that was only a question.
 const REMOVE: &str = r#"
 $ErrorActionPreference = 'Stop'
 $name = 'DemidoSandbox'
@@ -959,6 +961,7 @@ if ($user) {
   Get-CimInstance Win32_UserProfile -Filter "SID='$($user.SID.Value)'" -ErrorAction SilentlyContinue | Remove-CimInstance -ErrorAction SilentlyContinue
   Remove-LocalUser -Name $name
 }
+exit 0
 "#;
 
 /// Takes the sandbox off this computer: its user, its rules, its place. Runs as an administrator.
