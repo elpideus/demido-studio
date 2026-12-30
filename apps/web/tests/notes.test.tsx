@@ -6,13 +6,14 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { look } from '@/data/core'
 import { readPlaces, type NoteSummary, type Place } from '@/data/places'
 import { bring } from '@/features/files/ops'
+import { bump } from '@/features/files/undo'
 import { feature } from '@/features/vault'
 import { dayWritten, todaysNote } from '@/features/vault/daily'
 import { headingsOf, lineStart, resolver, wordsIn } from '@/features/vault/links'
 import { Properties, turned } from '@/features/vault/properties'
 import { answers, offers } from '@/features/vault/switcher'
 import { near, notesTree, tagTree, wordsSought } from '@/features/vault/tree'
-import { FakeCore, settle, TextFile } from './fake-core'
+import { FakeCore, Refusal, settle, TextFile } from './fake-core'
 
 vi.mock('@/features/vault/editor', () => ({ default: ({ text, onChange }: { text: string; onChange: (t: string) => void }) => <textarea aria-label="The note" defaultValue={text} onChange={(e) => onChange(e.target.value)} /> }))
 vi.mock('@/features/vault/graph', () => ({ default: () => <p>The graph</p> }))
@@ -231,6 +232,24 @@ describe('the Vault', () => {
     expect(screen.getByLabelText<HTMLInputElement>('Search the notes').value).toBe('tag:garden')
     fireEvent.click(screen.getByRole('treeitem', { name: 'Squash' })); await settle(40)
     expect(at).toContain(`/vault/${vault}/Garden/Squash.md`)
+  })
+
+  it('says that an open note was taken away outside, and puts it back with what it says', async () => {
+    let there = true
+    core.reply('GET', /files\/content/, () => (there ? new TextFile('# As it was', '"1"') : new Refusal(404, 'not_found', 'There is no file "Leeks.md".')))
+    core.reply('POST', /files$/, () => { there = true; return { path: 'Leeks.md', name: 'Leeks.md', kind: 'file', size: 0 } })
+    core.reply('PUT', /files\/content/, () => ({ path: 'Leeks.md', size: 11, modified: 1, version: '"2"' }))
+    await show('Leeks.md')
+    // Taken away for a moment only, as some programs save a file: nothing is said.
+    there = false; act(() => bump(`place:${vault}`)); await settle(200)
+    there = true; await settle(1300)
+    expect(screen.queryByText(/not there any more/)).toBeNull()
+    there = false; act(() => bump(`place:${vault}`)); await settle(1400)
+    expect(screen.getByText(/not there any more/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Put it back' })); await settle(60)
+    expect(core.last('PUT', /files\/content/).body).toBe('# As it was')
+    expect(core.last('PUT', /files\/content/).headers.get('if-match')).toBe('*')
+    expect(screen.queryByText(/not there any more/)).toBeNull()
   })
 
   it('goes back to where the person was', async () => {

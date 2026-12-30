@@ -436,6 +436,23 @@ function decorate(view: EditorView, hooks: NoteHooks): DecorationSet {
           case 'CodeMark':
             if (node.node.parent?.name === 'InlineCode' && shown(node.from)) out.push(hidden.range(node.from, node.to))
             return
+          case 'Image': {
+            // Markdown's own picture, `![words](pics/x.png)`, its width after the words as Obsidian has it: `![words|200](…)`.
+            const m = /^!\[([^\]]*)\]\(\s*(?:<([^>]*)>|(\S+?))(?:\s+["'(].*)?\s*\)$/.exec(doc.sliceString(node.from, node.to))
+            if (!m || !shown(node.from)) { out.push(Decoration.mark({ class: 'cm-wikilink-source' }).range(node.from, node.to)); return false }
+            const address = m[2] ?? m[3], [, words, width] = /^(.*?)(?:\|(\d+)(?:x\d+)?)?$/.exec(m[1])!
+            const inside = /^data:image\//i.test(address)
+            if (!inside && /^[a-z][a-z0-9+.-]*:/i.test(address)) {
+              // A picture kept elsewhere is not fetched: who keeps it would know that the note is read. Its words lead to it.
+              out.push(Decoration.mark({ class: 'cm-mdlink cm-mdlink--out', attributes: { title: address } }).range(node.from, node.to))
+              if (words) { out.push(hidden.range(node.from, node.from + 2)); out.push(hidden.range(node.from + 2 + words.length, node.to)) }
+              return false
+            }
+            const target = partsOf(plain(address)).target
+            const to = inside ? null : hooks.resolve(target)
+            out.push(Decoration.replace({ widget: inside || (to && PICTURE.test(to)) ? new PictureWidget(inside ? address : hooks.urlOf(to!), words || target, width ?? null) : new LinkWidget(words || target, target, '', to === null, hooks) }).range(node.from, node.to))
+            return false
+          }
           case 'Link': {
             // Markdown's own link: its text drawn as a link, the brackets and the address hidden.
             const text = doc.sliceString(node.from, node.to)

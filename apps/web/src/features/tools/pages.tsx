@@ -20,7 +20,7 @@ import { Fact, FactList } from '@/ui/list'
 import { Main } from '@/ui/screen'
 import { asked, type Asked, type Own, type OwnGroup } from './built-in'
 import { begin, May } from './dialogs'
-import { asksFor, at, called, INSTALLED, LISTS, lookForUpdate, lookForUpdates, newerOf, readLists, reachOf, switchOff, useLatest, useOff, type Asks, type Installed, type LeftOut, type Listed, type McpServer, type Skill, type ToolList } from './kept'
+import { asksFor, at, called, comesAfter, INSTALLED, LISTS, lookForUpdate, lookForUpdates, newerOf, readLists, reachOf, switchOff, useLatest, useOff, type Asks, type Installed, type LeftOut, type Listed, type McpServer, type Skill, type ToolList } from './kept'
 import { Inside, Part } from './part'
 
 /* ───────── whether models may use it ───────── */
@@ -278,7 +278,7 @@ export function ListedPage({ list, tool, mine, onOpen }: { list: ToolList; tool:
   const same = mine?.manifest.version === tool.version
   return (
     <Main title={called(tool.name)} sub={`Version ${tool.version}, by ${tool.publisher}`}
-      actions={same ? <Button size="sm" onClick={onOpen}>Installed: open it</Button> : <Button variant="primary" size="sm" onClick={() => begin({ what: 'listed', list, tool })}><Icon icon={Download} size="sm" />{mine ? `Update to ${tool.version}…` : 'Install…'}</Button>}>
+      actions={same ? <Button size="sm" onClick={onOpen}>Installed: open it</Button> : <Button variant="primary" size="sm" onClick={() => begin({ what: 'listed', list, tool })}><Icon icon={Download} size="sm" />{!mine ? 'Install…' : comesAfter(tool.version, mine.manifest.version) ? `Update to ${tool.version}…` : `Go back to ${tool.version}…`}</Button>}>
       <Inside>
         <Start about={tool.about} />
         <Reached asks={tool.asks} />

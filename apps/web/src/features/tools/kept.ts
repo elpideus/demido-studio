@@ -104,6 +104,12 @@ export async function readLists() {
 /** What each publisher announced when the person looked, by the tool's name; `looking` while it is asked for. */
 export const useLatest = create<Record<string, Latest | 'looking' | undefined>>(() => ({}))
 /** Whether a newer version was announced, as far as it was looked for. */
+/** Whether one version comes after another, as versions count: number by number, and a trial of one before it. */
+export function comesAfter(a: string, b: string): boolean {
+  const [[an, ap], [bn, bp]] = [a, b].map((v) => { const at = v.search(/[-+]/); return at < 0 ? [v, ''] : [v.slice(0, at), v[at] === '-' ? v.slice(at) : ''] }) as [[string, string], [string, string]]
+  const by = (x: string, y: string) => x.localeCompare(y, 'en', { numeric: true })
+  return by(an, bn) > 0 || (by(an, bn) === 0 && ap !== bp && (!ap || (Boolean(bp) && by(ap, bp) > 0)))
+}
 export const newerOf = (m: Manifest, latest: Latest | 'looking' | undefined) => (latest && latest !== 'looking' && latest.newer && latest.version !== m.version ? latest.version : null)
 async function ask({ manifest: m }: Installed) {
   useLatest.setState({ [m.name]: 'looking' })

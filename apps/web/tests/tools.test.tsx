@@ -1,10 +1,10 @@
 /* What models can use, on one screen: Demido's own abilities told as the core has them, the person's own tools, servers,
    skills and lists beside them, found by one search. */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { asked, BUILT_IN } from '@/features/tools/built-in'
-import { called, inShort, reachOf, skillFile, why } from '@/features/tools/kept'
+import { called, comesAfter, inShort, reachOf, skillFile, why } from '@/features/tools/kept'
 import { TooltipProvider } from '@/ui'
 import { FakeCore, Refusal, settle } from './fake-core'
 
@@ -185,6 +185,21 @@ describe('the Tools screen', () => {
     await press(screen.getByRole('button', { name: 'Keep' }))
     // The core keeps its files, and lets the old name go: one step.
     expect(core.last('POST', /skills$/).body).toEqual({ text: '---\nname: friday\n---\n\nRead.', changes: 'weekly-review' })
+  })
+
+  it('calls a listed version an update only when it is newer than the one here', async () => {
+    const newer = (a: string, b: string) => [comesAfter(a, b), comesAfter(b, a)]
+    expect(newer('1.10.0', '1.9.0')).toEqual([true, false])
+    expect(newer('1.1.0', '1.1.0-beta.2')).toEqual([true, false])
+    expect(newer('1.1.0-beta.10', '1.1.0-beta.9')).toEqual([true, false])
+    expect(newer('1.1.0+a', '1.1.0+b')).toEqual([false, false])
+    for (const [here, says] of [['1.0.0', 'Update to 1.1.0…'], ['1.2.0', 'Go back to 1.1.0…'], ['1.1.0', 'Installed: open it']] as const) {
+      const mine = TOOL('moon_phase')
+      has({ installed: [{ ...mine, manifest: { ...mine.manifest, version: here } }] })
+      await show(`/tools/lists/${encodeURIComponent(`${LIST.url}#moon_phase`)}`)
+      expect(page().getByRole('button', { name: says })).toBeTruthy()
+      cleanup()
+    }
   })
 
   it('shows what was found in a tool, and what it may do, before it is installed', async () => {

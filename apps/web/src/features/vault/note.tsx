@@ -4,7 +4,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import { BookOpen, Code2, LayoutTemplate, Link2, Link2Off, MessagesSquare, Plus, Star } from 'lucide-react'
-import { CoreProblem } from '@/data/core'
+import { CoreProblem, isGone } from '@/data/core'
 import { readNote, resolveLink, upload, type NoteShown, type NoteSummary, type Place, type VaultSettings } from '@/data/places'
 import { useHolds } from '@/data/holds'
 import { draftKey, fileUrl, readText, sameText, saveText, useDrafts, whyRead, useFolderTick, useFolderTicks, type Draft } from '@/data/session-files'
@@ -61,6 +61,9 @@ export function saveTheRest() {
   }
 }
 
+/** A file that could not be read or written, because it is not there. */
+const missing = (e: unknown) => (isGone(e) ? 'gone' as const : null)
+
 /* ───────── the note ───────── */
 
 /** Where in the note to go once it is shown: a line, a heading, or its first or last letter, to write there. */
@@ -90,6 +93,8 @@ export function NoteView({ place, path, notes, files, settings, goTo, lead, vaul
   const [text, setText] = useState('')
   const [shown, setShown] = useState<NoteShown | null>(null)
   const [changedOnDisk, setChangedOnDisk] = useState(false)
+  // The file is not there any more, though the note is still on the screen: something else deleted or moved it.
+  const [lost, setLost] = useState(false)
   const [source, setSource] = useState(false)
   const [at, setAt] = useState<{ pos: number } | null>(null)
   const [line, setLine] = useState(0)
@@ -125,6 +130,7 @@ export function NoteView({ place, path, notes, files, settings, goTo, lead, vaul
       setLoaded({ text: textRef.current, version: versionRef.current, only: kept ? null : whyRead('This note', got) })
       setText(textRef.current)
       setChangedOnDisk(Boolean(kept && kept.version !== got.version))
+      setLost(false)
       setProblem(null)
       setEditorKey((k) => k + 1)
       if (kept && kept.version === got.version) saving.current = setTimeout(() => void save(), 900)
@@ -148,8 +154,11 @@ export function NoteView({ place, path, notes, files, settings, goTo, lead, vaul
       if (!alive) return
       if (dirty.current) { void save(); return }
       const had = versionRef.current
-      const got = await readText(where, path, 0).catch(() => null)
-      if (!alive || !got || got.version === had || dirty.current || flying.current || versionRef.current !== had) return
+      let got = await readText(where, path, 0).catch(missing)
+      // Some programs write a file by taking it away first, and a move made here is a moment ahead of this: looked for twice.
+      if (got === 'gone') { await new Promise((r) => window.setTimeout(r, 1200)); if (!alive) return; got = await readText(where, path, 0).catch(missing) }
+      if (alive && got) setLost(got === 'gone')
+      if (!alive || !got || got === 'gone' || got.version === had || dirty.current || flying.current || versionRef.current !== had) return
       versionRef.current = got.version; textRef.current = got.text
       setLoaded({ text: got.text, version: got.version, only: whyRead('This note', got) }); setText(got.text); setEditorKey((k) => k + 1)
     })
@@ -186,10 +195,12 @@ export function NoteView({ place, path, notes, files, settings, goTo, lead, vaul
         dirty.current = textRef.current !== now
         keep(dirty.current ? { text: textRef.current, version: saved.version, asWritten: true } : null)
         setChangedOnDisk(false)
+        setLost(false)
       } catch (e) {
         const changed = e instanceof CoreProblem && e.code === 'changed'
         if (gone.current) notSaved(place.id, path, changed ? CHANGED : (e as Error).message)
         else if (changed) setChangedOnDisk(true)
+        else if (missing(e) === 'gone') setLost(true)
         else toast(`${name} was not saved. ${(e as Error).message}`, undefined, 'task-failed')
       }
     }
@@ -212,6 +223,14 @@ export function NoteView({ place, path, notes, files, settings, goTo, lead, vaul
     // Moved or deleted meanwhile, what is not saved went with it: saved here, it would come back under its old name.
     return () => { off(); flush.current?.(); gone.current = true; if (dirty.current && useDrafts.getState().drafts[key]) void save() }
   }, [save, key])
+  /** A note that was taken away is made again, with what it says here. */
+  const putBack = async () => {
+    flush.current?.()
+    try { await make(where, path, 'file') } catch (e) { toast(`It was not put back. ${(e as Error).message}`, undefined, 'task-failed'); return }
+    dirty.current = true
+    await save(true)
+  }
+  const letGo = () => { flush.current?.(); keep(null); dirty.current = false; onGone() }
   /** What is on disk, in place of what was written here; which can still be had back. */
   const takeDisk = async () => {
     const mine = useDrafts.getState().drafts[key]
@@ -360,9 +379,14 @@ export function NoteView({ place, path, notes, files, settings, goTo, lead, vaul
         <Tip label="Ask Demido about this note" side="bottom"><Button size="sm" variant="ghost" iconOnly pressed={asking} aria-label="Ask Demido about this note" onClick={onAsk}><Icon icon={MessagesSquare} /></Button></Tip>
         <Tip label={source ? 'Show it as it reads (Ctrl+E)' : 'Show its source (Ctrl+E)'} side="bottom"><Button size="sm" variant="ghost" iconOnly pressed={source} aria-label="Source" onClick={toggle}><Icon icon={Code2} /></Button></Tip>
       </>}>
-        <div ref={root} className="vault__note" data-notice={changedOnDisk || loaded?.only ? '' : undefined}>
+        <div ref={root} className="vault__note" data-notice={lost || changedOnDisk || loaded?.only ? '' : undefined}>
           {loaded?.only && <div className="files__notice"><Signal level="note">{loaded.only}</Signal></div>}
-          {changedOnDisk && (
+          {lost && (
+            <div className="files__notice"><Signal level="caution" actions={<><Button size="sm" onClick={() => void putBack()}>Put it back</Button><Button size="sm" variant="ghost" onClick={letGo}>Close it</Button></>}>
+              This note is not there any more: another program deleted it, moved it or gave it another name. What you see is what it said last.
+            </Signal></div>
+          )}
+          {changedOnDisk && !lost && (
             <div className="files__notice"><Signal level="caution" actions={<><Button size="sm" onClick={() => void takeDisk()}>Take what is on disk</Button><Button size="sm" variant="ghost" onClick={() => void save(true)}>Keep mine, over it</Button></>}>
               This note was changed on disk while you were writing it (Obsidian, a model, another program). Choose which to keep.
             </Signal></div>

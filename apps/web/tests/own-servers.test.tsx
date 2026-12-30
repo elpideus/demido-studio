@@ -197,6 +197,13 @@ describe('adding one', () => {
 })
 
 describe('one server', () => {
+  it('are shown where none is named: never the words for somebody who has none', async () => {
+    have(server('office', 'Office'), server('gpu', 'Rented', { place: 'elsewhere' }))
+    await show('/providers/own')
+    expect(where).toBe('/providers/own/office')
+    expect(screen.queryByText('Use the models you run yourself')).toBeNull()
+  })
+
   it('says what is known of its models and what is not, and takes down what the person says', async () => {
     const s = { id: 'office', name: 'Office' }
     have(server('office', 'Office', {}, []))

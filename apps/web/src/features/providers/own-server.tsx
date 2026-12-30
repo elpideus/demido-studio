@@ -4,7 +4,7 @@
    Where a server runs is said wherever it is shown, by the address that is really used: on this computer, on the home
    network, or on the internet. A key is given once and never shown again. */
 import { useEffect, useId, useRef, useState } from 'react'
-import { useNavigate } from 'react-router'
+import { Navigate, useNavigate } from 'react-router'
 import { Copy, MessageSquarePlus, PenLine, Plus, RefreshCw, Server, SlidersHorizontal, Trash2 } from 'lucide-react'
 import { addOwnServer, changeOwnModel, changeOwnServer, lookAtOwnServer, readOwnServers, removeOwnServer, useOwnServers, whereIs, type OwnAddress, type OwnKind, type OwnModel, type OwnSaid, type OwnServer, type RunsAt } from '@/data/own-servers'
 import { holds } from '@/data/providers'
@@ -107,6 +107,8 @@ export function OwnServerMain({ id }: { id: string }) {
   const s = servers?.find((x) => x.id === id)
   const again = async () => { if (!s || looking) return; setLooking(true); await look(s); setLooking(false) }
   const add = <Button variant="primary" onClick={() => setDoing({ what: 'add' })}><Icon icon={Plus} size="sm" />Add a server</Button>
+  // None is asked for, and there are some: the first is shown, not the words for somebody who has none.
+  if (!id && servers?.length) return <Navigate to={`/providers/own/${servers[0].id}`} replace />
   if (!s)
     return (
       <Main title="Your own servers">

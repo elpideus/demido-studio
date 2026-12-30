@@ -190,6 +190,21 @@ describe('a link of the web in a note', () => {
   })
 })
 
+describe('a picture in a note, written in Markdown’s own way', () => {
+  const hooks: NoteHooks = { resolve: (t) => (['pics/x.png', 'My plan.pdf', 'My sea.jpg'].includes(t) ? t : null), urlOf: (p) => `/file/${p}`, textOf: async () => '', follow: () => {}, tag: () => {}, notes: () => [] }
+  const drawn = (text: string) => render(<NoteEditor text={text} readOnly={false} source={false} hooks={hooks} onChange={() => {}} onSave={() => {}} />).container
+  it('is drawn, as wide as it says', () => {
+    const box = drawn('First.\n\n![A house x2](pics/x.png) and ![sea|200x90](My%20sea.jpg "By me") and ![](<My sea.jpg>)')
+    expect([...box.querySelectorAll<HTMLImageElement>('img.cm-embed-picture')].map((i) => [i.getAttribute('src'), i.alt, i.style.width])).toEqual([['/file/pics/x.png', 'A house x2', ''], ['/file/My sea.jpg', 'sea', '200px'], ['/file/My sea.jpg', 'My sea.jpg', '']])
+  })
+  it('is not fetched from elsewhere, and leads there; what is no picture, or not there, is a link', () => {
+    const box = drawn('First.\n\n![A cat](https://pics.example/cat.png), ![plan](My%20plan.pdf), ![gone](gone.png)')
+    expect(box.querySelectorAll('img.cm-embed-picture')).toHaveLength(0)
+    expect([...box.querySelectorAll('.cm-mdlink--out')].map((a) => [a.textContent, a.getAttribute('title')])).toEqual([['A cat', 'https://pics.example/cat.png']])
+    expect([...box.querySelectorAll('.cm-wikilink')].map((a) => [a.textContent, a.classList.contains('cm-wikilink--missing')])).toEqual([['plan', false], ['gone', true]])
+  })
+})
+
 describe('a formula in a note', () => {
   it('is what reads as one, and money is not', () => {
     expect(formulaOf('$a^2+b^2$')).toEqual({ tex: 'a^2+b^2', apart: false })
