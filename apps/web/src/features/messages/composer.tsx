@@ -2,7 +2,7 @@
    changed is said over it. The words are kept under the chat they are for (data/drafts.ts) and are read here alone, so
    that typing draws this box again and nothing else. What is sent, and how, is conversation.tsx's. */
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react'
-import { BarChart3, BellOff, Bold, Check, ChevronDown, Clock, Code, EyeOff, FileText, ImageIcon, Italic, Link2, Mic, Play, Plus, Quote, SendHorizontal, Smile, SquareCode, Strikethrough, Trash2, Type, Underline, UserRound, X, type LucideIcon } from 'lucide-react'
+import { BarChart3, BellOff, Bold, Check, ChevronDown, Clock, Code, EyeOff, FileText, ImageIcon, Italic, Link2, Mic, Pause, Play, Plus, Quote, SendHorizontal, Smile, SquareCode, Strikethrough, Trash2, Type, Underline, UserRound, X, type LucideIcon } from 'lucide-react'
 import { dropDraft, useDraft } from '@/data/drafts'
 import { useHolds } from '@/data/holds'
 import { toast } from '@/data/toasts'
@@ -11,6 +11,7 @@ import { EmojiButton } from '@/ui/emoji'
 import { length, shortSize } from '@/ui/format'
 import { isSend } from '@/ui/keys'
 import { before, changeWaiting, editOf, NO_FILES, picksOf, replyOf, useWaiting, wordsOf, type Place } from './box'
+import { Voice } from './carried'
 import { carries, type Chat, type Extra, type Line } from './chat'
 import { NO_PICKS, pickOf } from './marks'
 import { useNaming } from './naming'
@@ -187,10 +188,12 @@ export function Composer({ svc, chat, place, editing, saving, hint, keyboard, wo
       {recorder.recording ? (
         <div className="wa__box wa__recording">
           <Tip label="Throw it away"><Button size="sm" variant="ghost" iconOnly aria-label="Throw the recording away" onClick={() => { void recorder.stop(false); does.tellTyping('paused') }}><Icon icon={Trash2} /></Button></Tip>
-          {!recorder.cut && <span className="wa__rec-dot" />}
-          <span className="wa__rec-time" role="timer">{length(recorder.seconds)}</span>
+          {!recorder.cut && !recorder.held && <span className="wa__rec-dot" />}
+          {(recorder.cut || !recorder.heard) && <span className="wa__rec-time" role="timer">{length(recorder.seconds)}</span>}
           {recorder.cut ? <span className="wa__rec-cut" role="status">The microphone went away. This much was recorded.</span>
+            : recorder.heard ? <Voice key={recorder.heard.src} src={recorder.heard.src} seconds={recorder.seconds} waveform={recorder.heard.waveform} mine />
             : <span className="wa__rec-levels" aria-hidden="true">{recorder.levels.map((v, i) => <span key={i} style={{ scale: `1 ${Math.max(0.08, v / 100)}` }} />)}</span>}
+          {!recorder.cut && <Tip label={recorder.held ? 'Go on recording' : 'Pause it, to listen to it or go on later'}><Button size="sm" variant="ghost" iconOnly aria-label={recorder.held ? 'Go on recording' : 'Pause the recording'} onClick={() => { if (recorder.held) recorder.goOn(); else void recorder.hold(); does.tellTyping(recorder.held ? 'recording' : 'paused') }}><Icon icon={recorder.held ? Mic : Pause} /></Button></Tip>}
           <Button variant="primary" size="sm" iconOnly className="wa__send" aria-label="Send the voice message" onClick={() => void recorder.stop(true).then((p) => { does.tellTyping('paused'); if (p) does.send(p) })}><Icon icon={SendHorizontal} size="sm" /></Button>
         </div>
       ) : (

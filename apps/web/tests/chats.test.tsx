@@ -200,16 +200,23 @@ describe('the microphone', () => {
       state = 'recording'
       ondataavailable: ((e: { data: Blob }) => void) | null = null
       constructor() { super(); now = this }
+      private then = () => {}
+      addEventListener(_: string, then: () => void) { this.then = then }
+      pause() { this.state = 'paused' }
+      resume() { this.state = 'recording' }
+      requestData() { this.ondataavailable?.({ data: new Blob(['half']) }); this.then() }
       ends(sound: string) { this.state = 'inactive'; this.ondataavailable?.({ data: new Blob(sound ? [sound] : []) }); this.onstop?.() }
       stop() { if (this.state === 'inactive') throw new DOMException('It has ended.', 'InvalidStateError'); this.ends('sound') }
     }
-    const letGo = vi.fn()
+    const letGo = vi.fn(), track = { stop: letGo, enabled: true }
     beforeEach(async () => {
       letGo.mockClear()
+      track.enabled = true
       vi.stubGlobal('MediaRecorder', Rec)
       vi.stubGlobal('AudioContext', Sound)
       URL.createObjectURL = () => 'blob:sound'
-      Object.assign(navigator, { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop: letGo }] }) } })
+      URL.revokeObjectURL = () => {}
+      Object.assign(navigator, { mediaDevices: { getUserMedia: async () => ({ getTracks: () => [track] }) } })
       core.reply('POST', /^\/linked\/acc\/uploads/, () => ({ upload: 'up1' }))
       core.reply('POST', path('a/send$'), () => ({ id: 'sent' }))
       lines.a = [{ ...line('a', 'own', 'Mine', Date.now() - 60_000), mine: true }]
@@ -226,6 +233,20 @@ describe('the microphone', () => {
       expect(sends('a').map((s) => s.body)).toEqual([expect.objectContaining({ file: expect.anything() })])
       expect(letGo).toHaveBeenCalledOnce()
       expect(screen.queryByRole('button', { name: 'Send the voice message' })).toBeNull()
+    })
+
+    it('it can wait, be listened to and go on, and the wait is no part of it', async () => {
+      const from = Date.now(), clock = vi.spyOn(Date, 'now').mockReturnValue(from + 2000)
+      fireEvent.click(screen.getByRole('button', { name: 'Pause the recording' })); await settle(5)
+      expect(track.enabled).toBe(false)
+      expect(document.querySelector('.wa__recording audio')!.getAttribute('src')).toBe('blob:sound')
+      clock.mockReturnValue(from + 62_000)
+      fireEvent.click(screen.getByRole('button', { name: 'Go on recording' })); await settle(5)
+      expect([track.enabled, now.state, document.querySelector('.wa__recording audio')]).toEqual([true, 'recording', null])
+      clock.mockReturnValue(from + 64_000)
+      await send()
+      clock.mockRestore()
+      expect(sends('a').map((x) => x.body)).toEqual([expect.objectContaining({ file: expect.objectContaining({ seconds: 4 }) })])
     })
 
     it('and it is thrown away, the next words go into the message box', async () => {

@@ -26,6 +26,7 @@
 
   /* A voice message being recorded. */
   .wa__recording { align-items: center; gap: var(--d-space-10); }
+  .wa__recording > .wa__voice { flex: 1; width: auto; min-width: 0; }
   .wa__rec-dot { flex: none; width: 0.5rem; height: 0.5rem; border-radius: var(--d-radius-full); background: var(--d-color-danger-base); animation: d-glyph-breathe 1.2s var(--d-ease-in-out) infinite; }
   .wa__rec-time { flex: none; min-width: 2.5rem; font-variant-numeric: tabular-nums; }
   .wa__rec-levels { display: flex; flex: 1; align-items: center; justify-content: flex-end; gap: 2px; height: 1.5rem; overflow: hidden; }

@@ -92,8 +92,9 @@ impl Ui {
 /// policy too, so a picture it names on the internet is not fetched either; and `frame-src 'self'` keeps a
 /// frame from sending itself to another address (measured, DECISIONS Q15). Styles may be written in
 /// the page, as React and the editor write them; scripts may not. Small fonts come inside the styles
-/// (`data:`), as the build puts them there.
-const POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; media-src 'self'; worker-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
+/// (`data:`), as the build puts them there. Pictures, sound and films may come from the page's own
+/// memory (`blob:`): a film is measured before it is sent, and a voice message heard.
+const POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; media-src 'self' blob:; worker-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
 
 /// What a page a model gave may do while it runs (DECISIONS Q15). `sandbox allow-scripts` without
 /// `allow-same-origin`: a document of no address, which cannot act on Demido as the person or reach its
@@ -189,6 +190,7 @@ mod tests {
         assert!(mark.starts_with('"'));
         // The page runs no script but Demido's own files, and loads nothing from elsewhere.
         let policy = head(&page, header::CONTENT_SECURITY_POLICY);
+        assert!(policy.contains("media-src 'self' blob:;"), "a film or a recording is read before it is sent: {policy}");
         assert!(policy.contains("script-src 'self';") && policy.contains("connect-src 'self';") && policy.contains("frame-ancestors 'none'"), "{policy}");
         assert_eq!((head(&page, header::REFERRER_POLICY).as_str(), head(&page, header::X_CONTENT_TYPE_OPTIONS).as_str()), ("no-referrer", "nosniff"));
         let again = ui.serve("/", Some(&mark)).await;
