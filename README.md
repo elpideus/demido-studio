@@ -48,10 +48,15 @@ packages checked against their publisher's signature, MCP servers, skills).
 a model makes for you, and changes to Demido's own window made by a model when you ask, each with Undo. It is a web
 app served by the core, so it works in a browser, from another device when you let it, and in the desktop app.
 
+## Install it
+
+There is no release yet. When there is, [Installing](docs/INSTALL.md) says which file to take, how to get past the warnings Windows and macOS
+give about a program without a paid certificate, and how to remove it again. [The guide](docs/GUIDE.md) says what is where.
+
 ## Run it from the source
 
-You need Rust (the version in `rust-toolchain.toml`; rustup installs it), Node.js (the version in `.node-version`)
-and pnpm.
+You need Rust (the version in `rust-toolchain.toml`; rustup installs it), Node.js (the version in `.node-version`),
+pnpm, cmake, a C and C++ compiler and libclang. [What to install on each system](docs/INSTALL.md#from-the-source).
 
 ```bash
 pnpm install
@@ -112,6 +117,8 @@ tokens, components or sections with `node brand/build.mjs`.
 
 | Path | What |
 |---|---|
+| `docs/INSTALL.md`, `docs/GUIDE.md` | For the people who use Demido: installing it, and using it. |
+| `CHANGELOG.md`, `SECURITY.md`, `CONTRIBUTING.md` | What is new; reporting a security problem; taking part. |
 | `docs/BRIEF.md` | What Demido Studio is meant to be. |
 | `docs/DECISIONS.md` | Every decision, its reason and its status, including what is not built or not tried. |
 | `docs/TODO.md` | The work list and the owner's standing rules for it. |
