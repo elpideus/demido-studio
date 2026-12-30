@@ -4,6 +4,11 @@ const enc = (path: string) => path.split('/').map(encodeURIComponent).join('/')
 export const noteUrl = (place: string, path: string) => `/vault/${encodeURIComponent(place)}${path ? `/${enc(path)}` : ''}`
 export const noteName = (path: string) => path.slice(path.lastIndexOf('/') + 1).replace(/\.md$/i, '')
 export const isNote = (path: string) => /\.md$/i.test(path)
+export const isBoard = (path: string) => /\.canvas$/i.test(path)
+/** What the Vault opens itself: a note, or a canvas. */
+export const isOurs = (path: string) => isNote(path) || isBoard(path)
+export const boardName = (path: string) => path.slice(path.lastIndexOf('/') + 1).replace(/\.canvas$/i, '')
+export const calledBy = (path: string) => (isBoard(path) ? boardName(path) : noteName(path))
 
 /** Which file a link means, read as the core reads it (`vaults/index.rs`): the path from the root, then from the
     note's folder, then by name whatever its capitals, the one beside the note first, then the shortest path. */

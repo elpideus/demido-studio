@@ -3,14 +3,17 @@
    (`viewer.tsx`), the names asked for (`ask.tsx`). Only inside the folder: the core checks every path. */
 import { useEffect, useMemo, useState } from 'react'
 import { FolderOpen, SearchX, Undo2 } from 'lucide-react'
-import { listDeleted, putBack, useFolderTick, useFolderTicks, type Deleted, type FolderEntry } from '@/data/session-files'
+import { CoreProblem } from '@/data/core'
+import { listDeleted, putBack, useFolderTick, type Deleted, type FolderEntry } from '@/data/session-files'
 import { toast } from '@/data/toasts'
 import { Button, Empty, Icon, Skeleton, Tip } from '@/ui'
 import { count, longTime } from '@/ui/format'
 import { FileList } from './list'
-import { signOf, nameOf } from './kinds'
+import { signOf, nameOf, seen, told } from './kinds'
 import { useFolder, useSearch } from './listing'
 import { useChosen } from './rows'
+import { Sought } from './sought'
+import { bump, noteDone } from './undo'
 
 export { NameIt } from './ask'
 export { CHART } from './kinds'
@@ -22,16 +25,17 @@ const BY_NAME = { by: 'name', down: false } as const
     wherever in the folder it is. */
 export function Branch({ session, path, open, onOpen, filter = '', onRenamed, onDeleted }: { session: string; path: string; depth?: number; open: string | null; onOpen: (e: FolderEntry) => void; filter?: string; onRenamed?: (from: string, to: FolderEntry) => void; onDeleted?: (path: string) => void }) {
   const folder = useFolder(session, path, false, BY_NAME)
-  const found = useSearch(session, null, path, filter, false)
+  const found = useSearch(session, path, filter, false, false)
   const rows = found.rows ?? folder.rows
   const chosen = useChosen(useMemo(() => (rows ?? []).map((r) => r.key), [rows]))
   if (folder.problem) return <p className="app-empty">{folder.problem}</p>
   if (!rows) return <Skeleton rows={6} lead />
   return (
     <div className="files__beside">
-      <FileList where={session} path={path} into="the folder" label="The folder's files" rows={rows} chosen={chosen} current={open} quick words={found.words} onOpen={onOpen} onFold={folder.fold} onRenamed={onRenamed} onDeleted={onDeleted}
+      {found.rows && <Sought found={found} />}
+      <FileList where={session} path={path} into="the folder" label="The folder's files" rows={rows} chosen={chosen} current={open} quick words={found.rows ? found.words : undefined} onOpen={(e) => onOpen(e)} onFold={found.rows ? found.fold : folder.fold} onRenamed={onRenamed} onDeleted={onDeleted}
         empty={found.rows ? (found.busy ? <Skeleton rows={3} lead /> : <Empty icon={SearchX} title="Nothing by that name" />) : <Empty icon={FolderOpen} title="The folder is empty" text="What is made in this session's folder shows here." />} />
-      {!found.rows && folder.listing && folder.listing.more > 0 && <p className="app-empty">{count(folder.listing.more)} more are not listed.</p>}
+      {!found.rows && folder.coming > 0 && <p className="app-empty" role="status">{count(folder.coming)} more are coming…</p>}
     </div>
   )
 }
@@ -48,15 +52,17 @@ export function useDeleted(where: string): Deleted[] | null {
   return kept?.where === where ? kept.list : null
 }
 
-/** Puts a deleted thing back where it was, and says so when it cannot. */
-export async function giveBack(where: string, d: Deleted): Promise<FolderEntry | null> {
+/** Puts a deleted thing back where it was, and says so when it cannot. Something else may have its name by now: then it is put
+    beside that when the person says so. `then`: what follows, once it is back. */
+export async function giveBack(where: string, d: Deleted, then: (e: FolderEntry) => void, beside = false): Promise<void> {
   try {
-    const back = await putBack(where, d.id)
-    useFolderTicks.getState().bump(where)
-    return back
+    const back = await putBack(where, d.id, beside)
+    noteDone({ what: `${told(back.name)} put back`, ids: back.undo ? [back.undo] : [] })
+    bump(where)
+    then(back)
   } catch (e) {
-    toast(`${nameOf(d.path)} was not put back. ${(e as Error).message}`, undefined, 'task-failed')
-    return null
+    const there = !beside && e instanceof CoreProblem && e.status === 409
+    toast(`${told(nameOf(d.path))} was not put back. ${there ? 'Something else has its name now.' : (e as Error).message}`, there ? { label: 'Put it beside', run: () => void giveBack(where, d, then, true) } : undefined, 'task-failed')
   }
 }
 
@@ -72,8 +78,8 @@ export function DeletedFiles({ session, onBack }: { session: string; onBack: (e:
         {kept.map((d) => (
           <li key={d.id}>
             <Icon icon={signOf({ name: nameOf(d.path), kind: d.kind ?? 'file', shown_as: null })} />
-            <span className="files__name" dir="auto" title={`${d.path}, deleted ${longTime(d.at)}`}>{nameOf(d.path)}</span>
-            <Tip label="Put it back where it was"><Button size="sm" variant="ghost" iconOnly aria-label={`Put ${nameOf(d.path)} back`} onClick={() => void giveBack(session, d).then((back) => { if (back?.kind === 'file') onBack(back) })}><Icon icon={Undo2} size="sm" /></Button></Tip>
+            <span className="files__name" dir="auto" title={`${seen(d.path)}, deleted ${longTime(d.at)}`}>{seen(nameOf(d.path))}</span>
+            <Tip label="Put it back where it was"><Button size="sm" variant="ghost" iconOnly aria-label={`Put ${seen(nameOf(d.path))} back`} onClick={() => void giveBack(session, d, (back) => { if (back.kind === 'file') onBack(back) })}><Icon icon={Undo2} size="sm" /></Button></Tip>
           </li>
         ))}
       </ul>

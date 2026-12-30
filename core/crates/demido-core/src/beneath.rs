@@ -19,6 +19,20 @@ use std::path::{Component, Path, PathBuf};
 #[cfg(target_os = "linux")]
 use std::os::fd::{AsRawFd, OwnedFd};
 
+/// How the name of a file begins that is being written beside its place.
+const BESIDE: &str = ".demido-";
+
+/// Such a name, for a new one.
+pub(crate) fn half_written_name() -> OsString {
+    OsString::from(format!("{BESIDE}{}.new", uuid::Uuid::new_v4().simple()))
+}
+
+/// Whether a name is one that Demido gives a file while it writes it: left behind only when Demido, or the computer,
+/// ended in the middle of it.
+pub fn is_half_written(name: &OsStr) -> bool {
+    name.to_str().and_then(|n| n.strip_prefix(BESIDE)?.strip_suffix(".new")).is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 /// A folder everything is opened beneath.
 pub struct Beneath {
     dir: Dir,
@@ -236,22 +250,54 @@ impl Dir {
     /// Copies an open file into it, whole, with its permissions. Where the disk can share blocks, this shares them. A
     /// copy is of something that is there: a folder of thousands is not waited for, file by file.
     pub fn copy_in(&self, name: &OsStr, from: &mut File) -> io::Result<()> {
-        self.copied(name, from, false)
+        self.copied(name, from, false, &mut |_| Ok(()))
     }
 
-    /// The same, and on the disk when it returns: for a copy whose original may go after.
-    pub fn copy_in_for_good(&self, name: &OsStr, from: &mut File) -> io::Result<()> {
-        self.copied(name, from, true)
+    /// The same, and on the disk when it returns: for a copy whose original may go after. `each` is told of every piece
+    /// that is copied, and ends it with an error: nothing of it is left then.
+    pub fn copy_in_for_good(&self, name: &OsStr, from: &mut File, each: &mut dyn FnMut(u64) -> io::Result<()>) -> io::Result<()> {
+        self.copied(name, from, true, each)
     }
 
-    fn copied(&self, name: &OsStr, from: &mut File, for_good: bool) -> io::Result<()> {
-        let permissions = from.metadata()?.permissions();
+    fn copied(&self, name: &OsStr, from: &mut File, for_good: bool, each: &mut dyn FnMut(u64) -> io::Result<()>) -> io::Result<()> {
+        /// A piece: large enough that a disk which shares blocks shares them, small enough to be stopped after.
+        const PIECE: u64 = 64 << 20;
+        let meta = from.metadata()?;
         // On macOS only this call shares them; on Linux the copy below does.
         #[cfg(target_os = "macos")]
         if self.shared_in(name, from)? {
+            each(meta.len())?;
             return if for_good { self.open(name)?.sync_all() } else { Ok(()) };
         }
-        self.put(name, Some(permissions), for_good, |out| io::copy(from, out).map(|_| ()))
+        self.put(name, Some(meta.permissions()), for_good, |out| {
+            loop {
+                let copied = io::copy(&mut Read::take(&mut *from, PIECE), out)?;
+                each(copied)?;
+                if copied < PIECE {
+                    return Ok(());
+                }
+            }
+        })
+    }
+
+    /// A new file in it, never one that is there (`AlreadyExists`).
+    pub fn create(&self, name: &OsStr) -> io::Result<File> {
+        fs::OpenOptions::new().write(true).create_new(true).open(self.at(name)?)
+    }
+
+    /// A new file beside the others, to be written as its content arrives and then given its name ([`Dir::settle`]).
+    pub fn beside(&self) -> io::Result<(OsString, File)> {
+        let name = half_written_name();
+        let file = fs::OpenOptions::new().write(true).create_new(true).open(self.at(&name)?)?;
+        Ok((name, file))
+    }
+
+    /// Gives such a file its name, where nothing has it (`AlreadyExists` otherwise).
+    pub fn settle(&self, beside: &OsStr, name: &OsStr) -> io::Result<()> {
+        self.rename_new(beside, self, name)?;
+        #[cfg(unix)]
+        let _ = File::open(self.itself()?).and_then(|folder| folder.sync_all());
+        Ok(())
     }
 
     /// A copy that shares its blocks with the file it is of. False where the disk cannot, or something else is there by
@@ -262,7 +308,7 @@ impl Dir {
         if self.look(name).is_ok_and(|m| !m.is_file()) {
             return Ok(false);
         }
-        let beside = OsString::from(format!(".demido-{}.new", uuid::Uuid::new_v4().simple()));
+        let beside = half_written_name();
         let Ok(at) = std::ffi::CString::new(self.at(&beside)?.as_os_str().as_bytes()) else { return Ok(false) };
         // SAFETY: the file is open and `at` is a C string that lives through the call.
         if unsafe { libc::fclonefileat(from.as_raw_fd(), libc::AT_FDCWD, at.as_ptr(), 0) } != 0 {
@@ -291,7 +337,7 @@ impl Dir {
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e),
         };
-        let beside = OsString::from(format!(".demido-{}.new", uuid::Uuid::new_v4().simple()));
+        let beside = half_written_name();
         let written = (|| {
             // A new file, never one that is there: so no link at its name is followed.
             let keep = permissions.or(there);
@@ -372,6 +418,11 @@ impl Dir {
 
     /// Removes a file or a link: the link, not what it leads to.
     pub fn remove_file(&self, name: &OsStr) -> io::Result<()> {
+        // Windows has links of two kinds, and one to a folder goes as a folder does.
+        #[cfg(windows)]
+        if std::os::windows::fs::FileTypeExt::is_symlink_dir(&self.look(name)?.file_type()) {
+            return fs::remove_dir(self.at(name)?);
+        }
         fs::remove_file(self.at(name)?)
     }
 
@@ -388,6 +439,27 @@ impl Dir {
     /// Moves what is there by a name into a folder, under a name. Fails across disks.
     pub fn rename(&self, name: &OsStr, to: &Dir, as_name: &OsStr) -> io::Result<()> {
         fs::rename(self.at(name)?, to.at(as_name)?)
+    }
+
+    /// The same, and never over something that has the name there (`AlreadyExists`): the system itself keeps to that where
+    /// it can, so that nothing is lost to a file that came a moment ago.
+    pub fn rename_new(&self, name: &OsStr, to: &Dir, as_name: &OsStr) -> io::Result<()> {
+        let (from, onto) = (self.at(name)?, to.at(as_name)?);
+        match renamed_new(&from, &onto) {
+            // A file system, or a system, that cannot: looked at first, then moved.
+            Err(e) if matches!(e.kind(), io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput) => match fs::symlink_metadata(&onto) {
+                Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => fs::rename(from, onto),
+                Err(e) => Err(e),
+            },
+            done => done,
+        }
+    }
+
+    /// Whether a name is in it letter for letter. A disk that takes large letters and small for the same finds "a.txt" as
+    /// "A.txt" too.
+    pub fn has_exactly(&self, name: &OsStr) -> io::Result<bool> {
+        Ok(fs::read_dir(self.itself()?)?.filter_map(|e| e.ok()).any(|e| e.file_name() == name))
     }
 
     /// Sets the time a file or a folder in it last changed, and a folder's permissions.
@@ -407,6 +479,40 @@ impl Dir {
         }
         Ok(())
     }
+}
+
+/// Moves something to a name nothing has, in one step. `Unsupported` where the system has no such step.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn renamed_new(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let text = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| io::Error::new(io::ErrorKind::InvalidFilename, "that is not a name"));
+    let (from, to) = (text(from)?, text(to)?);
+    // SAFETY: both are C strings that live through the call.
+    #[cfg(target_os = "linux")]
+    let done = unsafe { libc::renameat2(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::RENAME_NOREPLACE) };
+    // SAFETY: the same.
+    #[cfg(target_os = "macos")]
+    let done = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+    if done == 0 {
+        return Ok(());
+    }
+    Err(match io::Error::last_os_error() {
+        e if matches!(e.raw_os_error(), Some(libc::EOPNOTSUPP | libc::ENOSYS)) => io::ErrorKind::Unsupported.into(),
+        e => e,
+    })
+}
+#[cfg(windows)]
+fn renamed_new(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    let text = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
+    let (from, to) = (text(from), text(to));
+    // SAFETY: both end with a 0 and live through the call. Without a flag it never takes the place of something.
+    let done = unsafe { windows_sys::Win32::Storage::FileSystem::MoveFileExW(from.as_ptr(), to.as_ptr(), 0) };
+    if done != 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+}
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn renamed_new(_: &Path, _: &Path) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 /// Linux's own way of opening beneath a folder.

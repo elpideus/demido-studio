@@ -50,6 +50,7 @@ mod browser;
 mod charts;
 mod desk;
 mod email;
+mod files;
 mod given;
 mod models;
 mod news;
@@ -1486,12 +1487,13 @@ fn folder_of(app: &App, id: &str) -> Result<std::path::PathBuf> {
     session.folder.map(std::path::PathBuf::from).ok_or_else(|| Error::NotFound("This session has no folder.".into()))
 }
 
-/// What is in a folder of the session's folder: folders first, then files, with what each is shown as.
-/// Nothing outside the session's folder is listed.
-#[utoipa::path(get, path = "/api/v1/sessions/{id}/files", tag = "sessions", params(("id" = String, Path, description = "The session's id"), FolderQuery), responses((status = 200, body = crate::folder::Listing), (status = 404, body = Problem), (status = 422, body = Problem)))]
-async fn session_files(State(app): State<App>, Path(id): Path<String>, Query(q): Query<FolderQuery>) -> Result<Json<crate::folder::Listing>> {
+/// What is in a folder of the session's folder, as a place's is (`/places/{id}/files`): folders first, then files, with
+/// what each is shown as. Nothing outside the session's folder is listed.
+#[utoipa::path(get, path = "/api/v1/sessions/{id}/files", tag = "sessions", params(("id" = String, Path, description = "The session's id"), files::FolderAsked), responses((status = 200, body = crate::folder::Listing), (status = 404, body = Problem), (status = 422, body = Problem)))]
+async fn session_files(State(app): State<App>, Path(id): Path<String>, Query(q): Query<files::FolderAsked>) -> Result<Json<crate::folder::Listing>> {
     let folder = folder_of(&app, &id)?;
-    Ok(Json(tokio::task::spawn_blocking(move || crate::folder::list(&folder, &q.path)).await.map_err(|e| Error::Other(e.to_string()))??))
+    let hidden = q.hidden.unwrap_or(true);
+    Ok(Json(places::blocking(move || files::listed(&app, folder, q, hidden)).await?))
 }
 
 /// A file of the session's folder, to look at. What a browser would run as a page (HTML and the like) is
@@ -1595,7 +1597,7 @@ pub struct DeleteQuery {
 }
 
 /// Deletes a file or a folder of the session's folder, as the person asks: it is kept for 30 days, to be put
-/// back; or, `for_good`, removed with nothing kept. Not the folder itself, not a link. 409: on another disk
+/// back; or, `for_good`, removed with nothing kept. Not the folder itself; of a link, the link. 409: on another disk
 /// than Demido's own folder and over 1 GB, too much to copy there and keep.
 #[utoipa::path(delete, path = "/api/v1/sessions/{id}/files", tag = "sessions", params(("id" = String, Path, description = "The session's id"), DeleteQuery), responses((status = 200, body = crate::folder::Deleted), (status = 404, body = Problem), (status = 409, body = Problem), (status = 422, body = Problem)))]
 async fn session_file_delete(State(app): State<App>, Path(id): Path<String>, Query(q): Query<DeleteQuery>) -> Result<Json<crate::folder::Deleted>> {
@@ -1619,7 +1621,7 @@ async fn session_files_deleted(State(app): State<App>, Path(id): Path<String>) -
 async fn session_file_put_back(State(app): State<App>, Path((id, deleted)): Path<(String, String)>) -> Result<Json<crate::folder::Entry>> {
     let folder = folder_of(&app, &id)?;
     let kept_in = app.deleted_in.join(&id);
-    let back = tokio::task::spawn_blocking(move || crate::folder::put_back(&folder, &kept_in, &deleted)).await.map_err(|e| Error::Other(e.to_string()))??;
+    let back = tokio::task::spawn_blocking(move || crate::folder::put_back(&folder, &kept_in, &deleted, false)).await.map_err(|e| Error::Other(e.to_string()))??;
     app.events.append("session.file_saved", Some(&id), json!({ "path": back.path, "put_back": true }))?;
     Ok(Json(back))
 }
@@ -5411,7 +5413,7 @@ async fn ui_file(State(app): State<App>, req: Request) -> Response {
 #[derive(OpenApi)]
 #[openapi(
     info(title = "Demido Studio", description = "One API for every client: the window, a browser, the command line, your own programs. Send the key as `Authorization: Bearer <key>`. An error is always `{ error: { code, message } }`."),
-    paths(health, desk::desk_now, desk::desk_used, desk::desk_gone, desk::desk_answered, desk::notices_now, desk::notices_change, search_all::search_all, server_stop, server_restart, updates_now, updates_check, updates_install, updates_back, sign_in_here, sign_in_passkey_start, sign_in_passkey_finish, sign_in_password, pair, unpair, security, passkey_start, passkey_finish, passkey_forget, password_set, password_forget, code_start, code_finish, code_forget, pairing_code, device_forget, browser_sign_out, browsers_sign_out, system, appearance, runtime_status, runtime_available, runtime_install, runtime_stop, runtime_check, runtime_remove, models_list, models_folders, models_folders_set, model_load, model_unload, model_delete, model_context, model_setup, model_settings, model_settings_set, model_settings_reset, model_trial, model_trial_stop, model_trials, model_sight, model_sight_lend, model_sight_decline, model_sight_take_away, model_sight_trial, pictures_seers, charts::chart_draw, setup::setup_plan, setup::setup_start, sessions_list, sessions_search, session_groups, session_group_new, session_group_change, session_group_delete, sessions_naming, sessions_naming_start, sessions_naming_stop, session_name, session_new, session_get, session_change, session_delete, session_say, session_say_again, session_pin, session_task_again, session_stop, session_queue, session_queued_now, session_unqueue, desktop_layout, desktop_layout_keep, themes_list, theme_get, theme_add, theme_audit, theme_remove, window::window_now, window::window_file, window::window_changes, window::window_change_diff, window::window_change_undo, window::window_change_again, window::window_change_failed, window::window_change_forget, window::window_change_review, window::window_use, window::window_open, apps::apps_list, apps::app_check, apps::app_review, apps::app_add, apps::app_get, apps::app_change, apps::app_remove, apps::app_page, apps::app_versions, apps::app_version_use, apps::app_data_keys, apps::app_data_get, apps::app_data_set, apps::app_data_remove, apps::app_ask, apps::app_fetch, wallpaper::wallpaper_list, wallpaper::wallpaper_system_picture, wallpaper::wallpaper_picture, wallpaper::wallpaper_picture_add, wallpaper::wallpaper_picture_from_place, wallpaper::wallpaper_picture_remove, places::places_list, places::place_add, places::vault_new, places::vault_import, places::place_change, places::place_forget, places::place_step, places::place_files, places::place_file, places::place_file_save, places::place_file_compare, places::place_file_new, places::place_folder_new, places::place_file_upload, places::place_file_delete, places::place_files_deleted, places::place_file_put_back, places::place_file_move, places::notes_list, places::note_shown, places::notes_graph, places::notes_tags, places::notes_search, places::note_resolve, session_answer_now, session_servers, session_server_output, session_server_stop, session_compact, session_permission, session_plan, session_picture_new, session_picture, session_undo, message_made, message_made_undo, session_output, session_diff, session_files, session_file_new, session_file_rename, session_file_delete, session_files_deleted, session_file_put_back, session_file, session_file_save, session_file_compare, session_artifacts, session_artifact_keep, session_artifact, session_artifact_version, session_artifact_file, session_artifact_into_folder, hub_search, hub_model, hub_download, hub_downloads, hub_stop, hub_token, hub_token_set, hub_token_remove, search_keys, search_key_set, search_key_remove, tools_installed, tools_check, tools_install, tools_remove, tools_edit, tools_latest, tools_update, tools_look, tools_update_look, tools_lists, tools_list_add, tools_list_remove, tools_listed_look, tools_listed_install, mcp_servers, mcp_server_add, mcp_server_remove, skills_list, skill_add, skill_remove, markets_symbols, markets_search, markets_live, markets_look, markets_candles_older, markets_stocks, markets_stocks_key, markets_stocks_key_remove, markets_candles, markets_built_in, markets_pine_run, markets_pine_write, markets_scripts, markets_script_keep, markets_script_forget, markets_histories, markets_history_download, markets_history_csv, markets_history_forget, markets_alerts, markets_alert_add, markets_alert_change, markets_alert_remove, markets_layouts, markets_layout_keep, markets_layout_forget, agents_roster, agents_trial, characters_list, character_new, character_change, character_delete, character_picture, character_picture_set, character_picture_remove, character_file, character_import, bots_list, bot_add, bot_remove, bot_connect, bot_messages, linked_list, linked_add, linked_answer, linked_remove, linked_secret_start, linked_secret_accept, linked_secret_close, linked_secret_timer, linked_calls, linked_call, linked_call_dh, linked_call_config, linked_call_seen, linked_call_act, linked_call_mute, linked_call_camera, linked_chats, linked_all_read, linked_connect, linked_lines, linked_topics, linked_members, linked_open_direct, linked_comments, linked_comment, linked_gif_search, linked_tenor, linked_sticker_store, linked_sticker_set_add, linked_sticker_fave, linked_gif_save, linked_emoji, linked_emoji_sets, linked_send, linked_upload, linked_file, linked_picture, linked_react, linked_edit, linked_delete, linked_read, linked_typing, linked_chat_change, linked_person, linked_search, linked_change, linked_thumb, linked_forward, linked_pin, linked_star, linked_vote, linked_press, linked_pinned, linked_clear, linked_block, linked_presence, linked_new_chat, linked_contacts, linked_folders, linked_stickers, linked_sticker_set, linked_sticker_file, linked_gifs, linked_starred, linked_stories, linked_story_post, linked_story_delete, linked_story_viewers, linked_story_file, linked_story_seen, linked_story_reply, linked_group_new, linked_group_change, linked_group_link, linked_profile, linked_profile_change, linked_privacy, linked_privacy_change, linked_schedule, linked_scheduled, linked_all_scheduled, linked_unschedule, linked_scheduled_now, email::email_accounts, email::email_account_add, email::email_servers, email::email_account_change, email::email_account_remove, email::email_messages, email::email_message, email::email_layout, email::email_source, email::email_unsubscribe, email::email_conversation, email::email_snoozed, email::email_send, email::email_outbox, email::email_out_send, email::email_out_back, email::email_out_went, email::email_folders, email::email_folder_make, email::email_folder_rename, email::email_folder_delete, email::email_folder_empty, email::email_folder_read, email::email_search, email::email_chosen_flags, email::email_chosen_move, email::email_moved_back, email::email_chosen_delete, email::email_chosen_labels, email::email_chosen_snooze, email::email_help, email::email_ask, email::email_file, email::email_drafts, email::email_draft_keep, email::email_draft_forget, email::email_draft_files, email::email_people, email::email_person_keep, email::email_person_forget, email::email_person_treat, email::email_people_out, email::email_people_in, email::email_rules, email::email_rule_keep, email::email_rule_forget, email::email_rule_now, email::email_away, email::email_away_set, ask_about, browser_status, browser_latest, browser_install, browser_stop, browser_remove, browser_profiles, browser_profile_add, browser_profile_remove, browser_profile_change, browser::bookmarks_list, browser::bookmark_add, browser::bookmark_change, browser::bookmark_remove, browser::bookmarks_file, browser::bookmarks_bring_in, browser::history_list, browser::history_forget, browser::taken_over, browser::icon, browser::page_pdf, browser::page_picture, browser::site, browser::site_clear, browser::page_log, browser::page_log_console, session_browser_profile, session_browser_profile_set, browser_tabs, browser_place_front, browser_place_tab_new, browser_place_tab_close, browser_place_upload, browser_downloads, browser_download_file, browser_download_forget, browser_downloads_let, session_browser_close, session_browser_picture, vault_get, account_add, account_change, account_key, account_remove, providers_list, provider_models, provider_choose, provider_account, own_servers::own_servers_list, own_servers::own_server_add, own_servers::own_server_where, own_servers::own_server_change, own_servers::own_server_remove, own_servers::own_server_look, own_servers::own_server_model, program_download, program_remove, program_stop, program_latest, program_sign_in, opencode_integrations, opencode_key, opencode_oauth, opencode_oauth_state, opencode_oauth_complete, opencode_oauth_cancel, opencode_remove, voice_status, voice_download, voice::voice_download_stop, voice::voice_remove, voice_sample, voice_read_ready, voice_tidy, sandbox_set_up, schedule_understand, schedules_list, schedule_new, schedule_get, schedule_change, schedule_delete, schedule_run, schedules::schedule_runs, schedules::schedule_skip, schedules::schedule_unskip, schedules::schedules_deleted, schedules::schedule_restore, vault_unlock, vault_lock, vault_passphrase_set, vault_passphrase_remove, vault_systemd_on, vault_systemd_off, usage, provider_limit_set, settings_list, setting_get, setting_set, setting_reset, events_list, events_stream, news::events_socket, link_new),
+    paths(health, desk::desk_now, desk::desk_used, desk::desk_gone, desk::desk_answered, desk::notices_now, desk::notices_change, search_all::search_all, server_stop, server_restart, updates_now, updates_check, updates_install, updates_back, sign_in_here, sign_in_passkey_start, sign_in_passkey_finish, sign_in_password, pair, unpair, security, passkey_start, passkey_finish, passkey_forget, password_set, password_forget, code_start, code_finish, code_forget, pairing_code, device_forget, browser_sign_out, browsers_sign_out, system, appearance, runtime_status, runtime_available, runtime_install, runtime_stop, runtime_check, runtime_remove, models_list, models_folders, models_folders_set, model_load, model_unload, model_delete, model_context, model_setup, model_settings, model_settings_set, model_settings_reset, model_trial, model_trial_stop, model_trials, model_sight, model_sight_lend, model_sight_decline, model_sight_take_away, model_sight_trial, pictures_seers, charts::chart_draw, setup::setup_plan, setup::setup_start, sessions_list, sessions_search, session_groups, session_group_new, session_group_change, session_group_delete, sessions_naming, sessions_naming_start, sessions_naming_stop, session_name, session_new, session_get, session_change, session_delete, session_say, session_say_again, session_pin, session_task_again, session_stop, session_queue, session_queued_now, session_unqueue, desktop_layout, desktop_layout_keep, themes_list, theme_get, theme_add, theme_audit, theme_remove, window::window_now, window::window_file, window::window_changes, window::window_change_diff, window::window_change_undo, window::window_change_again, window::window_change_failed, window::window_change_forget, window::window_change_review, window::window_use, window::window_open, apps::apps_list, apps::app_check, apps::app_review, apps::app_add, apps::app_get, apps::app_change, apps::app_remove, apps::app_page, apps::app_versions, apps::app_version_use, apps::app_data_keys, apps::app_data_get, apps::app_data_set, apps::app_data_remove, apps::app_ask, apps::app_fetch, wallpaper::wallpaper_list, wallpaper::wallpaper_system_picture, wallpaper::wallpaper_picture, wallpaper::wallpaper_picture_add, wallpaper::wallpaper_picture_from_place, wallpaper::wallpaper_picture_remove, places::places_list, places::place_add, places::vault_new, places::vault_import, places::place_change, places::place_forget, places::place_step, files::place_files, files::place_file, files::place_file_save, files::place_file_compare, files::place_file_new, files::place_folder_new, files::place_file_upload, files::place_file_delete, files::place_files_deleted, files::place_file_put_back, files::place_file_move, files::place_file_about, files::place_file_small, files::place_files_search, files::place_files_there, files::place_file_open, files::place_archive, files::place_archive_unpack, files::place_files_let_go, files::place_file_let_go, files::files_bring, files::files_delete, files::files_undo, files::files_pack, files::files_packed, files::files_work, files::files_work_stop, places::notes_list, places::note_shown, places::notes_graph, places::notes_tags, places::notes_search, places::note_resolve, session_answer_now, session_servers, session_server_output, session_server_stop, session_compact, session_permission, session_plan, session_picture_new, session_picture, session_undo, message_made, message_made_undo, session_output, session_diff, session_files, session_file_new, session_file_rename, session_file_delete, session_files_deleted, session_file_put_back, session_file, session_file_save, session_file_compare, session_artifacts, session_artifact_keep, session_artifact, session_artifact_version, session_artifact_file, session_artifact_into_folder, hub_search, hub_model, hub_download, hub_downloads, hub_stop, hub_token, hub_token_set, hub_token_remove, search_keys, search_key_set, search_key_remove, tools_installed, tools_check, tools_install, tools_remove, tools_edit, tools_latest, tools_update, tools_look, tools_update_look, tools_lists, tools_list_add, tools_list_remove, tools_listed_look, tools_listed_install, mcp_servers, mcp_server_add, mcp_server_remove, skills_list, skill_add, skill_remove, markets_symbols, markets_search, markets_live, markets_look, markets_candles_older, markets_stocks, markets_stocks_key, markets_stocks_key_remove, markets_candles, markets_built_in, markets_pine_run, markets_pine_write, markets_scripts, markets_script_keep, markets_script_forget, markets_histories, markets_history_download, markets_history_csv, markets_history_forget, markets_alerts, markets_alert_add, markets_alert_change, markets_alert_remove, markets_layouts, markets_layout_keep, markets_layout_forget, agents_roster, agents_trial, characters_list, character_new, character_change, character_delete, character_picture, character_picture_set, character_picture_remove, character_file, character_import, bots_list, bot_add, bot_remove, bot_connect, bot_messages, linked_list, linked_add, linked_answer, linked_remove, linked_secret_start, linked_secret_accept, linked_secret_close, linked_secret_timer, linked_calls, linked_call, linked_call_dh, linked_call_config, linked_call_seen, linked_call_act, linked_call_mute, linked_call_camera, linked_chats, linked_all_read, linked_connect, linked_lines, linked_topics, linked_members, linked_open_direct, linked_comments, linked_comment, linked_gif_search, linked_tenor, linked_sticker_store, linked_sticker_set_add, linked_sticker_fave, linked_gif_save, linked_emoji, linked_emoji_sets, linked_send, linked_upload, linked_file, linked_picture, linked_react, linked_edit, linked_delete, linked_read, linked_typing, linked_chat_change, linked_person, linked_search, linked_change, linked_thumb, linked_forward, linked_pin, linked_star, linked_vote, linked_press, linked_pinned, linked_clear, linked_block, linked_presence, linked_new_chat, linked_contacts, linked_folders, linked_stickers, linked_sticker_set, linked_sticker_file, linked_gifs, linked_starred, linked_stories, linked_story_post, linked_story_delete, linked_story_viewers, linked_story_file, linked_story_seen, linked_story_reply, linked_group_new, linked_group_change, linked_group_link, linked_profile, linked_profile_change, linked_privacy, linked_privacy_change, linked_schedule, linked_scheduled, linked_all_scheduled, linked_unschedule, linked_scheduled_now, email::email_accounts, email::email_account_add, email::email_servers, email::email_account_change, email::email_account_remove, email::email_messages, email::email_message, email::email_layout, email::email_source, email::email_unsubscribe, email::email_conversation, email::email_snoozed, email::email_send, email::email_outbox, email::email_out_send, email::email_out_back, email::email_out_went, email::email_folders, email::email_folder_make, email::email_folder_rename, email::email_folder_delete, email::email_folder_empty, email::email_folder_read, email::email_search, email::email_chosen_flags, email::email_chosen_move, email::email_moved_back, email::email_chosen_delete, email::email_chosen_labels, email::email_chosen_snooze, email::email_help, email::email_ask, email::email_file, email::email_drafts, email::email_draft_keep, email::email_draft_forget, email::email_draft_files, email::email_people, email::email_person_keep, email::email_person_forget, email::email_person_treat, email::email_people_out, email::email_people_in, email::email_rules, email::email_rule_keep, email::email_rule_forget, email::email_rule_now, email::email_away, email::email_away_set, ask_about, browser_status, browser_latest, browser_install, browser_stop, browser_remove, browser_profiles, browser_profile_add, browser_profile_remove, browser_profile_change, browser::bookmarks_list, browser::bookmark_add, browser::bookmark_change, browser::bookmark_remove, browser::bookmarks_file, browser::bookmarks_bring_in, browser::history_list, browser::history_forget, browser::taken_over, browser::icon, browser::page_pdf, browser::page_picture, browser::site, browser::site_clear, browser::page_log, browser::page_log_console, session_browser_profile, session_browser_profile_set, browser_tabs, browser_place_front, browser_place_tab_new, browser_place_tab_close, browser_place_upload, browser_downloads, browser_download_file, browser_download_forget, browser_downloads_let, session_browser_close, session_browser_picture, vault_get, account_add, account_change, account_key, account_remove, providers_list, provider_models, provider_choose, provider_account, own_servers::own_servers_list, own_servers::own_server_add, own_servers::own_server_where, own_servers::own_server_change, own_servers::own_server_remove, own_servers::own_server_look, own_servers::own_server_model, program_download, program_remove, program_stop, program_latest, program_sign_in, opencode_integrations, opencode_key, opencode_oauth, opencode_oauth_state, opencode_oauth_complete, opencode_oauth_cancel, opencode_remove, voice_status, voice_download, voice::voice_download_stop, voice::voice_remove, voice_sample, voice_read_ready, voice_tidy, sandbox_set_up, schedule_understand, schedules_list, schedule_new, schedule_get, schedule_change, schedule_delete, schedule_run, schedules::schedule_runs, schedules::schedule_skip, schedules::schedule_unskip, schedules::schedules_deleted, schedules::schedule_restore, vault_unlock, vault_lock, vault_passphrase_set, vault_passphrase_remove, vault_systemd_on, vault_systemd_off, usage, provider_limit_set, settings_list, setting_get, setting_set, setting_reset, events_list, events_stream, news::events_socket, link_new),
     tags((name = "server", description = "Is it there, and letting a browser in"), (name = "system", description = "This computer"), (name = "runtime", description = "The program that runs models: what is installed, what is offered, installing it"), (name = "models", description = "The models on this computer: loading and unloading them"), (name = "providers", description = "Models elsewhere: the keys Demido keeps for them, choosing them, and what they cost"), (name = "sessions", description = "Conversations with a model: what was said, saying something, stopping an answer"), (name = "voice", description = "Voice mode: its files, downloaded on demand, and spoken conversations"), (name = "tools", description = "Tools other people write: packages of a WebAssembly component, checked against their publisher's signature, run with only what they ask for"), (name = "markets", description = "Prices from public feeds, indicators worked out here, and a Pine-compatible engine of Demido's own. Nothing places an order"), (name = "bots", description = "Bots for Telegram and Discord: the person talks to Demido from the chat app, and only they are answered"), (name = "linked", description = "The person's own WhatsApp, Telegram and Discord accounts: their chats, read and sent from in the window"), (name = "email", description = "The person's own mail accounts: reading by IMAP, which marks nothing, and sending by SMTP"), (name = "browser", description = "Demido's browser, which a model drives: its copy, downloaded on demand, and the pages open in it"), (name = "schedules", description = "Work done with nobody there: schedules and monitors, each a session of its own, and their runs"), (name = "files", description = "Files and vaults: the folders the person added, the vaults (read as Obsidian's), and what is in them"), (name = "apps", description = "Apps a model makes when asked, or the person adds from a file: pages in a frame of their own, with what the person grants them"), (name = "window", description = "Changes to Demido's window that a model makes while it runs, when the person asks: what the window uses, undoing and using again"), (name = "settings", description = "Every setting"), (name = "events", description = "The log of what happened"))
 )]
 struct Doc;
@@ -5645,14 +5647,29 @@ pub fn router(app: App) -> Router {
         .route("/places/import", post(places::vault_import))
         .route("/places/{id}", axum::routing::patch(places::place_change).delete(places::place_forget))
         .route("/places/{id}/step", post(places::place_step))
-        .route("/places/{id}/files", get(places::place_files).post(places::place_file_new).delete(places::place_file_delete))
-        .route("/places/{id}/files/content", get(places::place_file).put(places::place_file_save).layer(axum::extract::DefaultBodyLimit::max(crate::folder::MOST_SAVED as usize)))
-        .route("/places/{id}/files/compare", post(places::place_file_compare).layer(axum::extract::DefaultBodyLimit::max(crate::folder::MOST_SAVED as usize)))
-        .route("/places/{id}/files/upload", axum::routing::put(places::place_file_upload).layer(axum::extract::DefaultBodyLimit::max(512 * 1024 * 1024)))
-        .route("/places/{id}/files/move", post(places::place_file_move))
-        .route("/places/{id}/files/deleted", get(places::place_files_deleted))
-        .route("/places/{id}/files/deleted/{deleted}/put-back", post(places::place_file_put_back))
-        .route("/places/{id}/folders", post(places::place_folder_new))
+        .route("/files/bring", post(files::files_bring))
+        .route("/files/delete", post(files::files_delete))
+        .route("/files/undo", post(files::files_undo))
+        .route("/files/pack", post(files::files_pack))
+        .route("/files/packed", get(files::files_packed))
+        .route("/files/work", get(files::files_work))
+        .route("/files/work/{work}", axum::routing::delete(files::files_work_stop))
+        .route("/places/{id}/files", get(files::place_files).post(files::place_file_new).delete(files::place_file_delete))
+        .route("/places/{id}/files/content", get(files::place_file).put(files::place_file_save).layer(axum::extract::DefaultBodyLimit::max(crate::folder::MOST_SAVED as usize)))
+        .route("/places/{id}/files/compare", post(files::place_file_compare).layer(axum::extract::DefaultBodyLimit::max(crate::folder::MOST_SAVED as usize)))
+        .route("/places/{id}/files/upload", axum::routing::put(files::place_file_upload))
+        .route("/places/{id}/files/there", post(files::place_files_there))
+        .route("/places/{id}/files/move", post(files::place_file_move))
+        .route("/places/{id}/files/about", get(files::place_file_about))
+        .route("/places/{id}/files/small", get(files::place_file_small))
+        .route("/places/{id}/files/search", get(files::place_files_search))
+        .route("/places/{id}/files/open", post(files::place_file_open))
+        .route("/places/{id}/files/archive", get(files::place_archive))
+        .route("/places/{id}/files/unpack", post(files::place_archive_unpack))
+        .route("/places/{id}/files/deleted", get(files::place_files_deleted).delete(files::place_files_let_go))
+        .route("/places/{id}/files/deleted/{deleted}", axum::routing::delete(files::place_file_let_go))
+        .route("/places/{id}/files/deleted/{deleted}/put-back", post(files::place_file_put_back))
+        .route("/places/{id}/folders", post(files::place_folder_new))
         .route("/places/{id}/notes", get(places::notes_list))
         .route("/places/{id}/notes/note", get(places::note_shown))
         .route("/places/{id}/notes/graph", get(places::notes_graph))
@@ -7614,5 +7631,156 @@ mod tests {
         assert_eq!(send(&r, key(request("DELETE", &format!("/api/v1/places/{id}"))).body(Body::empty()).unwrap()).await.0, StatusCode::OK);
         assert!(vault.join("Home.md").exists() && vault.join(".obsidian/app.json").exists());
         assert_eq!(send(&r, get(&format!("/api/v1/places/{id}/files"))).await.0, StatusCode::NOT_FOUND);
+    }
+
+    /// Two folders as places of Files, and what asks for things in them (DECISIONS I53 to I60).
+    async fn two_places(name: &str) -> (crate::testing::TempDir, Router, String, String) {
+        let outer = crate::testing::TempDir::new(name);
+        for folder in ["demido/models", "one", "two"] {
+            std::fs::create_dir_all(outer.join(folder)).unwrap();
+        }
+        let (r, _, _, _) = app_with_sessions(&outer.join("demido"));
+        let mut ids = Vec::new();
+        for name in ["one", "two"] {
+            let (status, place) = send(&r, posted("/api/v1/places", json!({ "path": outer.join(name).display().to_string() }))).await;
+            assert_eq!(status, StatusCode::OK, "{place}");
+            ids.push(place["id"].as_str().unwrap().to_string());
+        }
+        let two = ids.pop().unwrap();
+        (outer, r, ids.pop().unwrap(), two)
+    }
+    fn posted(path: &str, body: Value) -> axum::http::Request<Body> {
+        request("POST", path).header("authorization", format!("Bearer {KEY}")).header("content-type", "application/json").body(Body::from(body.to_string())).unwrap()
+    }
+    fn got(path: &str) -> axum::http::Request<Body> {
+        request("GET", path).header("authorization", format!("Bearer {KEY}")).body(Body::empty()).unwrap()
+    }
+
+    /// A folder of thousands: all of it, in parts of one reading, in the order asked for; and not sent again unchanged.
+    #[tokio::test]
+    async fn a_folder_of_thousands_comes_whole_in_parts_and_in_order() {
+        let (outer, r, one, _) = two_places("demido-api-thousands").await;
+        for i in 0..2_300 {
+            std::fs::write(outer.join(format!("one/Day {i}.txt")), "").unwrap();
+        }
+        let at = format!("/api/v1/places/{one}/files");
+        let (_, first) = send(&r, got(&at)).await;
+        let mark = first["mark"].as_str().unwrap();
+        assert_eq!((first["entries"].as_array().unwrap().len(), first["more"].as_u64(), first["all"].as_u64()), (2_000, Some(300), Some(2_300)));
+        // One that comes while the parts are fetched does not shift them.
+        std::fs::write(outer.join("one/A new one.txt"), "").unwrap();
+        let (_, rest) = send(&r, got(&format!("{at}?from=2000&mark={mark}"))).await;
+        assert_eq!((rest["entries"].as_array().unwrap().len(), rest["more"].as_u64()), (300, Some(0)));
+        let names: Vec<&str> = [&first, &rest].iter().flat_map(|l| l["entries"].as_array().unwrap()).map(|e| e["name"].as_str().unwrap()).collect();
+        assert_eq!(names, (0..2_300).map(|i| format!("Day {i}.txt")).collect::<Vec<_>>());
+        let (_, down) = send(&r, got(&format!("{at}?down=true&most=1"))).await;
+        assert_eq!((down["entries"][0]["name"].as_str(), down["more"].as_u64()), (Some("Day 2299.txt"), Some(2_300)));
+        let mark = send(&r, got(&at)).await.1["mark"].as_str().unwrap().to_string();
+        let (_, same) = send(&r, got(&format!("{at}?mark={mark}"))).await;
+        assert_eq!((same["same"].as_bool(), same["entries"].as_array().map(Vec::len)), (Some(true), Some(0)));
+    }
+
+    /// Asked first, then done, then undone; and an undo that is over says so.
+    #[tokio::test]
+    async fn files_are_brought_deleted_and_undone_over_the_address() {
+        let (outer, r, one, two) = two_places("demido-api-bring").await;
+        for (path, text) in [("one/a.txt", "new"), ("two/a.txt", "old")] {
+            std::fs::write(outer.join(path), text).unwrap();
+        }
+        let is = |path: &str| std::fs::read_to_string(outer.join(path)).ok();
+        let mut wanted = json!({ "things": [{ "place": one, "path": "a.txt" }], "to_place": two });
+        let (status, asked) = send(&r, posted("/api/v1/files/bring", wanted.clone())).await;
+        assert_eq!((status, asked["there"][0]["old"]["size"].as_u64(), is("two/a.txt").as_deref()), (StatusCode::OK, Some(3), Some("old")), "{asked}");
+        wanted["there"] = json!({ "a.txt": "replace" });
+        let (_, done) = send(&r, posted("/api/v1/files/bring", wanted)).await;
+        assert_eq!((is("one/a.txt"), is("two/a.txt").as_deref()), (None, Some("new")), "{done}");
+        let (_, undone) = send(&r, posted("/api/v1/files/undo", json!({ "ids": [done["undo"]] }))).await;
+        assert_eq!((is("one/a.txt").as_deref(), is("two/a.txt").as_deref()), (Some("new"), Some("old")), "{undone}");
+        assert_eq!(send(&r, posted("/api/v1/files/undo", json!({ "ids": [done["undo"]] }))).await.0, StatusCode::NOT_FOUND);
+        let (_, gone) = send(&r, posted("/api/v1/files/delete", json!({ "things": [{ "place": one, "path": "a.txt" }, { "place": two, "path": "a.txt" }] }))).await;
+        assert_eq!((gone["gone"].as_array().map(Vec::len), is("one/a.txt")), (Some(2), None), "{gone}");
+        send(&r, posted("/api/v1/files/undo", json!({ "ids": [gone["undo"]] }))).await;
+        assert_eq!((is("one/a.txt").as_deref(), is("two/a.txt").as_deref()), (Some("new"), Some("old")));
+        // Demido's own folder does not go anywhere, nor does what holds it.
+        let (_, around) = send(&r, posted("/api/v1/places", json!({ "path": outer.display().to_string(), "name": "Everything" }))).await;
+        let (_, no) = send(&r, posted("/api/v1/files/delete", json!({ "things": [{ "place": around["id"], "path": "demido" }], "for_good": true }))).await;
+        assert_eq!((no["gone"].as_array().map(Vec::len), no["failed"].as_array().map(Vec::len)), (Some(0), Some(1)), "{no}");
+        assert!(outer.join("demido/models").exists());
+    }
+
+    /// Names that are no text, that turn the reading round, or break the line: listed, opened, moved, deleted, and put
+    /// back, each by the path its listing gives.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn awkward_names_are_listed_opened_moved_and_deleted_as_any_other() {
+        use std::os::unix::ffi::OsStrExt;
+        let (outer, r, one, two) = two_places("demido-api-names").await;
+        let long = "\u{65e5}".repeat(85);
+        let names: Vec<&[u8]> = vec![b"not \xff text.txt", "line\nbreak.txt".as_bytes(), "photo\u{202e}gnp.txt".as_bytes(), b"same.txt", b"Same.txt", long.as_bytes(), b"a%b?c#d&e.txt", b" space "];
+        for name in &names {
+            std::fs::write(outer.join("one").join(std::ffi::OsStr::from_bytes(name)), name).unwrap();
+        }
+        let url = |place: &str, what: &str, path: &str| format!("/api/v1/places/{place}/files{what}?path={}", percent_encoding::utf8_percent_encode(path, percent_encoding::NON_ALPHANUMERIC));
+        let (_, listed) = send(&r, got(&url(&one, "", ""))).await;
+        let paths: Vec<String> = listed["entries"].as_array().unwrap().iter().map(|e| e["path"].as_str().unwrap().to_string()).collect();
+        assert_eq!(paths.len(), names.len());
+        for path in &paths {
+            let res = r.clone().oneshot(got(&url(&one, "/content", path))).await.unwrap();
+            assert_eq!(res.status(), StatusCode::OK, "{path:?}");
+            let bytes = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
+            assert!(names.contains(&&bytes[..]), "{path:?} is the file of that name");
+        }
+        let all: Vec<Value> = paths.iter().map(|p| json!({ "place": one, "path": p })).collect();
+        let (_, moved) = send(&r, posted("/api/v1/files/bring", json!({ "things": all, "to_place": two, "to_folder": "" }))).await;
+        assert_eq!((moved["entries"].as_array().map(Vec::len), moved["failed"].as_array().map(Vec::len)), (Some(names.len()), Some(0)), "{moved}");
+        for name in &names {
+            assert_eq!(&std::fs::read(outer.join("two").join(std::ffi::OsStr::from_bytes(name))).unwrap(), name, "its name is the very same");
+        }
+        let all: Vec<Value> = moved["entries"].as_array().unwrap().iter().map(|e| json!({ "place": two, "path": e["entry"]["path"] })).collect();
+        let (_, gone) = send(&r, posted("/api/v1/files/delete", json!({ "things": all }))).await;
+        assert_eq!(gone["gone"].as_array().map(Vec::len), Some(names.len()), "{gone}");
+        assert_eq!(std::fs::read_dir(outer.join("two")).unwrap().count(), 0);
+        send(&r, posted("/api/v1/files/undo", json!({ "ids": [gone["undo"]] }))).await;
+        for name in &names {
+            assert_eq!(&std::fs::read(outer.join("two").join(std::ffi::OsStr::from_bytes(name))).unwrap(), name);
+        }
+    }
+
+    /// A search answers as it finds, one JSON to a line; an archive is made, looked in and taken apart; and a program
+    /// opens only for a window at this computer.
+    #[tokio::test]
+    async fn files_are_searched_packed_and_opened_only_here() {
+        let (outer, r, one, two) = two_places("demido-api-search-files").await;
+        std::fs::create_dir_all(outer.join("one/beds")).unwrap();
+        std::fs::write(outer.join("one/beds/north.md"), "leeks\nno slugs yet\n").unwrap();
+        let res = r.clone().oneshot(got(&format!("/api/v1/places/{one}/files/search?q=slugs&inside=true"))).await.unwrap();
+        let bytes = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
+        let says: Vec<Value> = bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty()).map(|l| serde_json::from_slice(l).unwrap()).collect();
+        let found = says.iter().find_map(|s| s.get("found")).unwrap();
+        assert_eq!((found["entry"]["path"].as_str(), found["lines"][0]["line"].as_u64()), (Some("beds/north.md"), Some(2)), "{says:?}");
+        assert!(says.last().unwrap().get("over").is_some());
+
+        let (status, packed) = send(&r, posted("/api/v1/files/pack", json!({ "things": [{ "place": one, "path": "beds" }], "to_place": two, "name": "beds" }))).await;
+        assert_eq!(status, StatusCode::OK, "{packed}");
+        let zip = packed["entry"]["path"].as_str().unwrap();
+        let (_, inside) = send(&r, got(&format!("/api/v1/places/{two}/files/archive?path={zip}"))).await;
+        assert!(inside["entries"].as_array().unwrap().iter().any(|e| e["path"] == "beds/north.md"), "{inside}");
+        let (_, out) = send(&r, posted(&format!("/api/v1/places/{two}/files/unpack"), json!({ "path": zip }))).await;
+        let folder = out["entry"]["path"].as_str().unwrap_or_else(|| panic!("{out}"));
+        assert!(outer.join("two").join(folder).join("north.md").exists() || outer.join("two").join(folder).join("beds/north.md").exists());
+        let res = r
+            .clone()
+            .oneshot(got(&format!("/api/v1/files/packed?things={}", percent_encoding::utf8_percent_encode(&json!([{ "place": one, "path": "beds" }]).to_string(), percent_encoding::NON_ALPHANUMERIC))))
+            .await
+            .unwrap();
+        assert_eq!(res.headers()["content-disposition"].to_str().unwrap().split(';').next(), Some("attachment"));
+        assert!(axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap().starts_with(b"PK"));
+
+        let open = |path: &str| posted(&format!("/api/v1/places/{one}/files/open"), json!({ "path": path, "how": "open" }));
+        assert_eq!(send(&r, open("beds/north.md")).await.0, StatusCode::FORBIDDEN, "nobody knows where this window is");
+        std::fs::write(outer.join("one/run.sh"), "#!/bin/sh\n").unwrap();
+        let mut here = open("run.sh");
+        here.extensions_mut().insert(axum::extract::ConnectInfo(Peer("127.0.0.1:5000".parse().unwrap())));
+        assert_eq!(send(&r, here).await.0, StatusCode::UNPROCESSABLE_ENTITY, "a script is not run");
     }
 }

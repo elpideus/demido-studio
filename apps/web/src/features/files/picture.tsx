@@ -1,10 +1,10 @@
 /* A picture, whole at first: larger with the bar, the wheel with Ctrl, "+" and "−", or a double press; then dragged about. */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 import { RotateCw } from 'lucide-react'
-import { Button, Icon, Signal, Tip } from '@/ui'
+import { Button, Icon, Tip } from '@/ui'
 import { STEPS, Zoom } from './zoom'
 
-export function PictureView({ url, name, onSize, onStep }: { url: string; name: string; onSize?: (width: number, height: number) => void; /** The picture before or after it in its folder. */ onStep?: (way: 1 | -1) => void }) {
+export function PictureView({ url, name, broken, onSize, onStep }: { url: string; name: string; /** Said when it cannot be drawn. */ broken: ReactNode; onSize?: (width: number, height: number) => void; /** The picture before or after it in its folder. */ onStep?: (way: 1 | -1) => void }) {
   const box = useRef<HTMLDivElement>(null)
   const [real, setReal] = useState<{ w: number; h: number } | null>(null)
   const [room, setRoom] = useState({ w: 0, h: 0 })
@@ -78,7 +78,7 @@ export function PictureView({ url, name, onSize, onStep }: { url: string; name: 
     el.addEventListener('pointermove', move)
     el.addEventListener('lostpointercapture', end)
   }
-  if (bad) return <div className="files__preview"><Signal level="caution">{name} could not be shown: it is damaged, or not the kind of picture its name says.</Signal></div>
+  if (bad) return <div className="files__preview">{broken}</div>
   return (
     <div className="files__stage">
       <div ref={box} className="files__picture" tabIndex={0} role="group" aria-label={`${name}. Plus and minus change its size.`} data-large={at > fit + 0.001 ? '' : undefined} onKeyDown={keys} onPointerDown={grab} onDoubleClick={(e) => to(zoom === null && fit < 1 ? 1 : zoom === null ? 2 : null, e)}>

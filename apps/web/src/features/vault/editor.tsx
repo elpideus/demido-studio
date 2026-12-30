@@ -5,7 +5,7 @@
    ticked, callouts, rules). Typing `[[` offers the vault's notes. Loaded the first time a note is opened. */
 import { useEffect, useRef, type RefObject } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { EditorSelection, EditorState, StateEffect, StateField, type Range } from '@codemirror/state'
+import { EditorSelection, EditorState, StateEffect, StateField, type Range, type Text } from '@codemirror/state'
 import { Decoration, drawSelection, EditorView, keymap, placeholder, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search'
@@ -18,6 +18,7 @@ import { tags } from '@lezer/highlight'
 import { finding } from '@/features/files/find-panel'
 import { DRAGGED } from '@/data/places'
 import { codeHighlighter } from '../../ui/code-highlighter'
+import { setApart } from '../../ui/formulas'
 import { Prose } from '../../ui/prose'
 import { Chart } from '../../ui/chart'
 
@@ -65,6 +66,29 @@ const hashTags: MarkdownConfig = {
 }
 
 /** What a link holds: what it points at, its heading or block, and the text shown for it. */
+/** The formula that `text` is, from its first sign to its last, by the rule the answers of a model are read by: a dollar is
+    money more often than mathematics. */
+export function formulaOf(text: string): { tex: string; apart: boolean } | null {
+  const { formulas: [f], text: rest } = setApart(text)
+  return f?.whole && f.source === text && rest.length < 5 ? { tex: f.tex, apart: f.display } : null
+}
+/** `$x^2$`, and `$$…$$` also over several lines. */
+const formulas: MarkdownConfig = {
+  defineNodes: [{ name: 'Formula', style: tags.special(tags.string) }],
+  parseInline: [{
+    name: 'Formula',
+    before: 'Emphasis',
+    parse(cx: InlineContext, next: number, pos: number) {
+      if (next !== 36) return -1
+      const sign = cx.char(pos + 1) === 36 ? '$$' : '$', rest = cx.slice(pos + sign.length, cx.end)
+      const close = sign === '$$' ? rest.indexOf('$$') : /(?<!\\)\$/.exec(rest)?.index ?? -1
+      if (close <= 0) return -1
+      const end = pos + sign.length * 2 + close
+      return formulaOf(cx.slice(pos, end)) ? cx.addElement(cx.elt('Formula', pos, end)) : -1
+    },
+  }],
+}
+
 export function partsOf(inner: string): { target: string; anchor: string; shown: string | null } {
   const [dest, shown] = inner.includes('|') ? [inner.slice(0, inner.indexOf('|')), inner.slice(inner.indexOf('|') + 1)] : [inner, null]
   const hash = dest.indexOf('#')
@@ -177,12 +201,35 @@ class ChartWidget extends WidgetType {
   destroy() { const r = this.root; this.root = null; queueMicrotask(() => r?.unmount()) }
 }
 
+/** A formula, drawn by what draws those of an answer. A press on it shows how it is written. */
+class FormulaWidget extends WidgetType {
+  root: Root | null = null
+  constructor(readonly source: string, readonly tex: string, readonly apart: boolean) { super() }
+  eq(o: FormulaWidget) { return o.source === this.source && o.apart === this.apart }
+  toDOM(view?: EditorView) {
+    const box = document.createElement(this.apart ? 'div' : 'span')
+    box.className = this.apart ? 'cm-formula cm-formula--apart' : 'cm-formula'
+    box.textContent = this.source
+    void import('../../ui/formula').then((m) => {
+      const { formula, why } = m.draw(this.tex, this.apart)
+      if (!formula) { box.title = `Not drawn. ${why}`; return }
+      box.textContent = ''
+      this.root = createRoot(box)
+      this.root.render(formula)
+      requestAnimationFrame(() => view?.requestMeasure())
+    }, () => {})
+    return box
+  }
+  ignoreEvent() { return false }
+  destroy() { const r = this.root; this.root = null; queueMicrotask(() => r?.unmount()) }
+}
+
 /** The cells of a table's line; `\|` is a letter of a cell, also inside `[[Name\|shown]]`. */
 export const cellsOf = (line: string): string[] => line.trim().replace(/^\|/, '').replace(/(?<!\\)\|\s*$/, '').split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, '|'))
 
 /** A cell's text with its marks drawn: links, emphasis, code, tags. */
 function drawInline(into: HTMLElement, text: string, hooks: NoteHooks) {
-  const mark = /(!?\[\[[^\]]+\]\])|\[([^\]]+)\]\((\S+?)\)|\*\*(.+?)\*\*|~~(.+?)~~|\*([^*\s][^*]*)\*|`([^`]+)`|(?<![\p{L}\p{N}&/])#([\p{L}\p{N}_\-/]*\p{L}[\p{L}\p{N}_\-/]*)|<br\s*\/?>/giu
+  const mark = /(!?\[\[[^\]]+\]\])|\[([^\]]+)\]\((\S+?)\)|\*\*(.+?)\*\*|~~(.+?)~~|\*([^*\s][^*]*)\*|`([^`]+)`|(?<![\p{L}\p{N}&/])#([\p{L}\p{N}_\-/]*\p{L}[\p{L}\p{N}_\-/]*)|(\$[^$\n]+\$)|<br\s*\/?>/giu
   let done = 0
   const piece = (tag: string, cls: string, words: string) => { const el = document.createElement(tag); el.className = cls; drawInline(el, words, hooks); into.append(el) }
   for (const m of text.matchAll(mark)) {
@@ -201,6 +248,7 @@ function drawInline(into: HTMLElement, text: string, hooks: NoteHooks) {
     else if (m[6]) piece('span', 'cm-em', m[6])
     else if (m[7]) { const c = document.createElement('code'); c.className = 'cm-inline-code'; c.textContent = m[7]; into.append(c) }
     else if (m[8]) { const t = document.createElement('span'); t.className = 'cm-hashtag'; t.dataset.tag = m[8]; t.textContent = `#${m[8]}`; into.append(t) }
+    else if (m[9]) { const f = formulaOf(m[9]); into.append(f ? new FormulaWidget(m[9], f.tex, false).toDOM() : m[9]) }
     else into.append(document.createElement('br'))
   }
   into.append(text.slice(done))
@@ -262,11 +310,20 @@ const drawnWhole = (hooks: NoteHooks) => StateField.define<{ drawn: DecorationSe
   provide: (f) => EditorView.decorations.from(f, (v) => v.drawn),
 })
 
+/** Whether nothing else stands on the lines of a formula that is set apart. */
+const aloneOn = (doc: Text, at: { from: number; to: number }) => doc.sliceString(at.from, at.from + 2) === '$$' && doc.lineAt(at.from).text.trimStart().startsWith('$$') && doc.sliceString(doc.lineAt(at.from).from, doc.lineAt(at.to).to).trim() === doc.sliceString(at.from, at.to)
+
 function wholeIn(state: EditorState, focus: boolean, hooks: NoteHooks): DecorationSet {
   const out: Range<Decoration>[] = []
   const { doc, selection } = state
   syntaxTree(state).iterate({
     enter: (node) => {
+      if (node.name === 'Formula') {
+        // One between two "$$" that has its lines for itself.
+        const first = doc.lineAt(node.from), last = doc.lineAt(node.to), source = doc.sliceString(node.from, node.to), f = aloneOn(doc, node) ? formulaOf(source) : null
+        if (f && !(focus && selection.ranges.some((r) => r.from <= last.to && r.to >= first.from))) out.push(Decoration.replace({ widget: new FormulaWidget(source, f.tex, true), block: true }).range(first.from, last.to))
+        return false
+      }
       if (node.name !== 'FencedCode' && node.name !== 'Table') return
       // Inside a quote or a list its lines begin with their marks: left as text.
       const first = doc.lineAt(node.from), last = doc.lineAt(node.to)
@@ -363,6 +420,11 @@ function decorate(view: EditorView, hooks: NoteHooks): DecorationSet {
           case 'Emphasis': out.push(Decoration.mark({ class: 'cm-em' }).range(node.from, node.to)); return
           case 'StrongEmphasis': out.push(Decoration.mark({ class: 'cm-strong' }).range(node.from, node.to)); return
           case 'Strikethrough': out.push(Decoration.mark({ class: 'cm-strike' }).range(node.from, node.to)); return
+          case 'Formula': {
+            const source = doc.sliceString(node.from, node.to), f = shown(node.from) && !source.includes('\n') && !aloneOn(doc, node) ? formulaOf(source) : null
+            if (f) out.push(Decoration.replace({ widget: new FormulaWidget(source, f.tex, false) }).range(node.from, node.to))
+            return false
+          }
           case 'InlineCode': out.push(Decoration.mark({ class: 'cm-inline-code' }).range(node.from, node.to)); return
           case 'EmphasisMark':
           case 'StrikethroughMark':
@@ -598,6 +660,8 @@ export interface NoteEditorProps {
   onChange: (text: string) => void
   onSave: () => void
   flush?: RefObject<(() => void) | null>
+  /** Writes words where the cursor is, in place of what is chosen; one step to be undone. */
+  put?: RefObject<((words: string) => void) | null>
   /** A place in the text to go to once it is shown (a heading's line, a mention's place). A new object goes there again. */
   at?: { pos: number } | null
   /** The line that is written in. */
@@ -606,7 +670,7 @@ export interface NoteEditorProps {
   onSource?: () => void
 }
 
-export default function NoteEditor({ text, readOnly, source, hooks, onChange, onSave, flush, at, onLine, onSource }: NoteEditorProps) {
+export default function NoteEditor({ text, readOnly, source, hooks, onChange, onSave, flush, put, at, onLine, onSource }: NoteEditorProps) {
   const holder = useRef<HTMLDivElement>(null)
   const told = useRef({ onChange, onSave, hooks, onLine, onSource })
   told.current = { onChange, onSave, hooks, onLine, onSource }
@@ -641,7 +705,7 @@ export default function NoteEditor({ text, readOnly, source, hooks, onChange, on
           drawSelection(),
           highlightSelectionMatches(),
           finding(),
-          markdown({ base: markdownLanguage, codeLanguages: languages, extensions: [wikiLinks, hashTags] }),
+          markdown({ base: markdownLanguage, codeLanguages: languages, extensions: [wikiLinks, formulas, hashTags] }),
           syntaxHighlighting(codeHighlighter),
           source ? [] : [livePreview(hooks), drawnWhole(hooks), EditorView.focusChangeEffect.of((_, focus) => focused.of(focus))],
           autocompletion({ override: [linkCompletions(hooks)], icons: false }),
@@ -681,9 +745,12 @@ export default function NoteEditor({ text, readOnly, source, hooks, onChange, on
     })
     view.current = made
     if (flush) flush.current = tell
+    const write = (words: string) => { made.dispatch(made.state.replaceSelection(words), { scrollIntoView: true, userEvent: 'input.paste' }); tell(); made.focus() }
+    if (put) put.current = write
     return () => {
       tell()
       if (flush?.current === tell) flush.current = null
+      if (put?.current === write) put.current = null
       view.current = null
       made.destroy()
     }

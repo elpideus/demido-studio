@@ -3,11 +3,11 @@
    written, over the version that was read: when something else wrote it meanwhile, the person chooses. */
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
-import { BookOpen, Code2, Link2, Link2Off, MessagesSquare, Plus, Star } from 'lucide-react'
+import { BookOpen, Code2, LayoutTemplate, Link2, Link2Off, MessagesSquare, Plus, Star } from 'lucide-react'
 import { CoreProblem } from '@/data/core'
 import { readNote, resolveLink, upload, type NoteShown, type NoteSummary, type Place, type VaultSettings } from '@/data/places'
 import { useHolds } from '@/data/holds'
-import { draftKey, fileUrl, newFile, readText, renameFile, saveText, useDrafts, useFolderTick, useFolderTicks, type Draft } from '@/data/session-files'
+import { draftKey, fileUrl, readText, saveText, useDrafts, useFolderTick, useFolderTicks, type Draft } from '@/data/session-files'
 import { setting } from '@/data/settings'
 import { toast } from '@/data/toasts'
 import { open as openWindow } from '@/desktop/store'
@@ -18,13 +18,14 @@ import { isSend, useKeysHere } from '@/ui/keys'
 import { Fact, FactList, Fold, List, Row } from '@/ui/list'
 import { Main } from '@/ui/screen'
 import { When } from '@/features/files/about'
-import { useActs, type VaultActs } from '@/features/files/acts'
+import { forItsName, useActs, type VaultActs } from '@/features/files/acts'
 import { entryAt, freeName } from '@/features/files/kinds'
-import { writing, type Carried } from '@/features/files/ops'
+import { make, rename as renameIt, taken, writing, type Carried } from '@/features/files/ops'
 import { InDetails } from '@/features/files/slot'
 import type { NoteHooks } from './editor'
-import { fromBytes, headingsOf, isNote, lineStart, linkName, noteName, noteUrl, resolver, wordsIn, type Heading } from './links'
+import { fromBytes, headingsOf, isNote, isOurs, lineStart, linkName, noteName, noteUrl, resolver, wordsIn, type Heading } from './links'
 import { joined, Properties, split } from './properties'
+import { FIRST, PickTemplate, putInto, templateSet, templatesIn, type TemplateSet } from './templates'
 
 const NoteEditor = lazy(() => import('./editor'))
 const GraphView = lazy(() => import('./graph'))
@@ -94,7 +95,8 @@ export function NoteView({ place, path, notes, files, settings, goTo, lead, vaul
   const [line, setLine] = useState(0)
   const [title, setTitle] = useState('')
   const [editorKey, setEditorKey] = useState(0)
-  const flush = useRef<(() => void) | null>(null)
+  const flush = useRef<(() => void) | null>(null), put = useRef<((words: string) => void) | null>(null)
+  const [templates, setTemplates] = useState<TemplateSet | null>(null)
   useHolds(() => { flush.current?.(); return useDrafts.getState().drafts[draftKey(where, path)] ? 'typed' : null })
   const saving = useRef<ReturnType<typeof setTimeout> | null>(null)
   /** The save that is under way: the next one waits for it, since it is written over the version that one made. */
@@ -223,12 +225,12 @@ export function NoteView({ place, path, notes, files, settings, goTo, lead, vaul
   const follow = useCallback(async (target: string, anchor: string, newWindow: boolean) => {
     const to = target ? resolve(target, path) : path
     const url = (p: string) => `/vault/${encodeURIComponent(place.id)}/${p.split('/').map(encodeURIComponent).join('/')}${anchor ? `#${encodeURIComponent(anchor)}` : ''}`
-    if (to && !/\.md$/i.test(to)) { navigate(`/files?place=${encodeURIComponent(place.id)}&open=${encodeURIComponent(to)}`); return }
+    if (to && !isOurs(to)) { navigate(`/files?place=${encodeURIComponent(place.id)}&open=${encodeURIComponent(to)}`); return }
     if (to) { if (newWindow && setting('appearance.desktop', true)) openWindow(url(to), { fresh: true }); else navigate(url(to)); return }
     // Not there yet: made where Obsidian's settings say, and opened.
     try {
       const { would_be } = await resolveLink(place.id, target, path)
-      const made = await newFile(where, would_be)
+      const made = await make(where, would_be, 'file')
       toast(`${made.name.replace(/\.md$/i, '')} made.`, undefined, 'task-done')
       navigate(url(made.path), { state: { write: 'end' } satisfies GoTo })
     } catch (e) {
@@ -275,16 +277,13 @@ export function NoteView({ place, path, notes, files, settings, goTo, lead, vaul
     await save()
     const folder = path.includes('/') ? path.slice(0, path.lastIndexOf('/') + 1) : ''
     try {
-      const moved = await renameFile(where, path, `${folder}${want}.md`)
-      // Typed while it was renamed: it goes on under the new name.
-      if (dirty.current && versionRef.current !== null) {
-        useDrafts.getState().put(draftKey(where, moved.path), { text: textRef.current, version: versionRef.current, asWritten: true })
-        keep(null)
-        dirty.current = false
-      }
+      // What is typed while it is renamed goes on under the new name: it is carried there with the note.
+      const moved = await renameIt(where, path, `${folder}${want}.md`)
+      dirty.current = false
       onRenamed(path, moved.path, write)
     } catch (e) {
-      toast(`Not renamed. ${(e as Error).message}`, undefined, 'task-failed')
+      const why = taken(e, `${want}.md`)
+      toast(why.endsWith('already.') ? why : `Not renamed. ${why}`, undefined, 'task-failed')
       setTitle(name)
     }
   }
@@ -316,9 +315,32 @@ export function NoteView({ place, path, notes, files, settings, goTo, lead, vaul
   // "Rename" goes to the name that stands above it.
   useEffect(() => { if (acts.naming) { acts.setNaming(null); window.requestAnimationFrame(() => { nameBox.current?.focus(); nameBox.current?.select() }) } }, [acts])
   const toggle = () => { flush.current?.(); setSource((s) => !s) }
-  useKeysHere(root, true, (e) => { if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'e') { e.preventDefault(); toggle() } })
+  useKeysHere(root, true, (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'e') toggle()
+    else if (forItsName(e)) acts.setNaming(path)
+    else return
+    e.preventDefault()
+  })
+  /** A template goes where the cursor is, and its properties to the note's. The editor writes them both, so that both are undone. */
+  const putTemplate = async (from: string, set: TemplateSet) => {
+    try {
+      const template = await readText(where, from, 0)
+      flush.current?.()
+      const { front: next, words } = putInto(textRef.current, template.text, name, set)
+      put.current?.(words)
+      if (next !== split(textRef.current).front) { changed(joined(next, split(textRef.current).body)); if (source) setEditorKey((k) => k + 1) }
+    } catch (e) { toast(`Not put in the note. ${(e as Error).message}`, undefined, 'task-failed') }
+  }
+  const firstTemplate = async (set: TemplateSet) => {
+    try {
+      const made = await make(where, [set.folder, 'New template.md'].filter(Boolean).join('/'), 'file')
+      await saveText(where, made.path, FIRST, '*')
+      navigate(noteUrl(place.id, made.path), { state: { write: 'end' } satisfies GoTo })
+    } catch (e) { toast(`Not made. ${(e as Error).message}`, undefined, 'task-failed') }
+  }
   const menu: MenuEntry[] = [
     { label: source ? 'Show it as it reads' : 'Show its source', hint: 'Ctrl+E', lead: <Icon icon={source ? BookOpen : Code2} size="sm" />, onSelect: toggle },
+    { label: 'Put a template in it…', lead: <Icon icon={LayoutTemplate} size="sm" />, disabled: !loaded, onSelect: () => void templateSet(where).then(setTemplates) },
     { label: 'Copy a link to it', lead: <Icon icon={Link2} size="sm" />, onSelect: () => void copyText(`[[${linkName(path, '', resolve)}]]`) },
     ...acts.menu([entry]).slice(1),
   ]
@@ -346,7 +368,7 @@ export function NoteView({ place, path, notes, files, settings, goTo, lead, vaul
           <div className="vault__scroll">
             {!loaded ? <div className="files__reading"><Skeleton rows={6} /></div> : (
               <Suspense fallback={<div className="files__reading"><Skeleton rows={6} /></div>}>
-                <NoteEditor key={`${path}:${editorKey}:${source}`} text={source ? text : body} readOnly={false} source={source} hooks={hooks} flush={flush} at={at} onLine={setLine} onSource={toggle}
+                <NoteEditor key={`${path}:${editorKey}:${source}`} text={source ? text : body} readOnly={false} source={source} hooks={hooks} flush={flush} put={put} at={at} onLine={setLine} onSource={toggle}
                   onChange={(t) => changed(source ? t : joined(front, t))} onSave={() => void save()} />
               </Suspense>
             )}
@@ -373,6 +395,7 @@ export function NoteView({ place, path, notes, files, settings, goTo, lead, vaul
         </Fold>
       </InDetails>
       {acts.dialogs}
+      {templates && <PickTemplate title="Put a template in the note" folder={templates.folder} templates={templatesIn(notes, templates.folder).filter((n) => n.path !== path)} onClose={() => setTemplates(null)} onPick={(n) => void putTemplate(n.path, templates)} onFirst={() => void firstTemplate(templates)} />}
     </>
   )
 }

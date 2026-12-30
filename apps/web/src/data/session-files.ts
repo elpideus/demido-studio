@@ -10,8 +10,13 @@ import { draftNames, draftOf, dropDraft, setDraft } from './drafts'
 
 /** `shown_as`: how the window shows a file. */
 export type ShownAs = 'markdown' | 'html' | 'text' | 'image' | 'svg' | 'pdf' | 'video' | 'audio' | 'other'
-export interface FolderEntry { name: string; path: string; kind: 'folder' | 'file'; shown_as: ShownAs | null; size: number; modified: number | null }
-export interface Listing { folder: string; path: string; entries: FolderEntry[]; more: number }
+export interface FolderEntry { name: string; path: string; kind: 'folder' | 'file'; shown_as: ShownAs | null; size: number; modified: number | null; /** A link to something else in its place. */ link?: boolean }
+/** A folder, or a part of one: a folder of thousands comes in parts, all of the same reading of it (`mark`). `all`: how many things
+    are in it, `folders` of them folders; `size`: what its own files come to. `same`: nothing changed since the reading asked about,
+    and there are no entries. */
+export interface Listing { folder: string; path: string; entries: FolderEntry[]; more: number; all?: number; folders?: number; size?: number; mark?: string; same?: boolean }
+export type By = 'name' | 'changed' | 'size' | 'kind'
+export interface Order { by: By; down: boolean }
 export interface Saved { path: string; size: number; modified: number | null; version: string }
 
 /** Whether `where` is a place of Files rather than a session. */
@@ -19,10 +24,11 @@ export const isPlace = (where: string) => where.startsWith('place:')
 /** The core's address for a session's folder or a place. */
 const base = (where: string) => (isPlace(where) ? `/places/${encodeURIComponent(where.slice(6))}` : `/sessions/${encodeURIComponent(where)}`)
 
-/** What is in a folder (`''` for itself). Throws with the core's words. A place hides files whose names start with
-    a dot unless `hidden`. */
-export function listFolder(session: string, path = '', hidden = false): Promise<Listing> {
-  return coreGet<Listing>(`${base(session)}/files?path=${encodeURIComponent(path)}${hidden ? '&hidden=true' : ''}`)
+/** What is in a folder (`''` for itself), in the order asked for. Throws with the core's words. Without `hidden`, names that
+    start with a dot are left out. `from` and `most`: which part of it; `mark`: of which reading. */
+export function listFolder(session: string, path = '', hidden = false, how: Partial<Order> & { from?: number; most?: number; mark?: string } = {}): Promise<Listing> {
+  const more = [hidden && 'hidden=true', how.by && how.by !== 'name' && `by=${how.by}`, how.down && 'down=true', how.from && `from=${how.from}`, how.most && `most=${how.most}`, how.mark && `mark=${encodeURIComponent(how.mark)}`].filter(Boolean)
+  return coreGet<Listing>(`${base(session)}/files?path=${encodeURIComponent(path)}${more.map((m) => `&${m}`).join('')}`)
 }
 
 /** Where a file is fetched from, for an image, a video, a PDF. The window's own sign-in goes with it. */
@@ -102,14 +108,18 @@ export function listDeleted(session: string): Promise<Deleted[]> {
   return coreGet<Deleted[]>(`${base(session)}/files/deleted`)
 }
 
-/** Puts a deleted file or folder back where it was; never over one that is there now (409). */
-export function putBack(session: string, id: string): Promise<FolderEntry> {
-  return sent(`${base(session)}/files/deleted/${encodeURIComponent(id)}/put-back`, {})
+/** The same by its place: every session's folder is one too. */
+const placed = (where: string) => `/places/${encodeURIComponent(isPlace(where) ? where.slice(6) : `session:${where}`)}`
+
+/** Puts a deleted file or folder back where it was; never over one that is there now (409), unless `beside` it, with a name of
+    its own. `undo`: what takes it out again. */
+export function putBack(session: string, id: string, beside = false): Promise<FolderEntry & { undo?: string | null }> {
+  return sent(`${placed(session)}/files/deleted/${encodeURIComponent(id)}/put-back${beside ? '?beside=true' : ''}`, {})
 }
 
-/** Makes an empty file in the session's folder; never over one that is there (409). */
+/** Makes an empty file in a place, or in a session's folder; never over one that is there (409). */
 export function newFile(session: string, path: string): Promise<FolderEntry> {
-  return sent(`${base(session)}/files`, { path })
+  return sent(`${placed(session)}/files`, { path })
 }
 
 /** Renames a file or folder of the session's folder; never over one that is there (409). An edit not

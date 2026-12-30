@@ -1,6 +1,6 @@
 /* What a file is, in words and as a sign: by its name, as every file manager tells it. */
 import type { LucideIcon } from 'lucide-react'
-import { BookText, Database, File, FileArchive, FileBraces, FileCode, FileSpreadsheet, FileText, FileType, Film, Folder, Image, Music, Presentation, SquareTerminal } from 'lucide-react'
+import { AppWindow, BookText, Database, File, FileArchive, FileBraces, FileCode, FileSpreadsheet, FileText, FileType, Film, Folder, HardDrive, Image, Music, Presentation, SquareTerminal } from 'lucide-react'
 import type { FolderEntry, ShownAs } from '@/data/session-files'
 
 /** A name's ending, in small letters and without its dot; none for a name that only begins with a dot. */
@@ -10,13 +10,28 @@ export const stemOf = (name: string) => { const at = name.lastIndexOf('.'); retu
 export const nameOf = (path: string) => path.slice(path.lastIndexOf('/') + 1)
 export const parentOf = (path: string) => path.split('/').slice(0, -1).join('/')
 export const joined = (folder: string, name: string) => (folder ? `${folder}/${name}` : name)
+/** Of a folder further up, the one in it that leads to where one was; null when it does not. */
+export const onTheWay = (was: string, up: string): string | null => (was !== up && (!up || was.startsWith(`${up}/`)) ? joined(up, was.slice(up ? up.length + 1 : 0).split('/')[0]!) : null)
+
+/** What a name may hold that does not show, or that turns the letters around it: controls, marks of direction, and the core's
+    letters for bytes that are no text (`folder/named.rs`). */
+const NOT_SEEN = /[\u0000-\u001f\u007f-\u009f\u061c\u200b\u200e\u200f\u2028-\u202e\u2060-\u2069\ufeff\u{10f000}-\u{10f7ff}]|^ | $| (?= )/gu
+/** A name as it is drawn: what would not show is a sign in its place, so that two names never look the same, and none looks like
+    another's. The name itself is never changed. */
+export const seen = (name: string) => name.replace(NOT_SEEN, (c) => {
+  const n = c.codePointAt(0)!
+  return n === 0x20 ? '\u2423' : n < 0x20 ? String.fromCodePoint(0x2400 + n) : n === 0x7f ? '\u2421' : '\ufffd'
+})
+const FROM_THE_RIGHT = /[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}]/u
+/** A name inside a sentence: one that is written from right to left keeps its letters together. */
+export const told = (name: string) => { const s = seen(name); return FROM_THE_RIGHT.test(s) ? `\u2068${s}\u2069` : s }
 
 /** How the window shows a file, by its name: for a file named in an address, before the core has listed it. */
 export function shownAsOf(name: string): ShownAs {
   const ext = extOf(name)
   if (ext === 'md' || ext === 'markdown') return 'markdown'
   if (ext === 'html' || ext === 'htm') return 'html'
-  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif'].includes(ext)) return 'image'
+  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif', 'ico', 'tif', 'tiff'].includes(ext)) return 'image'
   if (ext === 'svg') return 'svg'
   if (ext === 'pdf') return 'pdf'
   if (['mp4', 'webm', 'mov', 'mkv', 'ogv'].includes(ext)) return 'video'
@@ -35,11 +50,12 @@ const KINDS = new Map<string, Kind>([
   ...of('Table', FileSpreadsheet, 'csv', 'tsv'), ...of('Spreadsheet', FileSpreadsheet, 'xls', 'xlsx', 'ods', 'numbers'), ...of('Slides', Presentation, 'ppt', 'pptx', 'odp', 'key'),
   ...of('JSON', FileBraces, 'json', 'jsonc', 'json5', 'jsonl', 'ndjson'), ...of('YAML', FileBraces, 'yaml', 'yml'), ...of('TOML', FileBraces, 'toml'), ...of('XML', FileBraces, 'xml'),
   ...of('Settings', FileBraces, 'ini', 'conf', 'cfg', 'env', 'properties'), ...of('Database', Database, 'db', 'sqlite', 'sqlite3'), ...of('SQL', Database, 'sql'),
-  ...of('Archive', FileArchive, 'zip', 'gz', 'tgz', 'tar', 'xz', 'zst', 'bz2', '7z', 'rar'), ...of('Shell script', SquareTerminal, 'sh', 'bash', 'zsh', 'fish', 'bat', 'ps1'),
+  ...of('Archive', FileArchive, 'zip', 'gz', 'tgz', 'tar', 'xz', 'txz', 'zst', 'tzst', 'bz2', 'tbz', 'tbz2', '7z', 'rar'), ...of('Shell script', SquareTerminal, 'sh', 'bash', 'zsh', 'fish', 'bat', 'ps1'),
   ...code('Web page', 'html', 'htm'), ...code('Style sheet', 'css', 'scss', 'less'), ...code('JavaScript', 'js', 'mjs', 'cjs', 'jsx'), ...code('TypeScript', 'ts', 'tsx'),
   ...code('Python', 'py'), ...code('Rust', 'rs'), ...code('Go', 'go'), ...code('Java', 'java'), ...code('Kotlin', 'kt'), ...code('Swift', 'swift'), ...code('C', 'c', 'h'),
   ...code('C++', 'cpp', 'hpp', 'cc'), ...code('C#', 'cs'), ...code('Ruby', 'rb'), ...code('PHP', 'php'), ...code('Lua', 'lua'), ...code('Notebook', 'ipynb'), ...code('Chart', 'mmd', 'mermaid'),
   ...of('Canvas', Presentation, 'canvas'), ...of('Font', FileType, 'ttf', 'otf', 'woff', 'woff2'),
+  ...of('Program', AppWindow, 'exe', 'msi', 'appimage', 'deb', 'rpm', 'dmg', 'apk'), ...of('Library', File, 'so', 'dll', 'dylib', 'a', 'o'), ...of('Disk image', HardDrive, 'iso', 'img'),
 ])
 const BY_SHOWN: Record<ShownAs, Kind> = {
   markdown: ['Markdown', FileText], html: ['Web page', FileCode], text: ['Text', FileText], image: ['Picture', Image], svg: ['Drawing', Image], pdf: ['PDF', FileType],
@@ -67,6 +83,12 @@ export const PROSE = /\.(txt|text|log)$/i
 export const CHART = /\.(mmd|mermaid)$/i
 /** Rows and columns, shown as a table. */
 export const TABLE = /\.(csv|tsv)$/i
+/** A picture no browser draws, but the core makes small. */
+export const TIFF = /\.tiff?$/i
+/** What Demido unpacks. */
+export const ARCHIVE = /\.(zip|tar|tgz|tbz2?|txz|tzst|gz|bz2|xz|zst)$/i
+/** Cards on a board: JSON Canvas, as Obsidian writes them. */
+export const CANVAS = /\.canvas$/i
 /** A picture that can be the wallpaper (DECISIONS I12). */
 export const WALLPAPER = /\.(jpe?g|png|webp|avif|gif|bmp)$/i
 

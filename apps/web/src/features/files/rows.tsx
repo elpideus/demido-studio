@@ -9,10 +9,12 @@ import { Button, cx, Icon, MenuAt, type MenuEntry, type MenuPlace } from '@/ui'
 import { byKey, inField } from '@/ui/keys'
 import { remOf } from '@/ui/room'
 
+/** `open`: given only for a row that holds others, a folder or a file that was found with lines of it. */
 export interface TreeRow { key: string; name: string; depth: number; folder: boolean; open?: boolean }
+const holdsOthers = (r: TreeRow) => r.open !== undefined
 
 /** What scrolls the list: the nearest thing around it that does. */
-function scrollerOf(el: Element): HTMLElement | null {
+export function scrollerOf(el: Element): HTMLElement | null {
   for (let at = el.parentElement; at; at = at.parentElement) {
     if (/auto|scroll/.test(at.ownerDocument.defaultView!.getComputedStyle(at).overflowY)) return at
   }
@@ -57,9 +59,8 @@ export function useChosen(order: string[]): Chosen {
 
 /* ───────── the rows in view ───────── */
 
-/** How many rows are drawn beyond those in view, each way. */
-const OVER = 12
-function useInView(box: React.RefObject<HTMLElement | null>, count: number, rem: number) {
+/** `over`: how many rows are drawn beyond those in view, each way. */
+export function useInView(box: React.RefObject<HTMLElement | null>, count: number, rem: number, over = 12, step = 8) {
   const [span, setSpan] = useState({ from: 0, to: 80 })
   const look = useCallback(() => {
     const el = box.current
@@ -69,9 +70,9 @@ function useInView(box: React.RefObject<HTMLElement | null>, count: number, rem:
     if (!around || !high) { setSpan((s) => (s.from === 0 && s.to === 200 ? s : { from: 0, to: 200 })); return }
     const row = rem * remOf(el), gone = around.getBoundingClientRect().top - el.getBoundingClientRect().top
     // In steps, so that a small scroll draws nothing again.
-    const from = Math.max(0, Math.floor((gone / row - OVER) / 8) * 8), to = Math.ceil(((gone + high) / row + OVER) / 8) * 8
+    const from = Math.max(0, Math.floor((gone / row - over) / step) * step), to = Math.ceil(((gone + high) / row + over) / step) * step
     setSpan((s) => (s.from === from && s.to === to ? s : { from, to }))
-  }, [box, rem])
+  }, [box, rem, over, step])
   useLayoutEffect(look, [look, count])
   useEffect(() => {
     const el = box.current, around = el && scrollerOf(el)
@@ -175,10 +176,10 @@ export function Rows<R extends TreeRow>({ rows, label, chosen, several, current,
     else if (e.key === 'End') move(rows.length - 1, e)
     else if (e.key === 'PageDown') move(at + page, e)
     else if (e.key === 'PageUp') move(at - page, e)
-    else if (e.key === 'ArrowRight' && row?.folder && onFold && plain) { e.preventDefault(); if (!row.open) onFold(row, true); else if (rows[at + 1] && rows[at + 1]!.depth > row.depth) move(at + 1, e) }
+    else if (e.key === 'ArrowRight' && row && holdsOthers(row) && onFold && plain) { e.preventDefault(); if (!row.open) onFold(row, true); else if (rows[at + 1] && rows[at + 1]!.depth > row.depth) move(at + 1, e) }
     else if (e.key === 'ArrowLeft' && row && onFold && plain) {
       e.preventDefault()
-      if (row.folder && row.open) onFold(row, false)
+      if (row.open) onFold(row, false)
       else { let up = at; while (up >= 0 && rows[up]!.depth >= row.depth) up--; if (up >= 0) move(up, e) }
     } else if (e.key === 'Enter' && row && plain) { e.preventDefault(); onOpen(row) }
     else if (e.key === ' ' && row && several && Date.now() - typed.current.when >= 700) { e.preventDefault(); chosen.go(row.key, { shiftKey: false, ctrlKey: true, metaKey: false }, true) }
@@ -204,7 +205,7 @@ export function Rows<R extends TreeRow>({ rows, label, chosen, several, current,
     e.stopPropagation()
     if (over !== row.key) setOver(row.key)
     // Held over a shut folder for a moment, it opens, so that a thing can be carried further in.
-    if (row.folder && !row.open && onFold && holds.current?.key !== row.key) {
+    if (row.folder && row.open === false && onFold && holds.current?.key !== row.key) {
       letGo()
       holds.current = { key: row.key, timer: window.setTimeout(() => onFold(row, true), 800) }
     }
@@ -222,7 +223,7 @@ export function Rows<R extends TreeRow>({ rows, label, chosen, several, current,
         // The one that is open can be asked for by F6, and hands the keyboard on to the list.
         return (
           <div key={row.key} id={`${id}-${i}`} data-row={i} data-name={row.name} className="rows__row" role="treeitem" aria-label={row.name} aria-level={row.depth + 1} aria-setsize={rows.length} aria-posinset={i + 1}
-            aria-expanded={row.folder && onFold ? Boolean(row.open) : undefined} aria-selected={on} aria-current={row.key === current ? 'true' : undefined} tabIndex={row.key === current ? -1 : undefined} data-at={i === at ? '' : undefined} data-over={over === row.key ? '' : undefined}
+            aria-expanded={onFold ? row.open : undefined} aria-selected={on} aria-current={row.key === current ? 'true' : undefined} tabIndex={row.key === current ? -1 : undefined} data-at={i === at ? '' : undefined} data-over={over === row.key ? '' : undefined}
             style={{ '--rows-depth': row.depth } as CSSProperties} draggable={onDrag ? true : undefined}
             onDragStart={onDrag && ((e) => { if (!on) chosen.only(row.key); onDrag(e, row) })}
             onDragEnter={takes && ((e) => drag(e, row))} onDragOver={takes && ((e) => drag(e, row))}
@@ -230,7 +231,7 @@ export function Rows<R extends TreeRow>({ rows, label, chosen, several, current,
             onClick={(e) => { if (inField(e)) return; chosen.go(row.key, several ? e : { shiftKey: false, ctrlKey: false, metaKey: false }, true); onPress?.(row, e) }}
             onDoubleClick={(e) => { if (!quick && !inField(e) && !e.ctrlKey && !e.metaKey && !e.shiftKey) onOpen(row) }}
             onContextMenu={menu && ((e) => { if (inField(e)) return; e.preventDefault(); if (!on) chosen.only(row.key); setAsked({ x: e.clientX, y: e.clientY, key: row.key }) })}>
-            {!flat && (row.folder && onFold
+            {!flat && (holdsOthers(row) && onFold
               ? <span className="rows__arrow" aria-hidden="true" onClick={(e) => { e.stopPropagation(); onFold(row, !row.open) }} onDoubleClick={(e) => e.stopPropagation()}><Icon icon={ChevronRight} size="sm" /></span>
               : <span className="rows__arrow" aria-hidden="true" />)}
             {draw(row)}

@@ -1,7 +1,7 @@
 /* The Vault: its notes at the left, a note as it reads, what is known of it at the right, and the graph. The lists at the left are
    Files' own (features/files/files.css). */
 @layer demido.app {
-  .vault { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); height: 100%; min-height: 0; }
+  .vault { display: grid; grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); height: 100%; min-height: 0; }
 
   /* ───────── at the left ───────── */
   .vault .rows__row { padding-inline-start: calc(var(--d-space-4) + var(--rows-depth) * 1rem); }
@@ -21,10 +21,11 @@
 
   /* ───────── the note ───────── */
   /* As wide as what is written in it: the same words stand under it, not seen. */
-  .vault .scr__title:has(> .vault__name-room) { margin-inline-start: calc(-1 * var(--d-space-6)); }
+  /* The room around the names, not the name in it, for that room cuts what is outside it: the ring of the name would go. */
+  .vault .scr__titles:has(.vault__name-room) { margin-inline-start: calc(-1 * var(--d-space-6)); }
   .vault__name-room { display: grid; grid-template-columns: minmax(0, 1fr); max-width: 100%; }
-  .vault__name-room::after { content: attr(data-name); visibility: hidden; grid-area: 1 / 1; min-width: 3ch; padding: var(--d-space-2) var(--d-space-10) var(--d-space-2) var(--d-space-6); overflow: hidden; white-space: pre; }
-  .vault__name { grid-area: 1 / 1; min-width: 0; width: 100%; padding: var(--d-space-2) var(--d-space-6); border: 0; border-radius: var(--d-radius-sm); background: none; color: inherit; font: inherit; text-overflow: ellipsis; }
+  .vault__name-room::after { content: attr(data-name); visibility: hidden; grid-area: 1 / 1; min-width: 3ch; padding: 0 var(--d-space-10) 0 var(--d-space-6); overflow: hidden; white-space: pre; }
+  .vault__name { grid-area: 1 / 1; min-width: 0; width: 100%; padding: 0 var(--d-space-6); border: 0; border-radius: var(--d-radius-sm); background: none; color: inherit; font: inherit; text-overflow: ellipsis; }
   .vault__name:focus { background: var(--d-color-fill-control); outline: var(--d-stroke-focus) solid var(--d-color-focus); outline-offset: calc(-1 * var(--d-stroke-focus)); text-overflow: clip; }
   @media (hover: hover) and (pointer: fine) { .vault__name:hover:not(:focus) { background: var(--d-color-fill-hover); } }
   .vault [aria-label="Star"][aria-pressed="true"] svg { fill: currentColor; }
@@ -43,6 +44,9 @@
   .vault__editor .cm-em { font-style: italic; }
   .vault__editor .cm-strong { font-weight: var(--d-font-weight-semibold, 600); }
   .vault__editor .cm-strike { text-decoration: line-through; color: var(--d-color-text-secondary); }
+  .cm-formula { cursor: text; }
+  .cm-formula math { font-family: 'Fira Math', Temml, 'Cambria Math', 'STIX Two Math', 'Noto Sans Math', math; }
+  .cm-formula--apart { overflow-x: auto; padding-block: var(--d-space-8); text-align: center; }
   .vault__editor .cm-inline-code { padding: 0.05em 0.3em; border-radius: var(--d-radius-xs, 3px); background: var(--d-color-fill-control); font-family: var(--d-font-family-mono); font-size: 0.9em; }
   .vault__editor .cm-wikilink, .vault__editor .cm-mdlink { color: var(--d-color-accent-base); text-decoration: underline; text-decoration-color: color-mix(in oklch, var(--d-color-accent-base) 40%, transparent); text-underline-offset: 0.18em; cursor: pointer; }
   .vault__editor .cm-wikilink--missing { color: var(--d-color-text-secondary); text-decoration-style: dashed; }

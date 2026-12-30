@@ -32,12 +32,13 @@ export interface InStepNow { held: Held | null; left: Left[]; left_in_all: numbe
     it is the same folder as the session's own panel shows, with the same deleted files. */
 export const whereOf = (p: Place) => (p.kind === 'session' ? p.id.slice('session:'.length) : `place:${p.id}`)
 
-export const usePlaces = create<{ places: Place[] | null; home: string | null; problem: string | null }>(() => ({ places: null, home: null, problem: null }))
+/** `here`: this window is on the computer Demido runs on, where another program can open a file. */
+export const usePlaces = create<{ places: Place[] | null; home: string | null; here: boolean; problem: string | null }>(() => ({ places: null, home: null, here: false, problem: null }))
 
 export async function readPlaces() {
   try {
-    const got = await coreGet<{ places: Place[]; home: string | null }>('/places')
-    usePlaces.setState({ places: got.places, home: got.home, problem: null })
+    const got = await coreGet<{ places: Place[]; home: string | null; here?: boolean }>('/places')
+    usePlaces.setState({ places: got.places, home: got.home, here: Boolean(got.here), problem: null })
   } catch (e) {
     usePlaces.setState({ problem: (e as Error).message })
   }
@@ -96,20 +97,21 @@ export const DRAGGED = 'application/x-demido-file'
 /** The core's id of a place named as Files names it (`whereOf`). */
 export const placeIdOf = (where: string) => (where.startsWith('place:') ? where.slice(6) : `session:${where}`)
 
-export interface MovedTo { entry: FolderEntry; links_updated: number; links_left: number; links_failed: Left[] }
+export interface MovedTo { entry: FolderEntry; links_updated: number; links_left: number; links_failed: Left[]; /** What it is undone by. */ undo?: string | null }
 /** Moves (or copies) a file or folder to a path in a place, this one or another. In a vault the links to it are kept
     leading to it. */
 export function moveTo(from: Dragged, toWhere: string, toPath: string, copy = false): Promise<MovedTo> {
   return coreSend<MovedTo>('POST', `/places/${encodeURIComponent(placeIdOf(from.where))}/files/move`, { from: from.path, to_place: placeIdOf(toWhere), to: toPath, copy })
 }
 
-/** Puts files dropped from the computer into a folder of a place; never over one that is there unless `replace`. */
+/** Puts a file into a folder of a place; never over one that is there unless `replace`. (Files itself tells how far its uploads
+    are: `uploadFile` in files.ts.) */
 export async function upload(where: string, folder: string, file: File, replace = false): Promise<FolderEntry> {
   const path = folder ? `${folder}/${file.name}` : file.name
   const res = await fetch(`/api/v1/places/${encodeURIComponent(placeIdOf(where))}/files/upload?path=${encodeURIComponent(path)}${replace ? '&replace=true' : ''}`, { method: 'PUT', headers: { accept: 'application/json', 'content-type': 'application/octet-stream' }, body: file })
   const answer = await res.json().catch(() => null)
   if (!res.ok) throw Object.assign(new Error(answer?.error?.message ?? `The core answered ${res.status}.`), { status: res.status })
-  return answer as FolderEntry
+  return (answer as { entry: FolderEntry }).entry
 }
 
 export const newFolder = (where: string, path: string) => coreSend<FolderEntry>('POST', `/places/${encodeURIComponent(placeIdOf(where))}/folders`, { path })

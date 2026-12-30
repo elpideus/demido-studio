@@ -15,6 +15,7 @@ use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
 use crate::beneath::Beneath;
+use crate::folder::named;
 
 /// A file is given this many lines at a time, and no more than this many bytes.
 const MOST_LINES: usize = 300;
@@ -55,19 +56,20 @@ impl Placed {
         self.folder.path().join(&self.at)
     }
 
-    /// The path as it is shown: from the folder, with forward slashes.
+    /// The path as it is shown: from the folder, with forward slashes. It leads back to the same file, whatever bytes its
+    /// name is made of (`folder::named`).
     pub fn shown(&self) -> String {
-        let text = self.at.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
+        let text = named::path_text(&self.at);
         if text.is_empty() { ".".into() } else { text }
     }
 }
 
 /// A path as it was named, from the folder: plain names only, `..` worked out. `Err` when it leads outside, in words.
-fn from_the_folder(folder: &Path, named: &str) -> Result<PathBuf, String> {
-    let outside = || format!("\"{named}\" {OUTSIDE}. Only files inside the folder can be used");
-    let given = Path::new(named);
+fn from_the_folder(folder: &Path, path: &str) -> Result<PathBuf, String> {
+    let outside = || format!("\"{}\" {OUTSIDE}. Only files inside the folder can be used", named::for_the_eye(path));
+    let given = named::path_of(path);
     // An absolute path is fine when it is inside the folder: models repeat paths as they were shown them.
-    let relative = if given.is_absolute() { given.strip_prefix(folder).map_err(|_| outside())? } else { given };
+    let relative = if given.is_absolute() { given.strip_prefix(folder).map_err(|_| outside())? } else { given.as_path() };
     let mut at = PathBuf::new();
     for part in relative.components() {
         match part {
@@ -95,20 +97,25 @@ fn bare(named: &str) -> &str {
 /// inside: a link to a file that is not there yet, outside the folder, would be written through, and the file made out
 /// there. A program run in the folder can make such a link.
 pub(crate) fn placed(folder: &Path, named: &str) -> Result<Placed, String> {
-    placed_by(folder, named, true)
+    placed_by(folder, bare(named), true)
+}
+
+/// The same for a path as it stands in a listing, letter for letter: a name may begin or end with a space.
+pub(crate) fn placed_exactly(folder: &Path, path: &str) -> Result<Placed, String> {
+    placed_by(folder, path, true)
 }
 
 /// The same for the thing at the path itself: a link at its end is that link, not what it leads to. For moving and
 /// removing.
-pub(crate) fn placed_itself(folder: &Path, named: &str) -> Result<Placed, String> {
-    placed_by(folder, named, false)
+pub(crate) fn placed_itself(folder: &Path, path: &str) -> Result<Placed, String> {
+    placed_by(folder, path, false)
 }
 
-fn placed_by(folder: &Path, named: &str, follow_the_last: bool) -> Result<Placed, String> {
-    let named = bare(named);
-    let folder = Beneath::of(folder).map_err(|e| format!("the session's folder cannot be opened: {e}"))?;
+fn placed_by(folder: &Path, path: &str, follow_the_last: bool) -> Result<Placed, String> {
+    let named = named::for_the_eye(path);
+    let folder = Beneath::of(folder).map_err(|e| format!("the folder cannot be opened: {}", crate::error::of_a_file(&e)))?;
     let root = folder.path().to_path_buf();
-    let given = from_the_folder(&root, named)?;
+    let given = from_the_folder(&root, path)?;
     let mut real = root.clone();
     let mut parts = given.components().peekable();
     while let Some(part) = parts.next() {
@@ -124,7 +131,7 @@ fn placed_by(folder: &Path, named: &str, follow_the_last: bool) -> Result<Placed
             Ok(_) => {}
             // From here on, nothing of the path is there yet.
             Err(e) if e.kind() == ErrorKind::NotFound => real.extend(parts.by_ref()),
-            Err(e) => return Err(format!("\"{named}\" cannot be opened: {e}")),
+            Err(e) => return Err(format!("\"{named}\" cannot be opened: {}", crate::error::of_a_file(&e))),
         }
     }
     // A folder that holds Demido's own never leads into it: its database and the person's keys are there.
@@ -307,7 +314,7 @@ fn written(file: &Placed, named: &str, bytes: &[u8]) -> Result<(), String> {
 fn files_under(folder: &Path, most: usize) -> (Vec<(String, u64)>, usize, Vec<String>) {
     let (mut found, mut more, mut skipped) = (Vec::new(), 0usize, Vec::new());
     let Some(root) = crate::places::fit_for_a_model(folder).ok().and_then(|_| Beneath::of(folder).ok()) else { return (found, more, skipped) };
-    let shown = |path: &Path| path.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
+    let shown = named::path_text;
     let mut waiting = std::collections::VecDeque::from([(PathBuf::new(), 0usize)]);
     while let Some((dir, depth)) = waiting.pop_front() {
         if crate::places::is_demidos_own(&root.path().join(&dir)) {

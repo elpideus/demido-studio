@@ -12,6 +12,19 @@
 //! it. The files are served from the same address as Demido's own API, which the person's sign-in opens; a
 //! page in their folder that ran there could act on Demido as them.
 
+pub mod bring;
+pub mod kinds;
+pub mod lists;
+pub mod named;
+pub mod order;
+pub mod outside;
+pub mod pack;
+pub mod search;
+pub mod site;
+pub mod small;
+pub mod undo;
+pub mod work;
+
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, Metadata};
 use std::io::ErrorKind;
@@ -21,11 +34,18 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::beneath::{Beneath, Dir};
-use crate::tools::files::{Placed, placed, placed_itself};
+use crate::tools::files::{Placed, placed_exactly, placed_itself};
 use crate::{Error, Result};
 
-/// A folder is listed up to this many entries.
-const MOST_LISTED: usize = 2_000;
+use named::for_the_eye as said;
+use work::Going;
+
+/// A file that was being written this long ago is written no more.
+const LEFT_BEHIND: std::time::Duration = std::time::Duration::from_secs(2 * 24 * 3600);
+
+/// So many files of a folder whose names do not say what they are are looked into; in a folder of more, the others are
+/// taken for what their endings say, and looked into when they are opened.
+const LOOKED_INTO: usize = 1_000;
 
 /// The largest text file that has a version and can be saved from the window: 8 MB.
 pub const MOST_SAVED: u64 = 8_000_000;
@@ -78,6 +98,7 @@ impl Kind {
                 "avif" => "image/avif",
                 "bmp" => "image/bmp",
                 "ico" => "image/x-icon",
+                "tif" | "tiff" => "image/tiff",
                 _ => "application/octet-stream",
             },
             Kind::Video => match ext {
@@ -107,7 +128,7 @@ pub fn kind_by_name(path: &Path) -> Option<Kind> {
     Some(match ext.as_str() {
         "md" | "markdown" | "mdx" => Kind::Markdown,
         "html" | "htm" | "xhtml" => Kind::Html,
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "avif" | "bmp" | "ico" => Kind::Image,
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "avif" | "bmp" | "ico" | "tif" | "tiff" => Kind::Image,
         "svg" => Kind::Svg,
         "pdf" => Kind::Pdf,
         "mp4" | "m4v" | "webm" | "mov" | "ogv" => Kind::Video,
@@ -145,41 +166,74 @@ pub struct Entry {
     /// `folder` or `file`.
     pub kind: String,
     /// For a file: what the window shows it as (`markdown`, `html`, `text`, `image`, `svg`, `pdf`, `video`,
-    /// `audio`, `other`).
+    /// `audio`, `other`). None where nobody looked: in a folder of thousands, a file whose name does not say.
     pub shown_as: Option<String>,
     /// Bytes, for a file.
     pub size: u64,
     /// When it last changed, in milliseconds since 1970.
     pub modified: Option<i64>,
+    /// It is a link to what is shown.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub link: bool,
+}
+
+impl Entry {
+    pub fn is_folder(&self) -> bool {
+        self.kind == "folder"
+    }
 }
 
 /// What is in one folder of a session's folder.
-#[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, ToSchema)]
 pub struct Listing {
     /// The session's folder, its full path.
     pub folder: String,
     /// The folder listed, from the session's folder (`` for itself).
     pub path: String,
-    /// Folders first, then files, each by name.
+    /// Folders first, then files, each in the order asked for. In a large folder a part of them: ask for the next with
+    /// `from`, and the same `mark`.
     pub entries: Vec<Entry>,
-    /// How many more there are than were listed.
+    /// How many more there are after these.
     pub more: usize,
+    /// How many there are in all, how many of them are folders, and what the files hold.
+    pub all: usize,
+    pub folders: usize,
+    pub size: u64,
+    /// Changes when anything in the list does. A request that names it is answered with `same` and no entries.
+    pub mark: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub same: bool,
 }
 
-/// A path inside the folder, as given in a request: `` is the folder itself. Links on it are followed.
+impl Listing {
+    /// A part of it: from the `from`th entry on, `most` of them.
+    pub fn part(&self, from: usize, most: usize) -> Listing {
+        let from = from.min(self.entries.len());
+        let to = from.saturating_add(most).min(self.entries.len());
+        Listing { entries: self.entries[from..to].to_vec(), more: self.entries.len() - to, folder: self.folder.clone(), path: self.path.clone(), mark: self.mark.clone(), ..*self }
+    }
+
+    /// Only that nothing changed.
+    pub fn unchanged(&self) -> Listing {
+        Listing { entries: Vec::new(), more: 0, same: true, folder: self.folder.clone(), path: self.path.clone(), mark: self.mark.clone(), ..*self }
+    }
+}
+
+/// A path inside the folder, as given in a request: `` is the folder itself. Links on it are followed. Taken letter for
+/// letter: a name may begin or end with a space.
 fn resolved(folder: &Path, path: &str) -> Result<Placed> {
-    placed(folder, path.trim().trim_start_matches('/')).map_err(|why| Error::Invalid(format!("{why}.")))
+    placed_exactly(folder, path.trim_start_matches('/')).map_err(|why| Error::Invalid(format!("{why}.")))
 }
 
 /// The same for the thing itself: a link at its end is the link.
 fn resolved_itself(folder: &Path, path: &str) -> Result<Placed> {
-    placed_itself(folder, path.trim().trim_start_matches('/')).map_err(|why| Error::Invalid(format!("{why}.")))
+    placed_itself(folder, path.trim_start_matches('/')).map_err(|why| Error::Invalid(format!("{why}.")))
 }
 
 /// What is at a path, or that there is nothing there, in words.
 fn looked_at(place: &Placed, path: &str, what: &str) -> Result<Metadata> {
     place.folder.look(&place.at).map_err(|e| match e.kind() {
-        ErrorKind::NotFound => Error::NotFound(format!("There is no {what}\"{path}\" in the folder.")),
+        ErrorKind::NotFound => Error::NotFound(format!("There is no {what}\"{}\" in the folder.", said(path))),
         _ => e.into(),
     })
 }
@@ -191,43 +245,208 @@ fn modified_of(meta: &Metadata) -> Option<i64> {
 
 /// Something in a folder, as the window is given it. A link is shown for what it leads to.
 fn entry_of(place: &Placed) -> Result<Entry> {
-    let mut meta = place.folder.look(&place.at)?;
-    let path = place.shown();
-    let led_to = if meta.is_symlink() { placed(place.folder.path(), &path).ok() } else { None };
-    let real = led_to.as_ref().unwrap_or(place);
-    if led_to.is_some() {
+    let (dir, name) = place.folder.place(&place.at)?;
+    entry_in(place.folder.path(), &dir, name, place.shown(), &mut 1)
+}
+
+/// The same by its name in a folder held open. `look`: how many files may still be looked into to know what they are.
+fn entry_in(root: &Path, dir: &Dir, name: &OsStr, path: String, look: &mut usize) -> Result<Entry> {
+    let mut meta = dir.look(name)?;
+    let link = meta.is_symlink();
+    let led_to = if link { placed_exactly(root, &path).ok() } else { None };
+    if let Some(real) = &led_to {
         meta = real.folder.look(&real.at)?;
     }
+    // What it is follows from the file itself where it is a link: `notes` may lead to `notes.md`.
+    let real_name = led_to.as_ref().and_then(|real| real.at.file_name()).unwrap_or(name);
+    let shown_as = (!meta.is_dir()).then(|| match kind_by_name(Path::new(real_name)) {
+        Some(kind) => Some(kind),
+        None if *look > 0 => {
+            *look -= 1;
+            Some(kind_by_start(match &led_to {
+                Some(real) => real.folder.open(&real.at).ok(),
+                None => dir.open(name).ok(),
+            }))
+        }
+        None => kinds::guess(&real_name.to_string_lossy()),
+    });
     Ok(Entry {
-        name: place.at.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        name: named::text_of(name),
         path,
         kind: if meta.is_dir() { "folder" } else { "file" }.into(),
-        shown_as: (!meta.is_dir()).then(|| kind_in(&real.folder, &real.at).word().to_string()),
+        shown_as: shown_as.flatten().map(|kind| kind.word().to_string()),
         size: if meta.is_dir() { 0 } else { meta.len() },
         modified: modified_of(&meta),
+        link,
     })
 }
 
-/// What is in a folder of the session's folder.
+/// What is in a folder of the session's folder: all of it, by name.
 pub fn list(folder: &Path, path: &str) -> Result<Listing> {
-    let mut place = resolved(folder, path)?;
-    let not_one = || Error::NotFound(format!("\"{path}\" is not a folder in the folder."));
+    list_as(folder, path, true, order::Order::default(), |_| true)
+}
+
+/// What is in a folder: all of it, whole and in the order asked for. `hidden`: with what begins with a dot. `shows` says
+/// of a real path whether it is shown at all.
+pub fn list_as(folder: &Path, path: &str, hidden: bool, order: order::Order, shows: impl Fn(&Path) -> bool) -> Result<Listing> {
+    let place = resolved(folder, path)?;
+    let not_one = || Error::NotFound(format!("\"{}\" is not a folder in the folder.", said(path)));
     let dir = place.folder.dir(&place.at).map_err(|e| if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) { not_one() } else { e.into() })?;
     let listed = if place.at.as_os_str().is_empty() { String::new() } else { place.shown() };
-    let within = std::mem::take(&mut place.at);
+    let (root, mut look) = (place.folder.path(), LOOKED_INTO);
     let mut entries: Vec<Entry> = Vec::new();
     for found in dir.entries()? {
-        place.at = within.join(found.file_name());
-        // A link is shown only if what it leads to is inside the folder.
-        if found.file_type().is_ok_and(|kind| kind.is_symlink()) && resolved(folder, &place.shown()).is_err() {
+        let name = found.file_name();
+        if crate::beneath::is_half_written(&name) {
+            // Left by a computer that went off in the middle of it: what it was to be is where it came from.
+            if found.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|since| since > LEFT_BEHIND)) {
+                let _ = dir.remove(&name);
+            }
             continue;
         }
-        entries.extend(entry_of(&place).ok());
+        if (!hidden && name.as_encoded_bytes().starts_with(b".")) || !shows(&dir.path().join(&name)) {
+            continue;
+        }
+        let text = named::text_of(&name);
+        let path = if listed.is_empty() { text } else { format!("{listed}/{text}") };
+        // A link is shown only if what it leads to is inside the folder.
+        if found.file_type().is_ok_and(|kind| kind.is_symlink()) && resolved(folder, &path).is_err() {
+            continue;
+        }
+        entries.extend(entry_in(root, &dir, &name, path, &mut look).ok());
     }
-    entries.sort_by(|a, b| (a.kind != "folder").cmp(&(b.kind != "folder")).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
-    let more = entries.len().saturating_sub(MOST_LISTED);
-    entries.truncate(MOST_LISTED);
-    Ok(Listing { folder: place.folder.path().display().to_string(), path: listed, entries, more })
+    order::sort(&mut entries, order);
+    let mut mark = std::hash::DefaultHasher::new();
+    for e in &entries {
+        std::hash::Hash::hash(&(&e.name, &e.kind, e.size, e.modified, e.link), &mut mark);
+    }
+    Ok(Listing {
+        folder: root.display().to_string(),
+        path: listed,
+        more: 0,
+        all: entries.len(),
+        folders: entries.iter().filter(|e| e.is_folder()).count(),
+        size: entries.iter().map(|e| e.size).sum(),
+        mark: format!("{:016x}", std::hash::Hasher::finish(&mark)),
+        same: false,
+        entries,
+    })
+}
+
+/// All that is in a folder, counted.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, ToSchema)]
+#[schema(as = FolderCounted)]
+pub struct Counted {
+    pub files: u64,
+    pub folders: u64,
+    /// What the files hold, in bytes.
+    pub size: u64,
+    /// Not everything: it was stopped, took too long, or some folders do not open.
+    pub part: bool,
+}
+
+/// How long a folder is counted.
+const COUNTED_FOR: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Counts all that is in a folder and below it. Links are not followed.
+pub fn count(folder: &Path, path: &str, going: &Going) -> Result<Counted> {
+    let place = resolved(folder, path)?;
+    let (began, mut out) = (std::time::Instant::now(), Counted::default());
+    let mut waiting = vec![place.at.clone()];
+    while let Some(at) = waiting.pop() {
+        let Ok(entries) = place.folder.dir(&at).and_then(|dir| dir.entries()) else {
+            out.part = true;
+            continue;
+        };
+        for entry in entries {
+            match entry.metadata() {
+                Ok(meta) if meta.is_dir() => {
+                    out.folders += 1;
+                    waiting.push(at.join(entry.file_name()));
+                }
+                Ok(meta) => {
+                    out.files += 1;
+                    out.size += meta.len();
+                    let _ = going.step(meta.len());
+                }
+                Err(_) => out.part = true,
+            }
+        }
+        if going.stopped() || began.elapsed() > COUNTED_FOR {
+            out.part = true;
+            break;
+        }
+    }
+    Ok(out)
+}
+
+/// A whole path as people write it: without the `\\?\` that Windows's own begin with.
+pub fn as_written(path: &Path) -> String {
+    let text = path.display().to_string();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{rest}");
+    }
+    text.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(text)
+}
+
+/// Where a path really is, its links followed: for whoever must know what it leads to.
+pub fn real(folder: &Path, path: &str) -> Result<std::path::PathBuf> {
+    resolved(folder, path).map(|place| place.path())
+}
+
+/// The same for the thing itself.
+pub fn real_itself(folder: &Path, path: &str) -> Result<std::path::PathBuf> {
+    resolved_itself(folder, path).map(|place| place.path())
+}
+
+/// Whether anything has this path, a link that leads nowhere too.
+pub fn is_there(folder: &Path, path: &str) -> Result<bool> {
+    let place = resolved_itself(folder, path)?;
+    match place.folder.look(&place.at) {
+        Ok(_) => Ok(true),
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The names of all there is in a folder, those with a dot too.
+pub(crate) fn names_in(folder: &Path, path: &str) -> Result<Vec<String>> {
+    let place = resolved_itself(folder, path)?;
+    Ok(place.folder.dir(&place.at)?.entries()?.iter().map(|e| named::text_of(&e.file_name())).collect())
+}
+
+/// What something holds, its links not followed.
+pub(crate) fn weight(folder: &Path, path: &str) -> u64 {
+    resolved_itself(folder, path).ok().and_then(|place| Spot::of(&place).ok()).map_or(0, |spot| spot.size())
+}
+
+/// Removes a folder with nothing in it; false when there is something, or it is none.
+pub(crate) fn remove_empty(folder: &Path, path: &str) -> Result<bool> {
+    let place = resolved_itself(folder, path)?;
+    let (dir, name) = place.folder.place(&place.at)?;
+    if !dir.look(name)?.is_dir() || !dir.dir(name)?.entries()?.is_empty() {
+        return Ok(false);
+    }
+    dir.remove_dir(name)?;
+    Ok(true)
+}
+
+/// One thing of a folder, looked at by itself.
+pub fn entry(folder: &Path, path: &str) -> Result<Entry> {
+    let place = resolved_itself(folder, path)?;
+    if place.at.as_os_str().is_empty() {
+        return Ok(Entry {
+            name: String::new(),
+            path: String::new(),
+            kind: "folder".into(),
+            shown_as: None,
+            size: 0,
+            modified: place.folder.look(&place.at).ok().as_ref().and_then(modified_of),
+            link: false,
+        });
+    }
+    looked_at(&place, path, "")?;
+    entry_of(&place)
 }
 
 /// A file of the session's folder, opened to be sent.
@@ -244,7 +463,7 @@ pub struct Opened {
 pub fn open(folder: &Path, path: &str) -> Result<Opened> {
     let place = resolved(folder, path)?;
     if looked_at(&place, path, "file ")?.is_dir() {
-        return Err(Error::Invalid(format!("\"{path}\" is a folder.")));
+        return Err(Error::Invalid(format!("\"{}\" is a folder.", said(path))));
     }
     let file = place.folder.open(&place.at)?;
     let meta = file.metadata()?;
@@ -313,10 +532,10 @@ pub fn save(folder: &Path, path: &str, text: &[u8], replaces: &str) -> Result<Sa
     let file = resolved(folder, path)?;
     let meta = looked_at(&file, path, "file ")?;
     if meta.is_dir() {
-        return Err(Error::Invalid(format!("\"{path}\" is a folder.")));
+        return Err(Error::Invalid(format!("\"{}\" is a folder.", said(path))));
     }
     if !kind_in(&file.folder, &file.at).is_text() {
-        return Err(Error::Invalid(format!("\"{path}\" is not a text file. Only text is edited here.")));
+        return Err(Error::Invalid(format!("\"{}\" is not a text file. Only text is edited here.", said(path))));
     }
     if text.len() as u64 > MOST_SAVED {
         return Err(Error::Invalid(format!("That is more than {} MB, the most saved from here.", MOST_SAVED / 1_000_000)));
@@ -327,31 +546,31 @@ pub fn save(folder: &Path, path: &str, text: &[u8], replaces: &str) -> Result<Sa
     let any = replaces.split(',').any(|v| v.trim() == "*");
     if !any {
         if meta.len() > MOST_SAVED {
-            return Err(Error::Invalid(format!("\"{path}\" is larger than {} MB, so it is not edited here.", MOST_SAVED / 1_000_000)));
+            return Err(Error::Invalid(format!("\"{}\" is larger than {} MB, so it is not edited here.", said(path), MOST_SAVED / 1_000_000)));
         }
         let now = version_of(&file.folder.read(&file.at)?);
         if !replaces.split(',').any(|v| v.trim() == now) {
-            return Err(Error::Changed(format!("\"{path}\" changed after it was opened (the model or another program wrote it), so it was not saved. Open it again to see what changed.")));
+            return Err(Error::Changed(format!("\"{}\" changed after it was opened (the model or another program wrote it), so it was not saved. Open it again to see what changed.", said(path))));
         }
     }
     file.folder.write(&file.at, text)?;
     let meta = file.folder.look(&file.at)?;
-    Ok(Saved { path: path.trim().trim_start_matches('/').to_string(), size: meta.len(), modified: modified_of(&meta), version: version_of(text) })
+    Ok(Saved { path: path.trim_start_matches('/').to_string(), size: meta.len(), modified: modified_of(&meta), version: version_of(text) })
 }
 
 /// Puts text into the session's folder as a file, as the person asks: a file a model gave (an artifact),
 /// kept on disk. A file that is there is replaced only when `replace` says so; the folders on the way are
 /// made. Only inside the session's folder.
 pub fn put(folder: &Path, path: &str, text: &[u8], replace: bool) -> Result<Entry> {
-    let path = path.trim().trim_start_matches('/');
-    if path.is_empty() {
+    let path = path.trim_start_matches('/');
+    if path.trim().is_empty() {
         return Err(Error::Invalid("Name the file it goes in.".into()));
     }
     // A link that is there is written through, to its file inside the folder.
     let file = resolved(folder, path)?;
     match file.folder.look(&file.at) {
-        Ok(there) if there.is_dir() => return Err(Error::Invalid(format!("\"{path}\" is a folder."))),
-        Ok(_) if !replace => return Err(Error::Busy(format!("There is a file \"{path}\" in the folder already."))),
+        Ok(there) if there.is_dir() => return Err(Error::Invalid(format!("\"{}\" is a folder.", said(path)))),
+        Ok(_) if !replace => return Err(Error::Busy(format!("There is a file \"{}\" in the folder already.", said(path)))),
         Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
         _ => {}
     }
@@ -362,25 +581,27 @@ pub fn put(folder: &Path, path: &str, text: &[u8], replace: bool) -> Result<Entr
 /// Renames a file or a folder of the session's folder, as the person asks: both names inside it, and the new
 /// one not taken. The folders on the way to the new name are made.
 pub fn rename(folder: &Path, from: &str, to: &str) -> Result<Entry> {
-    let (from, to) = (from.trim().trim_start_matches('/'), to.trim().trim_start_matches('/'));
-    if from.is_empty() || to.is_empty() {
-        return Err(Error::Invalid("Name what is renamed, and its new name.".into()));
+    across(folder, from, folder, to, false, &Going::unseen())
+}
+
+/// Whether what has a name in a folder is the very thing that is to be given it: "notes.md" becomes "Notes.md", on a disk
+/// that takes the two for one name.
+fn is_itself(old: &Placed, new: &Placed) -> bool {
+    if old.at.parent() != new.at.parent() || old.at == new.at || old.folder.path() != new.folder.path() {
+        return false;
     }
-    let old = resolved_itself(folder, from)?;
-    if old.at.as_os_str().is_empty() || old.folder.look(&old.at).is_err() {
-        return Err(Error::NotFound(format!("There is no \"{from}\" in the folder.")));
+    let Ok((dir, name)) = new.folder.place(&new.at) else { return false };
+    let (Ok(one), Ok(other), Ok(false)) = (old.folder.look(&old.at), dir.look(name), dir.has_exactly(name)) else { return false };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        (one.dev(), one.ino()) == (other.dev(), other.ino())
     }
-    let new = resolved_itself(folder, to)?;
-    if new.folder.look(&new.at).is_ok() {
-        return Err(Error::Busy(format!("There is a \"{to}\" in the folder already.")));
+    #[cfg(not(unix))]
+    {
+        let small = |p: &Placed| p.at.to_string_lossy().to_lowercase();
+        one.len() == other.len() && small(old) == small(new)
     }
-    if new.at.starts_with(&old.at) {
-        return Err(Error::Invalid(format!("\"{from}\" cannot go inside itself.")));
-    }
-    let (into, name) = new.folder.make_place(&new.at)?;
-    let (from, old_name) = old.folder.place(&old.at)?;
-    from.rename(old_name, &into, name)?;
-    entry_of(&new)
 }
 
 /// A file or a folder the person deleted in the window, kept for a while so that it can be put back.
@@ -464,7 +685,8 @@ fn size_of(dir: &Dir, name: &OsStr) -> u64 {
 
 /// Copies a file or a folder with all it holds: a link is copied as a link, never followed; permissions and
 /// the time each last changed (which Files shows) are kept.
-fn copy_tree(from: &Dir, name: &OsStr, to: &Dir, as_name: &OsStr) -> std::io::Result<()> {
+fn copy_tree(from: &Dir, name: &OsStr, to: &Dir, as_name: &OsStr, going: &Going) -> std::io::Result<()> {
+    going.go_on()?;
     let meta = from.look(name)?;
     if meta.is_symlink() {
         return to.link_like(as_name, &from.read_link(name)?, &meta);
@@ -472,11 +694,11 @@ fn copy_tree(from: &Dir, name: &OsStr, to: &Dir, as_name: &OsStr) -> std::io::Re
     if meta.is_dir() {
         let (source, copy) = (from.dir(name)?, to.make_dir(as_name)?);
         for entry in source.entries()? {
-            copy_tree(&source, &entry.file_name(), &copy, &entry.file_name())?;
+            copy_tree(&source, &entry.file_name(), &copy, &entry.file_name(), going)?;
         }
     } else if meta.is_file() {
         // On the disk before the one it is a copy of may go.
-        to.copy_in_for_good(as_name, &mut from.open(name)?)?;
+        to.copy_in_for_good(as_name, &mut from.open(name)?, &mut |bytes| going.step(bytes))?;
     } else {
         // A pipe or a socket is of the program that made it, and holds nothing.
         return Ok(());
@@ -485,23 +707,39 @@ fn copy_tree(from: &Dir, name: &OsStr, to: &Dir, as_name: &OsStr) -> std::io::Re
 }
 
 /// Copies a file or a folder with all it holds, or nothing: what was half copied is removed.
-fn copy_whole(from: &Spot, to: &Spot) -> Result<()> {
-    copy_tree(&from.dir, &from.name, &to.dir, &to.name).map_err(|e| {
+fn copy_whole(from: &Spot, to: &Spot, going: &Going) -> Result<()> {
+    if to.dir.look(&to.name).is_ok() {
+        return Err(std::io::Error::from(ErrorKind::AlreadyExists).into());
+    }
+    going.more(from.size());
+    copy_tree(&from.dir, &from.name, &to.dir, &to.name, going).map_err(|e| {
         let _ = to.remove();
-        e.into()
+        if going.stopped() { stopped() } else { e.into() }
     })
 }
 
-/// Moves a file or a folder, across disks too, by copying: the session's folder and Demido's own may be on
-/// different ones. Copying across disks stops at `most` (409); what was half copied is removed.
-fn move_tree(from: &Spot, to: &Spot, most: Option<u64>) -> Result<()> {
-    if from.dir.rename(&from.name, &to.dir, &to.name).is_ok() {
-        return Ok(());
-    }
-    carry_across(from, to, most)
+/// The person stopped it.
+pub(crate) fn stopped() -> Error {
+    Error::Stopped("You stopped it.".into())
 }
 
-fn carry_across(from: &Spot, to: &Spot, most: Option<u64>) -> Result<()> {
+/// Moves a file or a folder, across disks too, by copying: the session's folder and Demido's own may be on
+/// different ones. Never over something that is there. Copying across disks stops at `most` (409); what was half copied
+/// is removed.
+fn move_tree(from: &Spot, to: &Spot, most: Option<u64>, going: &Going) -> Result<()> {
+    match from.dir.rename_new(&from.name, &to.dir, &to.name) {
+        Ok(()) => Ok(()),
+        // Copying would only make a second one: the first could not be taken away.
+        Err(e) if matches!(e.kind(), ErrorKind::AlreadyExists | ErrorKind::NotFound) || (cfg!(unix) && matches!(e.kind(), ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem)) => {
+            Err(e.into())
+        }
+        // Open in another program, which Windows keeps in its place.
+        Err(e) if cfg!(windows) && matches!(e.raw_os_error(), Some(32 | 33)) => Err(e.into()),
+        Err(_) => carry_across(from, to, most, going),
+    }
+}
+
+fn carry_across(from: &Spot, to: &Spot, most: Option<u64>, going: &Going) -> Result<()> {
     if let Some(most) = most {
         let size = from.size();
         if size > most {
@@ -511,48 +749,55 @@ fn carry_across(from: &Spot, to: &Spot, most: Option<u64>) -> Result<()> {
             )));
         }
     }
-    copy_whole(from, to)?;
-    from.remove().map_err(Into::into)
+    copy_whole(from, to, going)?;
+    from.remove().map_err(|e| Error::Invalid(format!("It is at its new place whole, but could not be taken away from the old one: {}.", crate::error::of_a_file(&e))))
 }
 
 /// Moves something from one place to another, or copies it: all there is in it, hidden files and links too, and the
-/// first one goes only once the other is whole. A link is moved as the link it is.
-pub fn across(folder: &Path, from: &str, to_folder: &Path, to: &str, copy: bool) -> Result<Entry> {
+/// first one goes only once the other is whole. A link is moved as the link it is. Never over something that is there.
+pub fn across(folder: &Path, from: &str, to_folder: &Path, to: &str, copy: bool, going: &Going) -> Result<Entry> {
+    let (from, to) = (from.trim_start_matches('/'), to.trim_start_matches('/'));
     let (old, new) = (resolved_itself(folder, from)?, resolved_itself(to_folder, to)?);
     if old.at.as_os_str().is_empty() || new.at.as_os_str().is_empty() {
         return Err(Error::Invalid("Name what moves, and where to.".into()));
     }
     looked_at(&old, from, "")?;
     match new.folder.look(&new.at) {
-        Ok(_) => return Err(Error::Busy(format!("There is a \"{to}\" there already."))),
+        Ok(_) if !copy && is_itself(&old, &new) => {
+            let (dir, name) = old.folder.place(&old.at)?;
+            dir.rename(name, &dir, new.at.file_name().unwrap_or(name))?;
+            return entry_of(&new);
+        }
+        Ok(_) => return Err(Error::Busy(format!("There is a \"{}\" there already.", said(to)))),
         Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
         _ => {}
     }
     if new.path().starts_with(old.path()) {
-        return Err(Error::Invalid(format!("\"{from}\" cannot go inside itself.")));
+        return Err(Error::Invalid(format!("\"{}\" cannot go inside itself.", said(from))));
     }
     let (source, target) = (Spot::of(&old)?, Spot::made(&new)?);
     if copy {
-        copy_whole(&source, &target)?
+        copy_whole(&source, &target, going)?
     } else {
-        move_tree(&source, &target, None)?
+        move_tree(&source, &target, None, going)?
     }
     entry_of(&new)
 }
 
 /// Deletes a file or a folder of the session's folder, as the person asks: it is moved into `kept_in`
 /// (Demido's own place for the session's deleted files) and kept there for 30 days, to be put back; or,
-/// `for_good`, removed with nothing kept. Not the session's folder itself, and not a link (which would be
-/// put back as something else).
+/// `for_good`, removed with nothing kept. Not the session's folder itself. Of a link the link goes, and what it leads to
+/// stays.
 pub fn delete(folder: &Path, path: &str, kept_in: &Path, for_good: bool) -> Result<Deleted> {
+    delete_with(folder, path, kept_in, for_good, &Going::unseen())
+}
+
+pub(crate) fn delete_with(folder: &Path, path: &str, kept_in: &Path, for_good: bool, going: &Going) -> Result<Deleted> {
     let target = resolved_itself(folder, path)?;
     if target.at.as_os_str().is_empty() {
         return Err(Error::Invalid("The folder itself is not deleted here.".into()));
     }
-    let meta = target.folder.look(&target.at).map_err(|_| Error::NotFound(format!("There is nothing named \"{path}\" in the folder.")))?;
-    if meta.is_symlink() {
-        return Err(Error::Invalid(format!("\"{path}\" is a link. Links are not deleted here.")));
-    }
+    let meta = target.folder.look(&target.at).map_err(|_| Error::NotFound(format!("There is nothing named \"{}\" in the folder.", said(path))))?;
     let there = Spot::of(&target)?;
     let kind = if meta.is_dir() { "folder" } else { "file" };
     let mut deleted = Deleted { id: uuid::Uuid::now_v7().to_string(), path: target.shown(), size: there.size(), at: crate::now_ms(), kind: kind.into(), kept: !for_good };
@@ -564,7 +809,7 @@ pub fn delete(folder: &Path, path: &str, kept_in: &Path, for_good: bool) -> Resu
     let place = kept_in.join(&deleted.id);
     std::fs::create_dir_all(&place)?;
     crate::files::write(&place.join("deleted.json"), serde_json::to_vec(&deleted).map_err(|e| Error::Other(e.to_string()))?)?;
-    if let Err(e) = Spot::at(&place.join("file")).map_err(Error::from).and_then(|kept| move_tree(&there, &kept, Some(KEPT_ACROSS_DISKS))) {
+    if let Err(e) = Spot::at(&place.join("file")).map_err(Error::from).and_then(|kept| move_tree(&there, &kept, Some(KEPT_ACROSS_DISKS), going)) {
         // A copy that is there is whole: part of what it was made from may be gone already, so it stays.
         if std::fs::symlink_metadata(place.join("file")).is_err() {
             let _ = std::fs::remove_dir_all(&place);
@@ -602,21 +847,169 @@ pub fn deleted(kept_in: &Path) -> Result<Vec<Deleted>> {
     Ok(kept)
 }
 
-/// Puts a deleted file or folder back where it was. Never over one that is there now.
-pub fn put_back(folder: &Path, kept_in: &Path, id: &str) -> Result<Entry> {
+/// Puts a deleted file or folder back where it was. Never over one that is there now: with `beside`, it gets a name of its
+/// own next to it.
+pub fn put_back(folder: &Path, kept_in: &Path, id: &str, beside: bool) -> Result<Entry> {
     let gone = || Error::NotFound("That deleted file is no longer kept.".into());
     if id.is_empty() || id.contains(['/', '\\']) || id.contains("..") {
         return Err(gone());
     }
     let place = kept_in.join(id);
     let deleted: Deleted = serde_json::from_slice(&std::fs::read(place.join("deleted.json")).map_err(|_| gone())?).map_err(|_| gone())?;
-    let target = resolved_itself(folder, &deleted.path)?;
+    let mut target = resolved_itself(folder, &deleted.path)?;
     if target.folder.look(&target.at).is_ok() {
-        return Err(Error::Busy(format!("There is a \"{}\" in the folder now. Rename it first, and put this one back.", deleted.path)));
+        if !beside {
+            return Err(Error::Busy(format!("There is a \"{}\" in the folder now.", said(&deleted.path))));
+        }
+        target.at = free_beside(&target, "")?;
     }
-    move_tree(&Spot::at(&place.join("file"))?, &Spot::made(&target)?, None)?;
+    move_tree(&Spot::at(&place.join("file"))?, &Spot::made(&target)?, None, &Going::unseen())?;
     let _ = std::fs::remove_dir_all(&place);
     entry_of(&target)
+}
+
+/// Lets one deleted thing go for good, before its time; all of them, without an id.
+pub fn let_go(kept_in: &Path, id: Option<&str>) -> Result<()> {
+    let gone = |e: std::io::Error| if e.kind() == ErrorKind::NotFound { Ok(()) } else { Err(Error::from(e)) };
+    match id {
+        Some(id) if uuid::Uuid::try_parse(id).is_err() => Err(Error::NotFound("That deleted file is no longer kept.".into())),
+        Some(id) => std::fs::remove_dir_all(kept_in.join(id)).or_else(gone),
+        None => std::fs::remove_dir_all(kept_in).or_else(gone),
+    }
+}
+
+/// A path beside something that is there, by a name nothing has.
+fn free_beside(place: &Placed, word: &str) -> Result<std::path::PathBuf> {
+    let (dir, name) = place.folder.place(&place.at)?;
+    let free = named::free(&named::text_of(name), word, |n| dir.look(&named::name_of(n)).is_ok());
+    Ok(place.at.with_file_name(named::name_of(&free)))
+}
+
+/// A path for something new in a folder: its own name, or one like it that nothing has.
+pub fn free_path(folder: &Path, path: &str, word: &str) -> Result<String> {
+    if is_there(folder, path)? { free_path_but(folder, path, word, |_| false) } else { Ok(path.trim_start_matches('/').to_string()) }
+}
+
+/// A path beside this one that nothing has, nor will have: `but` knows those that are promised.
+pub(crate) fn free_path_but(folder: &Path, path: &str, word: &str, but: impl Fn(&str) -> bool) -> Result<String> {
+    let place = resolved_itself(folder, path)?;
+    let (dir, _) = place.folder.place(&place.at)?;
+    let at = site::At::new("", path);
+    let free = named::free(at.name(), word, |n| but(&site::joined(at.parent(), n)) || dir.look(&named::name_of(n)).is_ok());
+    Ok(site::joined(at.parent(), &free))
+}
+
+/// Copies something over what is there: whole beside it first, then the old one goes into the bin and this one gets its
+/// name. When anything of that fails, the old one is where it was.
+pub(crate) fn copy_over(folder: &Path, from: &str, to_folder: &Path, to: &str, kept_in: &Path, going: &Going) -> Result<(Entry, Deleted)> {
+    let (old, new) = (resolved_itself(folder, from)?, resolved_itself(to_folder, to)?);
+    let (dir, name) = new.folder.place(&new.at)?;
+    let beside = Spot { dir, name: crate::beneath::half_written_name() };
+    copy_whole(&Spot::of(&old)?, &beside, going)?;
+    let done = swapped(&beside, name, to_folder, to, kept_in, going);
+    if done.is_err() {
+        let _ = beside.remove();
+    }
+    Ok((entry_of(&new)?, done?))
+}
+
+/// The old one into the bin, and what is whole beside it to its name.
+fn swapped(beside: &Spot, name: &OsStr, folder: &Path, path: &str, kept_in: &Path, going: &Going) -> Result<Deleted> {
+    let gone = delete_with(folder, path, kept_in, false, going)?;
+    if let Err(e) = beside.dir.rename_new(&beside.name, &beside.dir, name) {
+        put_back(folder, kept_in, &gone.id, false)?;
+        return Err(e.into());
+    }
+    Ok(gone)
+}
+
+/// A file that is on its way into a folder: written beside its place as its content comes, and there under its name only
+/// once it is whole. Let go before that, nothing is left of it.
+pub struct Arriving {
+    place: Placed,
+    dir: Dir,
+    beside: OsString,
+    file: Option<File>,
+}
+
+impl Arriving {
+    /// Begins one. The folders on the way are made.
+    pub fn at(folder: &Path, path: &str) -> Result<Self> {
+        if path.trim().is_empty() {
+            return Err(Error::Invalid("Name the file it goes in.".into()));
+        }
+        let place = resolved_itself(folder, path)?;
+        let (dir, _) = place.folder.make_place(&place.at)?;
+        let (beside, file) = dir.beside()?;
+        Ok(Self { place, dir, beside, file: Some(file) })
+    }
+
+    /// The file to write in: taken once.
+    pub fn file(&mut self) -> Option<File> {
+        self.file.take()
+    }
+
+    /// The path it goes to.
+    pub fn path(&self) -> String {
+        self.place.shown()
+    }
+
+    /// The same under another name in the same folder.
+    pub fn named(mut self, path: &str) -> Result<Self> {
+        let name = named::path_of(path);
+        self.place.at.set_file_name(name.file_name().ok_or_else(|| Error::Invalid("Name the file it goes in.".into()))?);
+        Ok(self)
+    }
+
+    /// All of it is written: it takes the place of what is there, which goes into the bin.
+    pub fn over(self, kept_in: &Path, changed: Option<std::time::SystemTime>) -> Result<(Entry, Deleted)> {
+        self.written(changed)?;
+        let name = self.place.at.file_name().unwrap_or_default();
+        let beside = Spot { dir: self.place.folder.place(&self.place.at)?.0, name: self.beside.clone() };
+        let gone = swapped(&beside, name, self.place.folder.path(), &self.place.shown(), kept_in, &Going::unseen())?;
+        Ok((entry_of(&self.place)?, gone))
+    }
+
+    /// All of it is written: it gets its name, unless something has that by now (409). `changed`: when it last changed
+    /// where it came from.
+    pub fn whole(self, changed: Option<std::time::SystemTime>) -> Result<Entry> {
+        self.written(changed)?;
+        let name = self.place.at.file_name().unwrap_or_default();
+        self.dir
+            .settle(&self.beside, name)
+            .map_err(|e| if e.kind() == ErrorKind::AlreadyExists { Error::Busy(format!("There is a \"{}\" there already.", said(&self.place.shown()))) } else { e.into() })?;
+        entry_of(&self.place)
+    }
+
+    /// On the disk, with its date.
+    fn written(&self, changed: Option<std::time::SystemTime>) -> Result<()> {
+        let file = File::options().write(true).open(self.dir.path().join(&self.beside))?;
+        if let Some(changed) = changed {
+            // A nicety: a disk that will not take it does not stop the file.
+            let _ = file.set_times(std::fs::FileTimes::new().set_modified(changed));
+        }
+        Ok(file.sync_all()?)
+    }
+}
+
+impl Drop for Arriving {
+    fn drop(&mut self) {
+        drop(self.file.take());
+        let _ = self.dir.remove_file(&self.beside);
+    }
+}
+
+/// Makes a folder, and those on the way. Not one that is there (409).
+pub fn make_folder(folder: &Path, path: &str) -> Result<Entry> {
+    if path.trim().is_empty() {
+        return Err(Error::Invalid("Name the folder.".into()));
+    }
+    let place = resolved_itself(folder, path)?;
+    if place.folder.look(&place.at).is_ok() {
+        return Err(Error::Busy(format!("There is a \"{}\" there already.", said(path))));
+    }
+    place.folder.make_dir(&place.at)?;
+    entry_of(&place)
 }
 
 /// What is different between a text file as it is now and the person's edit of it, as a unified diff:
@@ -632,10 +1025,10 @@ pub struct Compared {
 pub fn compare(folder: &Path, path: &str, mine: &[u8]) -> Result<Compared> {
     let file = resolved(folder, path)?;
     if !file.folder.look(&file.at).is_ok_and(|m| m.is_file()) || !kind_in(&file.folder, &file.at).is_text() {
-        return Err(Error::Invalid(format!("\"{path}\" is not a text file in the folder.")));
+        return Err(Error::Invalid(format!("\"{}\" is not a text file in the folder.", said(path))));
     }
     let now = file.folder.read(&file.at)?;
-    let shown = crate::tools::diff::of_file(path.trim().trim_start_matches('/'), Some(&now), Some(mine));
+    let shown = crate::tools::diff::of_file(path.trim_start_matches('/'), Some(&now), Some(mine));
     let stat = shown.stat();
     Ok(Compared { diff: shown.text, stat })
 }
@@ -770,9 +1163,9 @@ mod tests {
         assert_eq!(deleted(&kept).unwrap(), vec![gone.clone()]);
         // Something new in its place: it is not put back over it.
         std::fs::write(dir.join("src/main.rs"), "new").unwrap();
-        assert!(matches!(put_back(&dir, &kept, &gone.id), Err(Error::Busy(_))));
+        assert!(matches!(put_back(&dir, &kept, &gone.id, false), Err(Error::Busy(_))));
         std::fs::remove_file(dir.join("src/main.rs")).unwrap();
-        let back = put_back(&dir, &kept, &gone.id).unwrap();
+        let back = put_back(&dir, &kept, &gone.id, false).unwrap();
         assert_eq!((back.path.as_str(), std::fs::read_to_string(dir.join("src/main.rs")).unwrap().as_str()), ("src/main.rs", "fn main() {}\n"));
         assert!(deleted(&kept).unwrap().is_empty(), "put back: no longer kept");
         // Only inside, never the folder itself; a file kept past 30 days is let go.
@@ -783,7 +1176,7 @@ mod tests {
         std::fs::write(kept.join(&old.id).join("deleted.json"), serde_json::to_vec(&stale).unwrap()).unwrap();
         assert!(deleted(&kept).unwrap().is_empty());
         assert!(!kept.join(&old.id).exists(), "let go of");
-        assert!(put_back(&dir, &kept, "../../etc").is_err());
+        assert!(put_back(&dir, &kept, "../../etc", false).is_err());
     }
 
     #[test]
@@ -821,7 +1214,7 @@ mod tests {
         assert!(!dir.join("src").exists());
         assert!(dir.join("README.md").is_file(), "what a link inside led to is not touched");
         assert_eq!(deleted(&kept).unwrap(), vec![gone.clone()]);
-        let back = put_back(&dir, &kept, &gone.id).unwrap();
+        let back = put_back(&dir, &kept, &gone.id, false).unwrap();
         assert_eq!((back.kind.as_str(), back.path.as_str()), ("folder", "src"));
         assert_eq!(std::fs::read_to_string(dir.join("src/deep/notes.md")).unwrap(), "deep");
         #[cfg(unix)]
@@ -832,14 +1225,19 @@ mod tests {
         let gone = delete(&dir, "src", &kept, true).unwrap();
         assert!(!gone.kept && gone.id.is_empty() && !dir.join("src").exists());
         assert!(deleted(&kept).unwrap().is_empty());
-        assert!(put_back(&dir, &kept, "").is_err());
-        // A link is not deleted here, folder or not.
+        assert!(put_back(&dir, &kept, "", false).is_err());
+        // Of a link the link goes, and comes back as that link.
         #[cfg(unix)]
         {
             std::fs::create_dir(dir.join("real")).unwrap();
+            std::fs::write(dir.join("real/a"), "a").unwrap();
             std::os::unix::fs::symlink("real", dir.join("alias")).unwrap();
-            assert!(matches!(delete(&dir, "alias", &kept, false), Err(Error::Invalid(_))));
-            assert!(dir.join("real").is_dir());
+            let gone = delete(&dir, "alias", &kept, false).unwrap();
+            assert!(dir.join("real/a").is_file() && !dir.join("alias").exists() && gone.size == 0);
+            put_back(&dir, &kept, &gone.id, false).unwrap();
+            assert_eq!(std::fs::read_link(dir.join("alias")).unwrap(), Path::new("real"));
+            delete(&dir, "alias", &kept, true).unwrap();
+            assert!(dir.join("real/a").is_file() && std::fs::symlink_metadata(dir.join("alias")).is_err());
         }
     }
 
@@ -852,15 +1250,15 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink("main.rs", dir.join("src/link.rs")).unwrap();
         let (from, to) = (Spot::at(&dir.join("src")).unwrap(), Spot::at(&elsewhere.join("src")).unwrap());
-        copy_whole(&from, &to).unwrap();
+        copy_whole(&from, &to, &Going::unseen()).unwrap();
         assert_eq!(std::fs::metadata(elsewhere.join("src/main.rs")).unwrap().modified().unwrap(), old);
         #[cfg(unix)]
         assert!(std::fs::symlink_metadata(elsewhere.join("src/link.rs")).unwrap().file_type().is_symlink());
         // Over the limit, on another disk: nothing is copied, nothing is lost.
         let too_much = Spot::at(&elsewhere.join("more")).unwrap();
-        assert!(matches!(carry_across(&from, &too_much, Some(5)), Err(Error::Busy(_))));
+        assert!(matches!(carry_across(&from, &too_much, Some(5), &Going::unseen()), Err(Error::Busy(_))));
         assert!(dir.join("src/main.rs").is_file() && !elsewhere.join("more").exists());
-        carry_across(&from, &too_much, None).unwrap();
+        carry_across(&from, &too_much, None, &Going::unseen()).unwrap();
         assert!(!dir.join("src").exists() && elsewhere.join("more/main.rs").is_file());
     }
 
@@ -888,7 +1286,7 @@ mod tests {
                 let _ = put(&dir, &format!("src/new{n}.md"), b"x", false);
                 let _ = save(&dir, "src/main.rs", b"fn main() { }", "*");
                 let _ = rename(&dir, "README.md", "src/README.md").and_then(|_| rename(&dir, "src/README.md", "README.md"));
-                let _ = delete(&dir, "src/main.rs", &kept, false).and_then(|gone| put_back(&dir, &kept, &gone.id));
+                let _ = delete(&dir, "src/main.rs", &kept, false).and_then(|gone| put_back(&dir, &kept, &gone.id, false));
                 if let Ok(mut opened) = open(&dir, "src/main.rs") {
                     let mut text = String::new();
                     std::io::Read::read_to_string(&mut opened.file, &mut text).unwrap();
@@ -905,23 +1303,27 @@ mod tests {
     fn what_goes_to_another_place_goes_whole_and_a_link_goes_as_the_link_it_is() {
         let (dir, other) = (folder(), crate::testing::TempDir::new("demido-folder-other"));
         std::fs::write(dir.join("src/.hidden"), "h").unwrap();
-        across(&dir, "src", &other, "from/src", true).unwrap();
+        across(&dir, "src", &other, "from/src", true, &Going::unseen()).unwrap();
         assert!(dir.join("src/main.rs").exists() && other.join("from/src/main.rs").exists() && other.join("from/src/.hidden").exists());
-        assert!(matches!(across(&dir, "src", &other, "from/src", false), Err(Error::Busy(_))));
-        assert!(matches!(across(&dir, "nothing", &other, "x", false), Err(Error::NotFound(_))));
-        assert!(across(&dir, "src", &dir, "src/in/itself", true).is_err() && across(&dir, "../x", &other, "x", true).is_err() && across(&dir, "", &other, "x", true).is_err());
-        let moved = across(&dir, "src", &other, "moved", false).unwrap();
+        assert!(matches!(across(&dir, "src", &other, "from/src", false, &Going::unseen()), Err(Error::Busy(_))));
+        assert!(matches!(across(&dir, "nothing", &other, "x", false, &Going::unseen()), Err(Error::NotFound(_))));
+        assert!(
+            across(&dir, "src", &dir, "src/in/itself", true, &Going::unseen()).is_err()
+                && across(&dir, "../x", &other, "x", true, &Going::unseen()).is_err()
+                && across(&dir, "", &other, "x", true, &Going::unseen()).is_err()
+        );
+        let moved = across(&dir, "src", &other, "moved", false, &Going::unseen()).unwrap();
         assert_eq!((moved.path.as_str(), moved.kind.as_str(), dir.join("src").exists()), ("moved", "folder", false));
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink("README.md", dir.join("to-readme")).unwrap();
-            across(&dir, "to-readme", &other, "to-readme", false).unwrap();
+            across(&dir, "to-readme", &other, "to-readme", false, &Going::unseen()).unwrap();
             assert!(dir.join("README.md").exists() && other.join("to-readme").is_symlink(), "what a link leads to stays where it is");
         }
         // On the disk before the original goes, whichever way it is copied.
         std::fs::write(other.join("a.txt"), "whole").unwrap();
         let (from, to) = (Spot::at(&other.join("a.txt")).unwrap(), Spot::at(&dir.join("a.txt")).unwrap());
-        carry_across(&from, &to, None).unwrap();
+        carry_across(&from, &to, None, &Going::unseen()).unwrap();
         assert!(std::fs::read_to_string(dir.join("a.txt")).unwrap() == "whole" && !other.join("a.txt").exists());
     }
 

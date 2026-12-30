@@ -1,4 +1,4 @@
-/* Files: how a folder is sorted and searched, how its list is gone through and chosen from, and what becomes of the files and
+/* Files: how its list is gone through and chosen from, and what becomes of the files and
    of what was written in them when they are moved, deleted and put back. */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
@@ -10,12 +10,13 @@ import { draftKey, useDrafts, type FolderEntry } from '@/data/session-files'
 import { useToasts } from '@/data/toasts'
 import { feature } from '@/features/files'
 import { entryAt, freeName, kindOf, shownAsOf } from '@/features/files/kinds'
-import { sorted } from '@/features/files/listing'
 import { madeAnew, useMade } from '@/features/files/made'
 import { bring, letGoDrafts, remove, writing } from '@/features/files/ops'
 import { topOf } from '@/features/files/reading'
+import { useDone } from '@/features/files/undo'
 import { Rows, useChosen, type TreeRow } from '@/features/files/rows'
 import { readTable } from '@/features/files/table'
+import { sorted } from '@/features/vault/tree'
 import { FakeCore, Refusal, settle, TextFile } from './fake-core'
 
 // The editor itself (CodeMirror) needs a browser that lays text out.
@@ -26,7 +27,7 @@ const folder = (path: string): FolderEntry => ({ ...entryAt(path), kind: 'folder
 const says = () => useToasts.getState().toasts.map((t) => t.text)
 const press = async (label: string) => { await act(async () => useToasts.getState().toasts.find((t) => t.action?.label === label)!.action!.run()); await settle(20) }
 
-describe('the order of a folder', () => {
+describe('the order of the notes', () => {
   it('has folders first, and counts as a person does', () => {
     const list = [file('Day 10.md'), file('day 2.md'), folder('Zinnias'), file('Éclairs.md'), folder('apples')]
     expect(sorted(list, { by: 'name', down: false }).map((e) => e.name)).toEqual(['apples', 'Zinnias', 'day 2.md', 'Day 10.md', 'Éclairs.md'])
@@ -155,26 +156,47 @@ beforeEach(() => {
   core = new FakeCore()
   useToasts.setState({ toasts: [] })
   useDrafts.setState({ drafts: {} })
+  useDone.setState({ done: [], undone: [] })
 })
+const LINKS = { links_updated: 0, links_left: 0, links_failed: [] }
+/** What the core says of things it brought: each from one path to another. */
+const brought = (moves: [from: string, to: string][], more = {}) => ({ entries: moves.map(([, to]) => ({ place: id, entry: file(to) })), moves: moves.map(([from, to]) => ({ from: { place: id, path: from }, to: { place: id, path: to } })), there: [], there_more: 0, skipped: 0, failed: [], stopped: false, undo: 'u1', ...LINKS, ...more })
+const gone = (paths: string[], more = {}) => ({ gone: paths.map((path) => ({ id: path, path, place: id, at: 1, kind: 'file', size: 1 })), failed: [], too_large: [], stopped: false, undo: 'u2', ...more })
+const undone = (moves: [string, string][] = [], more = {}) => ({ ...brought(moves), undo: 'u3', ...more })
 
 describe('what is written and not saved', () => {
   it('goes where its file goes, also inside a folder that is moved', async () => {
     core.reply('GET', /files\?/, () => ({ entries: [], more: 0 }))
-    core.reply('POST', /move/, (b) => ({ entry: folder((b as { to?: string }).to ?? 'old/beds'), links_updated: 0, links_failed: [] }))
+    core.reply('POST', /files\/bring/, () => brought([['beds', 'old/beds']]))
     write('beds/north.md', 'half a line')
     await bring([thing('beds', 'folder')], where(), 'old', false, 'old')
     expect(kept('beds/north.md')).toBeUndefined()
     expect(kept('old/beds/north.md')).toBe('half a line')
+    // And back again when that is undone.
+    core.reply('POST', /files\/undo/, () => undone([['old/beds', 'beds']]))
+    await press('Undo')
+    expect(core.last('POST', /files\/undo/).body).toMatchObject({ ids: ['u1'] })
+    expect(kept('beds/north.md')).toBe('half a line')
   })
   it('is taken away with a file that is deleted, and comes back with it', async () => {
-    core.reply('DELETE', /files/, () => ({ id: 'd1' }))
-    core.reply('POST', /put-back/, () => file('a.md'))
+    core.reply('POST', /files\/delete/, () => gone(['a.md']))
+    core.reply('POST', /files\/undo/, () => undone())
     write('a.md', 'half a line')
-    await remove(where(), [file('a.md')])
+    await remove([thing('a.md')])
     expect(kept('a.md')).toBeUndefined()
     expect(says()).toContain('a.md deleted.')
-    await press('Put back')
+    await press('Undo')
     expect(kept('a.md')).toBe('half a line')
+    // Deleted once more, they go away once more.
+    await press('Do it again')
+    expect(kept('a.md')).toBeUndefined()
+  })
+  it('stays where it is when its file was not deleted', async () => {
+    core.reply('POST', /files\/delete/, () => gone([], { failed: [{ place: id, path: 'a.md', why: 'It is being used.' }], undo: null }))
+    write('a.md', 'half a line')
+    await remove([thing('a.md')])
+    expect(kept('a.md')).toBe('half a line')
+    expect(says().join()).toContain('It is being used.')
   })
   it('of another file is left alone', () => {
     write('a.md', 'one'); write('a.md.bak', 'two')
@@ -184,20 +206,11 @@ describe('what is written and not saved', () => {
   })
   it('is saved before its file is deleted, so that it does not come back by itself', async () => {
     const order: string[] = []
-    core.reply('DELETE', /files/, () => { order.push('deleted'); return { id: 'd2' } })
+    core.reply('POST', /files\/delete/, () => { order.push('deleted'); return gone(['a.md']) })
     const off = writing(async () => { await new Promise((r) => setTimeout(r, 10)); order.push('saved') })
-    await remove(where(), [file('a.md')])
+    await remove([thing('a.md')])
     off()
     expect(order).toEqual(['saved', 'deleted'])
-  })
-})
-
-describe('deleting', () => {
-  it('gives back what is too big to be kept, to be asked about', async () => {
-    core.reply('DELETE', /files/, () => new Refusal(409, 'too_big', 'It is larger than what is kept.'))
-    const big = await remove(where(), [file('film.mkv')])
-    expect(big.map((b) => b.entry.name)).toEqual(['film.mkv'])
-    expect(says()).toEqual([])
   })
 })
 
@@ -221,8 +234,10 @@ const Page = feature.Page
 const ENTRIES = () => [folder('beds'), file('Day 10.md'), file('Day 2.md'), file('plan.txt', { shown_as: 'text' })]
 const show = async (query = '') => {
   core.reply('GET', /^\/places$/, () => ({ places: [{ id, kind: 'folder', name: 'Allotment', path: '/home/a/allotment', own: false, keep_in_step: null, obsidian: false, missing: false, created_at: 1 }], home: null }))
-  core.reply('GET', /files\?/, () => ({ entries: ENTRIES(), more: 0 }))
+  core.reply('GET', /files\?/, () => ({ entries: ENTRIES(), more: 0, count: 4, mark: 'm1', same: false }))
+  core.reply('GET', /files\/work/, () => [])
   core.reply('GET', /files\/content/, () => new TextFile('as it was', '"1"'))
+  core.reply('GET', /files\/about/, (_, path) => ({ entry: ENTRIES().find((e) => path.includes(`path=${encodeURIComponent(e.path)}`)) ?? { name: 'pack.zip', path: 'pack.zip', kind: 'file', shown_as: 'other', size: 700, modified: 5 }, full: '/x', made: null, width: null, height: null, counted: null }))
   core.reply('GET', /deleted/, () => [])
   core.reply('GET', /sessions/, () => [])
   await look()
@@ -251,11 +266,18 @@ describe('adding a place', () => {
 })
 
 describe('a folder in Files', () => {
-  it('is listed folders first, and sorted by what its header is pressed for', async () => {
+  it('is listed as the core sorts it, and asked for in another order when a header is pressed', async () => {
     await show()
-    expect(rowsNow()).toEqual(['beds', 'Day 2.md', 'Day 10.md', 'plan.txt'])
-    fireEvent.click(screen.getByRole('button', { name: /Sort by name/ })); await settle()
-    expect(rowsNow()).toEqual(['beds', 'plan.txt', 'Day 10.md', 'Day 2.md'])
+    expect(rowsNow()).toEqual(['beds', 'Day 10.md', 'Day 2.md', 'plan.txt'])
+    core.reply('GET', /files\?.*down=true/, () => ({ entries: [...ENTRIES()].reverse(), more: 0, count: 4, mark: 'm2', same: false }))
+    fireEvent.click(screen.getByRole('button', { name: /Sort by name/ })); await settle(30)
+    expect(rowsNow()).toEqual(['plan.txt', 'Day 2.md', 'Day 10.md', 'beds'])
+  })
+  it('is drawn from its first part on, and whole once the rest is there', async () => {
+    await show()
+    core.reply('GET', /files\?/, (_, path) => { const from = Number(/from=(\d+)/.exec(path)?.[1] ?? 0); return { entries: from ? [file('z.md')] : ENTRIES(), more: from ? 0 : 1, count: 5, mark: 'm3', same: false } })
+    fireEvent.keyDown(screen.getByRole('tree', { name: /What is in/ }), { key: 'F5' }); await settle(40)
+    expect(rowsNow()).toEqual(['beds', 'Day 10.md', 'Day 2.md', 'plan.txt', 'z.md'])
   })
   it('opens a file with a double press, and keeps what is written until it is saved', async () => {
     await show()
@@ -269,7 +291,7 @@ describe('a folder in Files', () => {
   })
   it('says why a name was not given, and leaves the old one', async () => {
     await show()
-    core.reply('POST', /files\/move/, () => new Refusal(409, 'there', 'plan.txt is there already.'))
+    core.reply('POST', /files\/move/, () => new Refusal(409, 'there', 'There is a "plan.txt" there already.'))
     const tree = screen.getByRole('tree', { name: /What is in/ })
     fireEvent.click(screen.getByRole('treeitem', { name: 'Day 2.md' })); fireEvent.keyDown(tree, { key: 'F2' }); await settle()
     const name = screen.getByLabelText('A new name for Day 2.md')
@@ -290,6 +312,16 @@ describe('what another part of Demido leads to', () => {
     expect(screen.getByRole('treeitem', { name: 'Day 2.md' }).getAttribute('aria-current')).toBeTruthy()
     await to(`${id}&open=plan.txt`, 2)
     expect(screen.getByRole('treeitem', { name: 'plan.txt' }).getAttribute('aria-current')).toBeTruthy()
+  })
+  it('is given another name by its key, wherever the keyboard is in it', async () => {
+    await show('&open=plan.txt')
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Ask Demido about this file' }), { key: 'F2' }); await settle(30)
+    expect((screen.getByLabelText('A new name for plan.txt') as HTMLInputElement).value).toBe('plan.txt')
+  })
+  it('is never opened as text when it is none: its name alone does not say so', async () => {
+    await show('&open=pack.zip')
+    expect(shown()).toBe(false)
+    expect(core.all('GET', /files\/content/)).toEqual([])
   })
   it('is a place too, by itself', async () => {
     await show()

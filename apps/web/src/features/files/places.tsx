@@ -97,8 +97,8 @@ function KeepInStep({ place, onClose, onDone }: { place: Place; onClose: () => v
 }
 
 /** Adds a place, makes a vault, or imports an Obsidian vault. */
-export function AddPlace({ how, home, onClose, onAdded }: { how: 'place' | 'vault' | 'import'; home: string | null; onClose: () => void; onAdded: (p: Place) => void }) {
-  const [path, setPath] = useState(how === 'place' ? (home ?? '') : '')
+export function AddPlace({ how, home, at, onClose, onAdded }: { how: 'place' | 'vault' | 'import'; home: string | null; /** A path that was typed already. */ at?: string; onClose: () => void; onAdded: (p: Place) => void }) {
+  const [path, setPath] = useState(at ?? (how === 'place' ? (home ?? '') : ''))
   const [name, setName] = useState('')
   const [obsidian, setObsidian] = useState(false)
   const [step, setStep] = useState(true)

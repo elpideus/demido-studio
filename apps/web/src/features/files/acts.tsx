@@ -2,10 +2,9 @@
    it stands, and what is asked before something goes for good. */
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
-import { AppWindow, ClipboardCopy, ClipboardPaste, Copy, CopyPlus, Download, FilePlus, FolderInput, FolderOpen, FolderPlus, Network, PenLine, Scissors, Trash2, Wallpaper } from 'lucide-react'
-import { CoreProblem } from '@/data/core'
-import type { Place } from '@/data/places'
-import { fileUrl, newFile, renameFile, useFolderTicks, type FolderEntry } from '@/data/session-files'
+import { AppWindow, ArrowLeftRight, ClipboardCopy, ClipboardPaste, Copy, CopyPlus, Download, FilePlus, FileUp, FolderInput, FolderOpen, FolderPlus, Network, PackageOpen, PackagePlus, PenLine, Scissors, FolderSearch, SquareArrowOutUpRight, Trash2, Wallpaper } from 'lucide-react'
+import { usePlaces, type Place } from '@/data/places'
+import type { FolderEntry } from '@/data/session-files'
 import { setSetting, setting } from '@/data/settings'
 import { toast } from '@/data/toasts'
 import { pictureFromPlace, readWallpapers, SETTING } from '@/data/wallpaper'
@@ -13,26 +12,21 @@ import { open as openWindow } from '@/desktop/store'
 import { Icon, type MenuEntry } from '@/ui'
 import { copyText } from '@/ui/clipboard'
 import { plural } from '@/ui/format'
-import { ForGood, NameIt } from './ask'
-import { joined, parentOf, signOf, stemOf, WALLPAPER } from './kinds'
-import { atRest, bring, hold, letGoDrafts, paste, remove, thingOf, useHeld } from './ops'
+import { useKeysHere } from '@/ui/keys'
+import { NameIt } from './ask'
+import { ARCHIVE, joined, parentOf, seen, signOf, stemOf, told, WALLPAPER } from './kinds'
+import { bring, download, hold, make, numbered, outside, pack, paste, remove, rename, renameAll, replaceIt, taken, thingOf, unpack, useHeld, what } from './ops'
+import { Questions } from './questions'
+import { redoLast, undoLast } from './undo'
+import { WhereTo } from './where-to'
 
 /** Where a file, or a folder, is opened by an address: from the Vault, and in a window of its own. */
 export const fileAddress = (placeId: string, e: Pick<FolderEntry, 'path' | 'kind'>) => `/files?place=${encodeURIComponent(placeId)}&${e.kind === 'folder' ? 'in' : 'open'}=${encodeURIComponent(e.path)}`
 export const noteAddress = (placeId: string, path: string) => `/vault/${encodeURIComponent(placeId)}/${path.split('/').map(encodeURIComponent).join('/')}`
 const wm = () => setting('appearance.desktop', true)
 
-/** Saves a file to where the browser keeps what it is given. */
-export function download(where: string, e: FolderEntry) {
-  const a = document.createElement('a')
-  a.href = fileUrl(where, e.path)
-  a.download = e.name
-  a.click()
-}
-
-/** A name being changed, in the row it is the name of: the ending stays unless the person means to change it. Enter or leaving
-    it changes the name, Escape leaves it as it was. */
-export function Naming({ where, entry, note, onDone }: { where: string; entry: FolderEntry; /** Without the ending a note has, which stays. */ note?: boolean; onDone: (to: FolderEntry | null) => void }) {
+/** The name of a thing, changed where it stands. A note is named without its ending. */
+export function Naming({ where, entry, note, onDone }: { where: string; entry: FolderEntry; note?: boolean; onDone: (to: FolderEntry | null) => void }) {
   const first = note ? stemOf(entry.name) : entry.name
   const [name, setName] = useState(first)
   const box = useRef<HTMLInputElement>(null)
@@ -43,23 +37,26 @@ export function Naming({ where, entry, note, onDone }: { where: string; entry: F
   const end = (to: FolderEntry | null, left: boolean) => { onDone(to); if (!left) window.requestAnimationFrame(() => list.current?.focus({ preventScroll: true })) }
   const go = async (left: boolean) => {
     if (over.current) return
-    const to = name.trim()
-    if (!to || to === first) { over.current = true; end(null, left); return }
-    if (/[\\/]/.test(to)) { toast('A name has no “/” in it. “Move to…” puts it in another folder.', undefined, 'task-failed'); if (left) { over.current = true; onDone(null) } return }
+    // A space at the end of what is typed is a slip; one the name had is its own.
+    const to = first === first.trim() ? name.trim() : name
+    if (!to.trim() || to === first) { over.current = true; end(null, left); return }
+    if (to.includes('/') || (to.includes('\\') && !first.includes('\\'))) { toast('A name has no “/” in it. “Move to…” puts it in another folder.', undefined, 'task-failed'); if (left) { over.current = true; onDone(null) } return }
     over.current = true
     try {
-      await atRest()
-      end(await renameFile(where, entry.path, joined(parentOf(entry.path), note ? to + entry.name.slice(first.length) : to)), left)
+      end(await rename(where, entry.path, joined(parentOf(entry.path), note ? to + entry.name.slice(first.length) : to)), left)
     } catch (e) {
-      toast(e instanceof CoreProblem && e.status === 409 ? `${to} is there already.` : `Not renamed. ${(e as Error).message}`, undefined, 'task-failed')
+      const why = taken(e, to)
+      toast(why.endsWith('already.') ? why : `Not renamed. ${why}`, undefined, 'task-failed')
       if (left) onDone(null)
       else { over.current = false; box.current?.select() }
     }
   }
-  return <input ref={box} className="d-input files__naming" aria-label={`A new name for ${entry.name}`} value={name} spellCheck={false} autoComplete="off" onChange={(e) => setName(e.target.value)}
+  return <input ref={box} className="d-input files__naming" aria-label={`A new name for ${seen(entry.name)}`} value={name} spellCheck={false} autoComplete="off" onChange={(e) => setName(e.target.value)}
     onBlur={() => void go(true)} onKeyDown={(e) => { if (e.nativeEvent.isComposing) return; if (e.key === 'Enter') { e.preventDefault(); void go(false) } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); over.current = true; end(null, false) } }} />
 }
 
+/** Another folder shown beside this one. */
+export interface OtherSide { where: string; path: string; into: string }
 export interface ActsOf {
   where: string
   /** Known in Files; a session's own panel knows only its folder. */
@@ -72,24 +69,42 @@ export interface ActsOf {
   /** In the Vault: a note opens there, also in a window of its own, a new one is made without asking, and there is more to do
       with one. */
   vault?: VaultActs
+  other?: OtherSide | null
+  /** What else can be done with a thing here. */
+  more?: (e: FolderEntry) => MenuEntry[]
+  /** Shows what is known of what is chosen. */
+  onAbout?: () => void
 }
 export interface VaultActs { onNew: (folder: string) => void; onNewFolder: (folder: string) => void; more?: (e: FolderEntry) => MenuEntry[] }
 
-export function useActs({ where, place, onOpen, onGo, onRenamed, onDeleted, vault }: ActsOf) {
+/** F2, pressed anywhere in a window but in a field: the name of what is open there is written on. */
+export const forItsName = (e: globalThis.KeyboardEvent) => e.key === 'F2' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !/^(INPUT|TEXTAREA)$/.test((e.target as Element | null)?.tagName ?? '')
+/** The same, for what is drawn later than the window around it: it stands in it, and is not seen. */
+export function RenameKey({ onPress }: { onPress: () => void }) {
+  const at = useRef<HTMLSpanElement>(null)
+  useKeysHere(at, true, (e) => { if (forItsName(e)) { e.preventDefault(); onPress() } })
+  return <span ref={at} hidden />
+}
+
+export function useActs({ where, place, onOpen, onGo, onRenamed, onDeleted, vault, other, more, onAbout }: ActsOf) {
   const navigate = useNavigate()
   const held = useHeld()
-  const bump = useFolderTicks((s) => s.bump)
+  const here = usePlaces((s) => s.here)
   const [naming, setNaming] = useState<string | null>(null)
-  const [asking, setAsking] = useState<{ what: 'move' | 'new'; entry: FolderEntry } | null>(null)
-  const [tooBig, setTooBig] = useState<{ entry: FolderEntry; why: string }[]>([])
+  const [asking, setAsking] = useState<{ what: 'move' | 'new' | 'many'; all: FolderEntry[] } | null>(null)
 
   /** The whole path where the place is known: what another program wants. */
   const wholePath = (e: FolderEntry) => (place ? joined(place.path.replace(/\/$/, ''), e.path) : e.path)
   const things = (all: FolderEntry[]) => all.map((e) => thingOf(where, e))
-  const gone = (all: FolderEntry[], still: { entry: FolderEntry }[]) => { for (const e of all) if (!still.some((s) => s.entry === e)) onDeleted?.(e.path) }
-  const del = (all: FolderEntry[]) => void remove(where, all).then((big) => { setTooBig(big); gone(all, big) })
-  const renamed = (from: string, to: FolderEntry | null) => { setNaming(null); if (to) { bump(where); onRenamed?.(from, to) } }
-  const wallpaper = (e: FolderEntry) => void pictureFromPlace(place!.id, e.path).then((p) => { setSetting(SETTING, `picture:${p.id}`); void readWallpapers(); toast(`${e.name} is the wallpaper now.`, undefined, 'task-done') }, (err: Error) => toast(`Not the wallpaper. ${err.message}`, undefined, 'task-failed'))
+  const del = (all: FolderEntry[], forGood = false) => void remove(things(all), forGood).then((gone) => { for (const t of gone) onDeleted?.(t.path) })
+  const renamed = (from: string, to: FolderEntry | null) => { setNaming(null); if (to) onRenamed?.(from, to) }
+  const copyPaths = (all: FolderEntry[]) => void copyText(all.map(wholePath).join('\n'), all.length === 1 ? 'The path is copied.' : 'The paths are copied.')
+  const wallpaper = (e: FolderEntry) => void pictureFromPlace(place!.id, e.path).then((p) => { setSetting(SETTING, `picture:${p.id}`); void readWallpapers(); toast(`${told(e.name)} is the wallpaper now.`, undefined, 'task-done') }, (err: Error) => toast(`Not the wallpaper. ${err.message}`, undefined, 'task-failed'))
+  const packed = (all: FolderEntry[]) => void pack(things(all), where, parentOf(all[0]!.path))
+  const across = (all: FolderEntry[]): MenuEntry[] => (other ? [{ kind: 'more', label: 'To the other side', lead: <Icon icon={ArrowLeftRight} size="sm" />, items: [
+    { label: `Copy to ${seen(other.into)}`, lead: <Icon icon={Copy} size="sm" />, onSelect: () => void bring(things(all), other.where, other.path, true, other.into) },
+    { label: `Move to ${seen(other.into)}`, lead: <Icon icon={FolderInput} size="sm" />, onSelect: () => void bring(things(all), other.where, other.path, false, other.into) },
+  ] }] : [])
 
   /** What can be done with these: one, or all that are chosen. */
   const menu = (all: FolderEntry[], fold?: { open: boolean; toggle: () => void }): MenuEntry[] => {
@@ -99,7 +114,13 @@ export function useActs({ where, place, onOpen, onGo, onRenamed, onDeleted, vaul
       { kind: 'label', label: plural(all.length, 'thing') },
       { label: 'Cut', hint: 'Ctrl+X', lead: <Icon icon={Scissors} size="sm" />, onSelect: () => hold(things(all), true) },
       { label: 'Copy', hint: 'Ctrl+C', lead: <Icon icon={Copy} size="sm" />, onSelect: () => hold(things(all), false) },
-      { label: 'Copy the paths', lead: <Icon icon={ClipboardCopy} size="sm" />, onSelect: () => void copyText(all.map(wholePath).join('\n')) },
+      { label: 'Rename them…', hint: 'F2', lead: <Icon icon={PenLine} size="sm" />, onSelect: () => setAsking({ what: 'many', all }) },
+      { label: 'Move or copy to…', lead: <Icon icon={FolderInput} size="sm" />, onSelect: () => setAsking({ what: 'move', all }) },
+      ...across(all),
+      { kind: 'sep' },
+      { label: 'Download', hint: 'as one archive', lead: <Icon icon={Download} size="sm" />, onSelect: () => download(where, all) },
+      { label: 'Pack into an archive', lead: <Icon icon={PackagePlus} size="sm" />, onSelect: () => packed(all) },
+      { label: 'Copy the paths', hint: 'Ctrl+Shift+C', lead: <Icon icon={ClipboardCopy} size="sm" />, onSelect: () => copyPaths(all) },
       { kind: 'sep' },
       { label: `Delete ${plural(all.length, 'thing')}`, hint: 'can be put back', lead: <Icon icon={Trash2} size="sm" />, danger: true, onSelect: () => del(all) },
     ]
@@ -108,23 +129,34 @@ export function useActs({ where, place, onOpen, onGo, onRenamed, onDeleted, vaul
       folder && !onGo && fold ? { label: fold.open ? 'Fold' : 'Unfold', lead: <Icon icon={FolderOpen} size="sm" />, onSelect: fold.toggle } : { label: 'Open', lead: <Icon icon={folder ? FolderOpen : signOf(e)} size="sm" />, onSelect: () => (folder ? onGo?.(e.path) : onOpen(e)) },
       place && wm() && { label: 'Open in a new window', lead: <Icon icon={AppWindow} size="sm" />, onSelect: () => void openWindow(vault && note ? noteAddress(place.id, e.path) : fileAddress(place.id, e), { fresh: true }) },
       note && !vault && { label: 'Open in the Vault', lead: <Icon icon={Network} size="sm" />, onSelect: () => navigate(noteAddress(place!.id, e.path)) },
+      // On that computer's own screen: only for who sits at it.
+      here && !folder && { kind: 'more', label: 'Open with', lead: <Icon icon={SquareArrowOutUpRight} size="sm" />, items: [
+        { label: 'Its usual program', onSelect: () => outside(where, e, 'open') },
+        { label: 'Choose a program…', onSelect: () => outside(where, e, 'choose') },
+      ] },
+      here && { label: 'Show in the file manager', lead: <Icon icon={FolderSearch} size="sm" />, onSelect: () => outside(where, e, 'show') },
+      !folder && ARCHIVE.test(e.name) && { label: 'Unpack', lead: <Icon icon={PackageOpen} size="sm" />, onSelect: () => void unpack(where, e) },
       // Copied, so that it stays when the file moves (DECISIONS I12).
       place && !folder && WALLPAPER.test(e.name) && { label: 'Use as the wallpaper', lead: <Icon icon={Wallpaper} size="sm" />, onSelect: () => wallpaper(e) },
       vault && place && { label: 'Show it in Files', lead: <Icon icon={FolderOpen} size="sm" />, onSelect: () => navigate(fileAddress(place.id, e)) },
       ...(vault?.more?.(e) ?? []),
+      ...(more?.(e) ?? []),
       folder && vault && { label: 'New note here', lead: <Icon icon={FilePlus} size="sm" />, onSelect: () => vault.onNew(e.path) },
       folder && vault && { label: 'New folder in it…', lead: <Icon icon={FolderPlus} size="sm" />, onSelect: () => vault.onNewFolder(e.path) },
-      folder && !vault && { label: 'New file here…', lead: <Icon icon={FilePlus} size="sm" />, onSelect: () => setAsking({ what: 'new', entry: e }) },
+      folder && !vault && { label: 'New file here…', lead: <Icon icon={FilePlus} size="sm" />, onSelect: () => setAsking({ what: 'new', all: [e] }) },
       { kind: 'sep' },
-      { label: 'Rename', hint: 'F2', lead: <Icon icon={PenLine} size="sm" />, onSelect: () => setNaming(e.path) },
-      { label: 'Move to…', lead: <Icon icon={FolderInput} size="sm" />, onSelect: () => setAsking({ what: 'move', entry: e }) },
       { label: 'Cut', hint: 'Ctrl+X', lead: <Icon icon={Scissors} size="sm" />, onSelect: () => hold(things(all), true) },
       { label: 'Copy', hint: 'Ctrl+C', lead: <Icon icon={Copy} size="sm" />, onSelect: () => hold(things(all), false) },
       folder && held.things.length > 0 && { label: 'Paste into it', lead: <Icon icon={ClipboardPaste} size="sm" />, onSelect: () => void paste(where, e.path, e.name) },
       { label: 'Make a copy', lead: <Icon icon={CopyPlus} size="sm" />, onSelect: () => void bring(things(all), where, parentOf(e.path), true, 'the same folder') },
+      { label: 'Rename', hint: 'F2', lead: <Icon icon={PenLine} size="sm" />, onSelect: () => setNaming(e.path) },
+      { label: 'Move or copy to…', lead: <Icon icon={FolderInput} size="sm" />, onSelect: () => setAsking({ what: 'move', all }) },
+      ...across(all),
       { kind: 'sep' },
-      !folder && { label: 'Download', lead: <Icon icon={Download} size="sm" />, onSelect: () => download(where, e) },
-      { label: 'Copy the path', lead: <Icon icon={ClipboardCopy} size="sm" />, onSelect: () => void copyText(wholePath(e)) },
+      { label: 'Download', hint: folder ? 'as an archive' : undefined, lead: <Icon icon={Download} size="sm" />, onSelect: () => download(where, all) },
+      !folder && { label: 'Replace with a file…', hint: 'of this computer', lead: <Icon icon={FileUp} size="sm" />, onSelect: () => replaceIt(where, e) },
+      { label: 'Pack into an archive', lead: <Icon icon={PackagePlus} size="sm" />, onSelect: () => packed(all) },
+      { label: 'Copy the path', hint: 'Ctrl+Shift+C', lead: <Icon icon={ClipboardCopy} size="sm" />, onSelect: () => copyPaths(all) },
       { kind: 'sep' },
       { label: 'Delete', hint: 'can be put back', lead: <Icon icon={Trash2} size="sm" />, danger: true, onSelect: () => del(all) },
     ]
@@ -133,24 +165,28 @@ export function useActs({ where, place, onOpen, onGo, onRenamed, onDeleted, vaul
 
   /** The keys for what is chosen. True when it was one of them. */
   const keys = (e: KeyboardEvent, all: FolderEntry[], here: string, into: string): boolean => {
-    const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase()
-    if (e.key === 'F2' && all.length === 1) setNaming(all[0]!.path)
-    else if ((e.key === 'Delete' || (mod && e.key === 'Backspace')) && all.length) del(all)
-    else if (mod && !e.shiftKey && !e.altKey && (k === 'c' || k === 'x') && all.length) { hold(things(all), k === 'x'); toast(`${all.length === 1 ? all[0]!.name : plural(all.length, 'thing')} ${k === 'x' ? 'cut' : 'copied'}: Ctrl+V puts ${all.length === 1 ? 'it' : 'them'} in a folder.`) }
-    else if (mod && !e.shiftKey && !e.altKey && k === 'v' && held.things.length) void paste(where, here, into)
+    const mod = (e.ctrlKey || e.metaKey) && !e.altKey, plain = mod && !e.shiftKey, k = e.key.toLowerCase()
+    if (e.key === 'F2' && all.length) { if (all.length === 1) setNaming(all[0]!.path); else setAsking({ what: 'many', all }) }
+    else if ((e.key === 'Delete' || (mod && e.key === 'Backspace')) && all.length) del(all, e.shiftKey)
+    else if (plain && (k === 'c' || k === 'x') && all.length) { hold(things(all), k === 'x'); toast(`${what(all)} ${k === 'x' ? 'cut' : 'copied'}: Ctrl+V puts ${all.length === 1 ? 'it' : 'them'} in a folder.`) }
+    else if (mod && e.shiftKey && k === 'c' && all.length) copyPaths(all)
+    else if (plain && k === 'v' && held.things.length) void paste(where, here, into)
+    else if (e.key === 'Enter' && e.altKey && onAbout && all.length) onAbout()
+    else if (plain && k === 'z') { if (!undoLast()) toast('Nothing to undo.') }
+    else if ((plain && k === 'y') || (mod && e.shiftKey && k === 'z')) { if (!redoLast()) toast('Nothing to do again.') }
     else return false
     e.preventDefault()
     return true
   }
 
-  const big = tooBig[0]
+  const first = asking?.all[0]
   const dialogs: ReactNode = <>
-    {asking?.what === 'move' && <NameIt title={`Move ${asking.entry.name}`} text="Where it goes in this place, and what it is called there. In a vault, the links to it are kept leading to it." initial={asking.entry.path} action="Move it" onClose={() => setAsking(null)}
-      done={async (to) => { try { await atRest(); const moved = await renameFile(where, asking.entry.path, to); bump(where); onRenamed?.(asking.entry.path, moved); if (parentOf(moved.path) !== parentOf(asking.entry.path)) toast(`${moved.name} moved to ${parentOf(moved.path).split('/').at(-1) || place?.name || 'the folder'}.`, undefined, 'task-done'); return null } catch (err) { return err instanceof CoreProblem && err.status === 409 ? `${to} is there already.` : (err as Error).message } }} />}
-    {asking?.what === 'new' && <NameIt title="A new file" text={`In ${asking.entry.name}.`} label="Its name" initial={place?.kind === 'vault' ? 'Untitled.md' : 'notes.md'} action="Make it" onClose={() => setAsking(null)}
-      done={async (name) => { try { const made = await newFile(where, joined(asking.entry.path, name)); bump(where); onOpen(made); return null } catch (err) { return err instanceof CoreProblem && err.status === 409 ? `${name} is there already.` : (err as Error).message } }} />}
-    {big && <ForGood key={big.entry.path} session={where} entry={big.entry} why={big.why} onClose={() => setTooBig((t) => t.slice(1))}
-      onDone={() => { setTooBig((t) => t.slice(1)); letGoDrafts(where, big.entry.path); bump(where); onDeleted?.(big.entry.path) }} />}
+    {asking?.what === 'move' && <WhereTo things={things(asking.all)} from={{ where, path: parentOf(first!.path) }} onClose={() => setAsking(null)} />}
+    {asking?.what === 'new' && <NameIt title="A new file" text={`In ${told(first!.name)}.`} label="Its name" initial={place?.kind === 'vault' ? 'Untitled.md' : 'notes.md'} action="Make it" onClose={() => setAsking(null)}
+      done={async (name) => { try { onOpen(await make(where, joined(first!.path, name), 'file')); return null } catch (err) { return taken(err, name) } }} />}
+    {asking?.what === 'many' && <NameIt title={`Rename ${plural(asking.all.length, 'thing')}`} text="They are numbered in the order they are listed, and keep their endings." label="A name for all of them" initial={stemOf(first!.name).replace(/\s*\d+$/, '') || stemOf(first!.name)} action="Rename them" sample={(name) => `${asking.all.slice(0, 2).map((e, i) => seen(numbered(name, i + 1, e))).join(', ')}${asking.all.length > 2 ? '…' : ''}`} onClose={() => setAsking(null)}
+      done={async (name) => { if (/[\\/]/.test(name)) return 'A name has no “/” in it.'; await renameAll(where, asking.all, name, onRenamed); return null }} />}
+    <Questions />
   </>
   return { menu, keys, naming, setNaming, renamed, dialogs, cut: held.cut ? held.things.filter((t) => t.where === where).map((t) => t.path) : [] }
 }

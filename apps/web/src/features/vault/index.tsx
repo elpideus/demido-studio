@@ -3,17 +3,17 @@
    (note.tsx), the notes as they were changed, or the graph; at the right what is known of what is open. */
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Route, Routes, useLocation, useNavigate, useParams } from 'react-router'
-import { AppWindow, ArrowDownUp, BookOpen, CalendarDays, ChevronLeft, ChevronRight, ChevronsUpDown, Clock, CornerDownLeft, FilePlus, FileStack, FileText, FolderInput, FolderOpen, FolderPlus, Hash, ListChevronsDownUp, ListChevronsUpDown, Network, SlidersHorizontal, Star, StarOff } from 'lucide-react'
+import { AppWindow, ArrowDownUp, BookOpen, CalendarDays, ChevronLeft, ChevronRight, ChevronsUpDown, Clock, CornerDownLeft, FilePlus, FileStack, FileText, FolderCog, FolderInput, FolderOpen, FolderPlus, Frame, Hash, LayoutTemplate, ListChevronsDownUp, ListChevronsUpDown, Network, SlidersHorizontal, Star, StarOff } from 'lucide-react'
 import type { Feature } from '@/app/registry'
 import { useCore } from '@/data/core'
-import { listNotes, newFolder, readPlaces, searchNotes, usePlaces, watchPlaces, type Found, type NoteSummary, type Place, type VaultSettings, whereOf } from '@/data/places'
-import { newFile, useFolderTick, useFolderTicks, watchFolders } from '@/data/session-files'
+import { listNotes, readPlaces, searchNotes, usePlaces, watchPlaces, type Found, type NoteSummary, type Place, type VaultSettings, whereOf } from '@/data/places'
+import { readText, saveText, useFolderTick, watchFolders, type FolderEntry } from '@/data/session-files'
 import { setSetting, setting, useSetting } from '@/data/settings'
 import { toast } from '@/data/toasts'
 import { open as openWindow } from '@/desktop/store'
 import { Button, Empty, Glyph, Icon, Menu, Segmented, Signal, Skeleton, Tip, type MenuEntry } from '@/ui'
 import { count, plural, shortSize } from '@/ui/format'
-import { useKeysHere } from '@/ui/keys'
+import { inField, useKeysHere } from '@/ui/keys'
 import { Fact, FactList, Find, Fold, Group, List, Place as PlaceLine } from '@/ui/list'
 import { Main, Screen, Side, useScreen } from '@/ui/screen'
 import { useSearched } from '@/ui/searched'
@@ -25,17 +25,21 @@ import { NameIt } from '@/features/files/ask'
 import { InStep } from '@/features/files/in-step'
 import { entryAt, joined } from '@/features/files/kinds'
 import type { Order } from '@/features/files/listing'
-import { letGoIn, useDropMark, useMoved } from '@/features/files/ops'
+import { letGoIn, make, taken, useDropMark, useMoved } from '@/features/files/ops'
 import { AddPlace, usePlaceActs } from '@/features/files/places'
 import { wasOpened } from '@/features/files/recent'
 import { DetailsSlot, InDetails } from '@/features/files/slot'
+import { redoLast, undoLast } from '@/features/files/undo'
+import { WorkStrip } from '@/features/files/work'
 import '@/features/files/files.css'
+import { BoardView } from './board-view'
 import { openToday } from './daily'
 import type { GraphShown, HowFar } from './graph'
 import { Lately } from './lately'
-import { isNote, noteName, noteUrl } from './links'
+import { calledBy, isBoard, isNote, isOurs, noteUrl } from './links'
 import { NoteView, saveTheRest, type GoTo } from './note'
 import { Switcher } from './switcher'
+import { begunWith, FIRST, keepTemplatesIn, PickTemplate, templateSet, templatesIn, type TemplateSet } from './templates'
 import { foldersTo, NotesTree, Results, Tags } from './tree'
 import './vault.css'
 
@@ -91,6 +95,8 @@ function Vault() {
   const [going, setGoing] = useState(false)
   const [adding, setAdding] = useState<'vault' | 'import' | null>(null)
   const [folderIn, setFolderIn] = useState<string | null>(null)
+  /** A new note from a template: in which folder. */
+  const [from, setFrom] = useState<{ set: TemplateSet; folder?: string; /** Chosen: then its name is asked for, which the template may write in it. */ template?: NoteSummary } | null>(null)
   /** Folders made here: the core lists notes, and says nothing of a folder without one. */
   const [folders, setFolders] = useState<string[]>([])
   const order = useSetting<Order>('ui.vault.order', BY_NAME), others = useSetting('ui.vault.files', false), tagsOpen = useSetting('ui.vault.tags', false)
@@ -128,36 +134,50 @@ function Vault() {
   const base = place ? noteUrl(place.id, '') : '/vault'
   const openNote = useCallback((p: string, at?: GoTo) => { setGraph(false); navigate(noteUrl(place!.id, p), { state: at ?? null }) }, [place, navigate])
   const openAny = (p: string, newWindow = false, at?: GoTo) => {
-    if (!isNote(p)) navigate(fileAddress(place!.id, entryAt(p)))
+    if (!isOurs(p)) navigate(fileAddress(place!.id, entryAt(p)))
     else if (newWindow && inWindows()) openWindow(noteUrl(place!.id, p), { fresh: true })
     else openNote(p, at)
   }
   const trail = useTrail(graph ? '?graph' : path, (to) => { setGraph(to === '?graph'); if (to !== '?graph') navigate(noteUrl(place!.id, to)) })
-  useEffect(() => { if (path && isNote(path) && place) wasOpened(whereOf(place), entryAt(path)) }, [path, place?.id]) // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { if (path && isNote(path) && place) setSetting(`ui.vault.recent.${place.id}`, [path, ...(setting(`ui.vault.recent.${place.id}`, NONE)).filter((p) => p !== path)].slice(0, 20)) }, [path, place?.id])
+  useEffect(() => { if (path && isOurs(path) && place) wasOpened(whereOf(place), entryAt(path)) }, [path, place?.id]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (path && isOurs(path) && place) setSetting(`ui.vault.recent.${place.id}`, [path, ...(setting(`ui.vault.recent.${place.id}`, NONE)).filter((p) => p !== path)].slice(0, 20)) }, [path, place?.id])
 
-  const newNote = useCallback(async (folder?: string) => {
-    if (!place || !listed) return
-    const set = listed.settings
+  /** Makes a note or a canvas where Obsidian's settings say, or in the folder asked for, and opens it. */
+  const newOne = useCallback(async (folder?: string, how: { ending?: string; template?: string; set?: TemplateSet; first?: string; name?: string } = {}) => {
+    if (!place || !listed) return null
+    const set = listed.settings, ending = how.ending ?? '.md'
     const at = folder ?? (set.new_notes === 'folder' && set.new_notes_folder ? set.new_notes_folder.replace(/^\/+|\/+$/g, '') : set.new_notes === 'current' ? foldersTo(path).at(-1) ?? '' : '')
-    const taken = new Set(listed.notes.map((x) => x.path.toLowerCase()))
-    let n = 0, name = joined(at, 'Untitled.md')
-    while (taken.has(name.toLowerCase())) name = joined(at, `Untitled ${++n}.md`)
+    const there = new Set([...listed.notes.map((x) => x.path), ...listed.files].map((p) => p.toLowerCase()))
+    let n = 0, name = joined(at, `${how.name ?? 'Untitled'}${ending}`)
+    while (!how.name && there.has(name.toLowerCase())) name = joined(at, `Untitled ${++n}${ending}`)
     try {
-      const made = await newFile(where, name)
-      useFolderTicks.getState().bump(where)
+      const made = await make(where, name, 'file')
+      const text = how.template ? begunWith((await readText(where, how.template, 0)).text, calledBy(made.path), how.set!) : how.first
+      if (text) await saveText(where, made.path, text, '*')
       openNote(made.path)
-      nameSoon(root)
-    } catch (e) { toast(`Not made. ${(e as Error).message}`, undefined, 'task-failed') }
+      if (!how.name) nameSoon(root)
+      return null
+    } catch (e) {
+      if (how.name) return taken(e, `${how.name}${ending}`)
+      toast(`Not made. ${(e as Error).message}`, undefined, 'task-failed')
+      return null
+    }
   }, [place, listed, path, where, openNote])
-  const makeNamed = async (name: string) => { try { const made = await newFile(where, `${name}.md`); useFolderTicks.getState().bump(where); openNote(made.path, { write: 'start' }) } catch (e) { toast(`Not made. ${(e as Error).message}`, undefined, 'task-failed') } }
-  const today = () => void openToday(place!, listed?.notes ?? []).then((p) => { useFolderTicks.getState().bump(where); openNote(p, { write: 'end' }) }, (e: Error) => toast(`Today's note was not opened. ${e.message}`, undefined, 'task-failed'))
+  const newNote = useCallback((folder?: string) => newOne(folder), [newOne])
+  const newBoard = useCallback((folder?: string) => newOne(folder, { ending: '.canvas' }), [newOne])
+  const fromTemplate = useCallback((folder?: string) => void templateSet(where).then((set) => setFrom({ set, folder })), [where])
+  const makeNamed = async (name: string) => { try { openNote((await make(where, `${name}.md`, 'file')).path, { write: 'start' }) } catch (e) { toast(`Not made. ${taken(e, name)}`, undefined, 'task-failed') } }
+  const today = () => void openToday(place!, listed?.notes ?? []).then((p) => openNote(p, { write: 'end' }), (e: Error) => toast(`Today's note was not opened. ${e.message}`, undefined, 'task-failed'))
   const star = useCallback((p: string) => setSetting(`ui.vault.starred.${place?.id}`, starred.includes(p) ? (starred.length > 1 ? starred.filter((x) => x !== p) : undefined) : [...starred, p]), [starred, place?.id])
 
   const vault = useMemo((): VaultActs => ({
     onNew: (folder) => void newNote(folder), onNewFolder: setFolderIn,
-    more: (e) => (e.kind === 'file' && isNote(e.path) ? [{ label: starred.includes(e.path) ? 'Take its star off' : 'Star it', lead: <Icon icon={starred.includes(e.path) ? StarOff : Star} size="sm" />, onSelect: () => star(e.path) }] : []),
-  }), [newNote, starred, star])
+    more: (e) => (e.kind === 'folder' ? [
+      { label: 'New note from a template…', lead: <Icon icon={LayoutTemplate} size="sm" />, onSelect: () => fromTemplate(e.path) },
+      { label: 'New canvas here', lead: <Icon icon={Frame} size="sm" />, onSelect: () => void newBoard(e.path) },
+      { label: 'Keep templates here', lead: <Icon icon={FolderCog} size="sm" />, onSelect: () => void keepTemplatesIn(where, e.path).then(() => toast(`The notes in ${e.name} are templates now.`, undefined, 'task-done'), (err: Error) => toast(`Not changed. ${err.message}`, undefined, 'task-failed')) },
+    ] : isOurs(e.path) ? [{ label: starred.includes(e.path) ? 'Take its star off' : 'Star it', lead: <Icon icon={starred.includes(e.path) ? StarOff : Star} size="sm" />, onSelect: () => star(e.path) }] : []),
+  }), [newNote, newBoard, fromTemplate, where, starred, star])
   /** Its name changed, or it went to another folder: what is open and what is starred follow it. */
   const renamed = (from: string, to: string, write?: boolean) => {
     const now = (p: string) => (p === from ? to : p.startsWith(`${from}/`) ? to + p.slice(from.length) : p)
@@ -172,12 +192,15 @@ function Vault() {
     // Its star is kept: put back, it has it again; until then it is not shown.
     if (under(path)) navigate(base, { replace: true })
   }
-  useInFront(!!path && !graph && place && { about: { kind: 'file', place: place.id, path }, title: noteName(path) })
+  useInFront(!!path && !graph && place && { about: { kind: 'file', place: place.id, path }, title: calledBy(path) })
   useMoved((from, to, entry) => { if (from.where !== where) return; if (to === where) renamed(from.path, entry.path); else gone(from.path) })
   useKeysHere(root, true, (e) => {
     if (e.altKey && !e.ctrlKey && e.key === 'ArrowLeft' && trail.back) trail.back()
     else if (e.altKey && !e.ctrlKey && e.key === 'ArrowRight' && trail.on) trail.on()
     else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'o') setGoing(true)
+    // In the text, the words are undone; anywhere else, what was done with the notes.
+    else if ((e.ctrlKey || e.metaKey) && !e.altKey && !inField(e) && e.key.toLowerCase() === 'z' && !e.shiftKey) { if (!undoLast()) return }
+    else if ((e.ctrlKey || e.metaKey) && !e.altKey && !inField(e) && (e.key.toLowerCase() === 'z' || e.key.toLowerCase() === 'y')) { if (!redoLast()) return }
     else return
     e.preventDefault()
   })
@@ -186,8 +209,11 @@ function Vault() {
   const goTo = useMemo(() => (location.state as GoTo | null) ?? (anchor ? { anchor } : null), [location.state, anchor])
   const placeActs = usePlaceActs(place ?? null, () => void readPlaces())
   const drop = useDropMark((e) => { if (place) void letGoIn(e, where, '', place.name) })
-  const stars = useMemo(() => starred.filter((p) => !listed || listed.notes.some((n) => n.path === p)), [starred, listed])
-  const allFolders = useMemo(() => [...new Set([...(listed?.notes ?? []).map((n) => n.path), ...(others ? listed?.files ?? [] : [])].flatMap(foldersTo))], [listed, others])
+  const stars = useMemo(() => starred.filter((p) => !listed || listed.notes.some((n) => n.path === p) || listed.files.includes(p)), [starred, listed])
+  const boards = useMemo(() => (listed?.files ?? NONE).filter(isBoard), [listed])
+  /** Notes and boards, to go to one by its name. */
+  const named = useMemo((): NoteSummary[] => [...(listed?.notes ?? []), ...boards.map((p) => ({ path: p, title: calledBy(p), aliases: [], tags: [], links_out: 0, links_in: 0, words: 0, size: 0, modified: null }))], [listed, boards])
+  const allFolders = useMemo(() => [...new Set([...(listed?.notes ?? []).map((n) => n.path), ...(others ? listed?.files ?? [] : boards)].flatMap(foldersTo))], [listed, others, boards])
   const opened = useSetting(`ui.vault.open.${place?.id}`, NONE)
   const lately = !graph && !path
   const tagNow = /^tag:(\S+)$/.exec(sought)?.[1] ?? null
@@ -232,10 +258,12 @@ function Vault() {
                 <PlaceLine icon={CalendarDays} name="Today's note" onSelect={today} />
                 <PlaceLine icon={Network} name="Graph" current={graph} onSelect={() => setGraph(true)} />
                 <PlaceLine icon={CornerDownLeft} name="Go to a note" opens={false} end={<kbd className="vault__key">Ctrl O</kbd>} onSelect={() => setGoing(true)} />
-                {stars.length > 0 && <Group label="Starred" fold="vault.starred">{stars.map((p) => <PlaceLine key={p} icon={Star} name={noteName(p)} current={!graph && p === path} onSelect={() => openNote(p)} menu={menuOf(p)} />)}</Group>}
+                {stars.length > 0 && <Group label="Starred" fold="vault.starred">{stars.map((p) => <PlaceLine key={p} icon={Star} name={calledBy(p)} current={!graph && p === path} onSelect={() => openNote(p)} menu={menuOf(p)} />)}</Group>}
                 <Group label="Tags" open={tagsOpen} onToggle={() => setSetting('ui.vault.tags', tagsOpen ? undefined : true)}><Tags placeId={place.id} notes={listed.notes} current={tagNow} onTag={(t) => setTyped(`tag:${t}`)} /></Group>
                 <Group label="Notes" fold="vault.notes" end={listed.notes.length || undefined} menu={[
                   { label: 'New note', lead: <Icon icon={FilePlus} size="sm" />, onSelect: () => void newNote() },
+                  { label: 'New note from a template…', lead: <Icon icon={LayoutTemplate} size="sm" />, onSelect: () => fromTemplate() },
+                  { label: 'New canvas', lead: <Icon icon={Frame} size="sm" />, onSelect: () => void newBoard() },
                   { label: 'New folder…', lead: <Icon icon={FolderPlus} size="sm" />, onSelect: () => setFolderIn('') },
                   { kind: 'sep' },
                   { label: 'Open every folder', lead: <Icon icon={ListChevronsUpDown} size="sm" />, onSelect: () => setSetting(`ui.vault.open.${place.id}`, allFolders) },
@@ -246,8 +274,8 @@ function Vault() {
                   { label: 'Other files too', hint: 'pictures, sheets', lead: <Icon icon={FileStack} size="sm" />, checked: others, onSelect: () => setSetting('ui.vault.files', others ? undefined : true) },
                 ]}>
                   <div className="files__beside" {...drop}>
-                    <NotesTree place={place} notes={listed.notes} files={others ? listed.files : NONE} folders={folders} order={order} path={graph ? '' : path} vault={vault} onOpen={(e) => openAny(e.path)} onRenamed={(from, to) => renamed(from, to.path)} onDeleted={gone} />
-                    {!listed.notes.length && <p className="vault__none vault__first">No notes yet.</p>}
+                    <NotesTree place={place} notes={listed.notes} files={others ? listed.files : boards} folders={folders} order={order} path={graph ? '' : path} vault={vault} onOpen={(e) => openAny(e.path)} onRenamed={(from, to) => renamed(from, to.path)} onDeleted={gone} />
+                    {!listed.notes.length && !boards.length && <p className="vault__none vault__first">No notes yet.</p>}
                   </div>
                 </Group>
               </List>}
@@ -264,6 +292,9 @@ function Vault() {
             </>}>
               <Suspense fallback={<Skeleton rows={6} />}><GraphView placeId={place.id} focus={path || null} shows={path ? shows : { ...shows, far: 'all' }} onOpen={openAny} onCount={(n, l) => setSize([n, l])} /></Suspense>
             </Main>
+          ) : path && isBoard(path) ? (
+            <BoardView key={`${place.id}:${path}`} place={place} path={path} lead={steps} vault={vault} starred={starred.includes(path)} onStar={() => star(path)} asking={asking} onAsk={() => setAsking(!asking)}
+              onOpen={(e: FolderEntry, spot) => openAny(e.path, false, spot?.anchor ? { anchor: spot.anchor } : undefined)} onRenamed={renamed} onGone={() => gone(path)} />
           ) : path ? (
             <NoteView key={`${place.id}:${path}`} place={place} path={path} notes={listed?.notes ?? []} files={listed?.files ?? []} settings={listed?.settings ?? null} goTo={goTo} lead={steps} vault={vault}
               starred={starred.includes(path)} onStar={() => star(path)} asking={asking} onAsk={() => setAsking(!asking)} onTag={(t) => setTyped(`tag:${t}`)} onRenamed={renamed} onGone={() => gone(path)} />
@@ -271,16 +302,20 @@ function Vault() {
             <Main title="Changed lately" lead={steps}><Lately notes={listed?.notes ?? (problem ? [] : null)} onOpen={openNote} onNew={() => void newNote()} menu={menuOf} /></Main>
           )}
           {place && listed && (lately || graph) && <InDetails><AboutVault place={place} listed={listed} /></InDetails>}
-          {asking && path && !graph && place && <AskBeside about={{ kind: 'file', place: place.id, path }} title={`About ${noteName(path)}`} onClose={() => setAsking(false)}
-            suggestions={['What is this note about, in two lines?', 'Which of my other notes belong with it?', 'What is still to be done in it?']} />}
+          {asking && path && !graph && place && <AskBeside about={{ kind: 'file', place: place.id, path }} title={`About ${calledBy(path)}`} onClose={() => setAsking(false)}
+            suggestions={isBoard(path) ? ['What is on this board, in two lines?', 'What is missing on it?'] : ['What is this note about, in two lines?', 'Which of my other notes belong with it?', 'What is still to be done in it?']} />}
         </Screen>
+        <WorkStrip />
         {placeActs.dialogs}
-        {going && listed && <Switcher notes={listed.notes} now={path} recent={recent} onOpen={(p, w) => openAny(p, w, { write: 'start' })} onMake={(name) => void makeNamed(name)} onClose={() => setGoing(false)} />}
+        {from && !from.template && listed && <PickTemplate title="A new note from a template" folder={from.set.folder} templates={templatesIn(listed.notes, from.set.folder)} onClose={() => setFrom(null)} onPick={(n) => setFrom({ ...from, template: n })} onFirst={() => void newOne(from.set.folder, { first: FIRST, name: 'New template' })} />}
+        {from?.template && <NameIt title="A new note" text={`From the template “${from.template.title}”.`} label="Its name" initial="Untitled" action="Make it" onClose={() => setFrom(null)}
+          done={(name) => (/[#|^:[\]\\/]/.test(name) ? Promise.resolve('A note\'s name cannot hold # | ^ : [ ] / or \\: links would not work.') : newOne(from.folder, { template: from.template!.path, set: from.set, name: name.trim() }))} />}
+        {going && listed && <Switcher notes={named} now={path} recent={recent} onOpen={(p, w) => openAny(p, w, { write: 'start' })} onMake={(name) => void makeNamed(name)} onClose={() => setGoing(false)} />}
         {adding && <AddPlace how={adding} home={home} onClose={() => setAdding(null)} onAdded={(p) => { void readPlaces(); navigate(noteUrl(p.id, '')) }} />}
         {folderIn !== null && place && <NameIt title="A new folder" text={`In ${folderIn || place.name}.`} label="Its name" initial="New folder" action="Make it" onClose={() => setFolderIn(null)}
           done={async (name) => {
             const p = joined(folderIn, name.replace(/^\/+|\/+$/g, ''))
-            try { await newFolder(where, p) } catch (e) { return (e as Error).message }
+            try { await make(where, p, 'folder') } catch (e) { return taken(e, name) }
             setFolders((all) => [...all, p])
             const way = [...foldersTo(p), p].filter((f) => !opened.includes(f))
             if (way.length) setSetting(`ui.vault.open.${place.id}`, [...opened, ...way])

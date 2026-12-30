@@ -125,6 +125,11 @@ impl Places {
         Self { db, home: home.to_path_buf() }
     }
 
+    /// Where the small pictures of Files are kept: in Demido's own folder, never beside the person's.
+    pub fn small_pictures(&self) -> PathBuf {
+        self.home.join("cache").join("pictures")
+    }
+
     /// Where the vaults made in Demido's folder are.
     pub fn vaults_dir(&self) -> PathBuf {
         self.home.join("vaults")

@@ -86,7 +86,10 @@ for the month. What you ask such a model leaves your computer; its name says whe
   your yes at Cautious and Balanced.
 - **Markets**: prices, charts, indicators, scripts written like TradingView's Pine, tests of a strategy on past prices, and alerts
   on a price, a change in percent, the volume or an indicator. It places no orders. Nothing in it is advice.
-- **Files** and **Vault**: files on this computer, and notes as plain Markdown files, which Obsidian can open as well.
+- **Files**: the folders of this computer that you add. Two of them side by side (F3), search by name or by what is written, archives,
+  and other programs to open a file with. Nothing is written over without asking, Ctrl+Z takes back the last thing, and what you delete
+  can be put back for 30 days.
+- **Vault**: notes as plain Markdown files, which Obsidian can open as well, with links between them, formulas, templates and canvases.
 - **Schedules**: "Give me my mail every morning at 7", or "tell me when this costs less than €80". They run while Demido runs, with nobody
   there to ask, so each may do only what you gave it when you made it.
 - **Voice**: talk with Demido, have answers read, or dictate. All of it happens on your computer.

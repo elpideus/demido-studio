@@ -9,12 +9,24 @@ import { setSetting, useSetting } from '@/data/settings'
 import { Button, Signal, Empty, Icon, Skeleton, type MenuEntry } from '@/ui'
 import { shortTime } from '@/ui/format'
 import { FileList } from '@/features/files/list'
-import { sorted, type FileRow, type Order } from '@/features/files/listing'
-import { entryAt } from '@/features/files/kinds'
+import type { FileRow, Order } from '@/features/files/listing'
+import { entryAt, kindOf } from '@/features/files/kinds'
 import type { VaultActs } from '@/features/files/acts'
 import { Marked, Rows, useChosen, type TreeRow } from '@/features/files/rows'
 
 const NONE: string[] = []
+const names = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
+/** Folders first; then by what was asked for, and by name where that is the same, as the core sorts a folder: the notes come
+    from the vault's index, not from a folder's listing. */
+export function sorted(entries: FolderEntry[], { by, down }: Order): FolderEntry[] {
+  const way = down ? -1 : 1
+  const kinds = by === 'kind' ? new Map(entries.map((e) => [e, kindOf(e)])) : null
+  return [...entries].sort((a, b) => {
+    if ((a.kind === 'folder') !== (b.kind === 'folder')) return a.kind === 'folder' ? -1 : 1
+    const first = by === 'size' ? a.size - b.size : by === 'changed' ? (a.modified ?? 0) - (b.modified ?? 0) : by === 'kind' ? names.compare(kinds!.get(a)!, kinds!.get(b)!) : 0
+    return (first || names.compare(a.name, b.name)) * way
+  })
+}
 const folderEntry = (path: string): FolderEntry => ({ name: path.slice(path.lastIndexOf('/') + 1), path, kind: 'folder', shown_as: null, size: 0, modified: null })
 
 /** The notes as rows, folders first, only what is in an open folder. `folders`: those that are there without a note in them. */
@@ -40,7 +52,7 @@ export function notesTree(notes: NoteSummary[], files: string[], folders: string
   const out: FileRow[] = []
   const add = (path: string, depth: number) => {
     for (const e of sorted(inside.get(path)!, order)) {
-      const isOpen = e.kind === 'folder' && open.has(e.path)
+      const isOpen = e.kind === 'folder' ? open.has(e.path) : undefined
       out.push({ key: e.path, name: title.get(e.path) ?? e.name, depth, folder: e.kind === 'folder', open: isOpen, entry: e })
       if (isOpen) add(e.path, depth + 1)
     }
@@ -77,7 +89,6 @@ export function NotesTree({ place, notes, files, folders, order, path, vault, on
 /* ───────── tags ───────── */
 
 interface TagRow extends TreeRow { tag: string; notes: number }
-const inOrder = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
 /** The tags as a tree: `row/2` stands under `row`, also when no note has `row` alone, and one that has others under it counts
     every note that has one of them, as a search for it finds them. */
 export function tagTree(tags: { tag: string; notes: number }[], notes: readonly Pick<NoteSummary, 'tags'>[], shut: ReadonlySet<string>): TagRow[] {
@@ -97,8 +108,8 @@ export function tagTree(tags: { tag: string; notes: number }[], notes: readonly 
   }
   const rows: TagRow[] = []
   const add = (above: string, depth: number) => {
-    for (const tag of [...(under.get(above) ?? [])].sort(inOrder.compare)) {
-      const folder = under.has(tag), open = folder && !shut.has(tag)
+    for (const tag of [...(under.get(above) ?? [])].sort(names.compare)) {
+      const folder = under.has(tag), open = folder ? !shut.has(tag) : undefined
       rows.push({ key: tag, name: tag.slice(tag.lastIndexOf('/') + 1), depth, folder, open, tag, notes: folder ? Math.max(many.get(tag) ?? 0, said.get(tag) ?? 0) : said.get(tag) ?? 0 })
       if (open) add(tag, depth + 1)
     }
@@ -138,7 +149,7 @@ export function Results({ found, problem, onAgain, q, path, onOpen, menu }: { fo
   const [shut, setShut] = useState<ReadonlySet<string>>(new Set())
   const words = useMemo(() => wordsSought(q), [q])
   const rows = useMemo(() => (found ?? []).flatMap((f): FoundRow[] => {
-    const open = f.lines.length > 0 && !shut.has(f.path)
+    const open = f.lines.length ? !shut.has(f.path) : undefined
     return [{ key: f.path, name: f.title, depth: 0, folder: f.lines.length > 0, open, path: f.path, line: f.lines[0]?.line ?? 0, n: f.lines.length },
       ...(open ? f.lines.map((l): FoundRow => ({ key: `${f.path}\u0000${l.line}`, name: l.text, depth: 1, folder: false, path: f.path, line: l.line, said: near(l.text.trim(), words) })) : [])]
   }), [found, shut, words])

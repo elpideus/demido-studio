@@ -52,9 +52,11 @@ export interface CodeProps {
   onAt?: (line: number, column: number, chosen: number) => void
   /** What the menu of the file can ask of its editor. */
   asks?: RefObject<{ find: () => void; line: () => void } | null>
+  /** A line to be at, and the words in it to choose: what a search found. */
+  goTo?: { line: number; hit?: string } | null
 }
 
-export default function Code({ name, text, readOnly, wrap, onChange, onSave, flush, onAt, asks }: CodeProps) {
+export default function Code({ name, text, readOnly, wrap, onChange, onSave, flush, onAt, asks, goTo }: CodeProps) {
   const holder = useRef<HTMLDivElement>(null)
   const told = useRef({ onChange, onSave, onAt })
   told.current = { onChange, onSave, onAt }
@@ -133,5 +135,13 @@ export default function Code({ name, text, readOnly, wrap, onChange, onSave, flu
     }
     // The editor is made once for a file; a new file, or starting again, is a new `key`.
   }, [])
+  useEffect(() => {
+    const view = wrapping.current?.view
+    if (!view || !goTo) return
+    const line = view.state.doc.line(Math.max(1, Math.min(view.state.doc.lines, goTo.line)))
+    const at = goTo.hit ? line.text.toLocaleLowerCase().indexOf(goTo.hit.toLocaleLowerCase()) : -1
+    const from = line.from + Math.max(0, at), to = at < 0 ? from : Math.min(line.to, from + goTo.hit!.length)
+    view.dispatch({ selection: { anchor: from, head: to }, effects: EditorView.scrollIntoView(from, { y: 'center' }) })
+  }, [goTo])
   return <div ref={holder} className="files__edit files__code" data-holds="" />
 }

@@ -8,6 +8,7 @@
 //! Changes are told to the windows as they happen (`place.changed`, kept nowhere) and, for a vault kept in step, copied
 //! across.
 
+pub mod canvas;
 pub mod index;
 pub mod markdown;
 pub mod sync;
@@ -23,6 +24,10 @@ use serde_json::json;
 use tokio::sync::mpsc;
 
 use crate::events::EventLog;
+use crate::folder::lists::Lists;
+use crate::folder::named;
+use crate::folder::undo::Journal;
+use crate::folder::work::{Going, Works};
 use crate::places::{Place, Places};
 use crate::{Error, Result};
 
@@ -64,6 +69,10 @@ pub struct Vaults {
     watched: Mutex<HashMap<String, [Option<Seat>; 2]>>,
     seen: mpsc::UnboundedSender<Seen>,
     heard: Mutex<Option<mpsc::UnboundedReceiver<Seen>>>,
+    /// Work on files that is under way, what of it can be undone, and the large folders a window is reading.
+    works: Arc<Works>,
+    journal: Journal,
+    lists: Lists,
 }
 
 impl Vaults {
@@ -82,6 +91,9 @@ impl Vaults {
             watched: Mutex::default(),
             seen,
             heard: Mutex::new(Some(heard)),
+            works: Arc::default(),
+            journal: Journal::default(),
+            lists: Lists::default(),
         }
     }
 
@@ -89,8 +101,37 @@ impl Vaults {
         &self.places
     }
 
-    /// Where the files deleted in a place are kept.
+    /// Work on files that is under way.
+    pub fn works(&self) -> &Arc<Works> {
+        &self.works
+    }
+
+    /// What was done with files, to be undone.
+    pub fn journal(&self) -> &Journal {
+        &self.journal
+    }
+
+    /// The large folders that are being read page by page.
+    pub fn lists(&self) -> &Lists {
+        &self.lists
+    }
+
+    /// Where the files deleted in a place are kept. A session's folder has one place for them, whichever window they were
+    /// deleted in.
     pub fn kept_in(&self, place: &str) -> PathBuf {
+        if let Some(session) = place.strip_prefix("session:") {
+            let kept_in = self.deleted_in.join(session.replace(['/', '\\', '.'], "-"));
+            // Files kept them apart from the session's own window once: they come together.
+            let apart = self.deleted_in.join(format!("place-session-{session}"));
+            if let Ok(all) = std::fs::read_dir(&apart) {
+                let _ = std::fs::create_dir_all(&kept_in);
+                for one in all.filter_map(|e| e.ok()) {
+                    let _ = std::fs::rename(one.path(), kept_in.join(one.file_name()));
+                }
+                let _ = std::fs::remove_dir(&apart);
+            }
+            return kept_in;
+        }
         self.deleted_in.join(format!("place-{}", place.replace([':', '/', '\\'], "-")))
     }
 
@@ -315,19 +356,29 @@ impl Vaults {
     /// unless they are to be left (`update_links`; none: as Obsidian's settings say). The rename stands whatever becomes
     /// of the links: a note that cannot be written is said, and the others are still done.
     pub fn rename(&self, place: &Place, from: &str, to: &str, update_links: Option<bool>) -> Result<Renamed> {
+        self.rename_with(place, from, to, update_links, &Going::unseen())
+    }
+
+    /// The same, told of as it goes: a folder in a place may be another disk.
+    pub(crate) fn rename_with(&self, place: &Place, from: &str, to: &str, update_links: Option<bool>, going: &Going) -> Result<Renamed> {
         let root = Path::new(&place.path);
         let index = if place.kind == "vault" { Some(self.index(place)?) } else { None };
         let plan = index.as_ref().map(|index| {
             let mut i = index.write().unwrap_or_else(|e| e.into_inner());
             i.catch_up();
-            i.plan_moves(&i.moves_of(from, to))
+            let moves = i.moves_of(from, to);
+            let canvases = plan_canvases(root, &i, &moves);
+            (i.plan_moves(&moves), moves, canvases)
         });
-        let mut done = Renamed { entry: crate::folder::rename(root, from, to)?, updated: 0, left: 0, failed: Vec::new() };
+        let mut done = Renamed { entry: crate::folder::across(root, from, root, to, false, going)?, updated: 0, left: 0, failed: Vec::new() };
         self.refresh(&place.id, &[from.to_string(), to.to_string()]);
-        let (Some(index), Some(plan)) = (index, plan) else { return Ok(done) };
+        let (Some(index), Some((plan, moves, canvases))) = (index, plan) else { return Ok(done) };
         let update = update_links.unwrap_or_else(|| index.read().unwrap_or_else(|e| e.into_inner()).settings.update_links);
-        for (note, wants) in plan {
-            match relink(root, &note, &wants, &index, update) {
+        let moves: HashMap<&str, &str> = moves.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+        let notes = plan.into_iter().map(|(note, wants)| (relink(root, &note, &wants, &index, update), note));
+        let canvases = canvases.into_iter().map(|(canvas, wants)| (relink_canvas(root, &canvas, &moves, &wants, &index, update), canvas));
+        for (relinked, note) in notes.chain(canvases) {
+            match relinked {
                 Ok(linked) if !update => done.left += linked.links + linked.refused,
                 Ok(linked) => {
                     done.updated += linked.links;
@@ -402,12 +453,7 @@ impl Vaults {
                 let Ok(place) = self.places.get(id) else { return };
                 let root = if kind == "place" { PathBuf::from(&place.path) } else { place.keep_in_step.as_deref().map(PathBuf::from).unwrap_or_default() };
                 let root = root.canonicalize().unwrap_or(root);
-                let mut rel: Vec<String> = paths
-                    .iter()
-                    .filter_map(|p| p.strip_prefix(&root).ok())
-                    .map(|p| p.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"))
-                    .filter(|p| !p.is_empty())
-                    .collect();
+                let mut rel: Vec<String> = paths.iter().filter_map(|p| p.strip_prefix(&root).ok()).map(named::path_text).filter(|p| !p.is_empty()).collect();
                 rel.sort();
                 rel.dedup();
                 if rel.is_empty() {
@@ -462,13 +508,46 @@ pub struct Renamed {
 fn relink(root: &Path, note: &str, wants: &index::Wants, index: &RwLock<Index>, write: bool) -> Result<index::Relinked> {
     let mut tries = 0;
     loop {
-        let bytes = std::fs::read(root.join(note))?;
+        let bytes = std::fs::read(root.join(named::path_of(note)))?;
         let text = std::str::from_utf8(&bytes).map_err(|_| Error::Invalid("it is not text Demido can read".into()))?;
         let linked = index.read().unwrap_or_else(|e| e.into_inner()).relinked(text, note, wants);
         if !write || linked.links == 0 {
             return Ok(linked);
         }
         match crate::folder::save(root, note, linked.text.as_bytes(), &crate::folder::version_of(&bytes)) {
+            Err(Error::Changed(_)) if tries < 3 => tries += 1,
+            saved => return saved.map(|_| linked),
+        }
+    }
+}
+
+/// The canvases that name a file which moves, or link to one: each by its path after the move, with what its links must
+/// lead to then.
+fn plan_canvases(root: &Path, index: &Index, moves: &[(String, String)]) -> Vec<(String, index::Wants)> {
+    let moved: HashMap<&str, &str> = moves.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+    let canvases = index.files.iter().filter(|f| f.to_lowercase().ends_with(".canvas"));
+    canvases
+        .filter_map(|path| {
+            let full = root.join(named::path_of(path));
+            let text = std::fs::metadata(&full).ok().filter(|m| m.len() <= canvas::LARGEST).and_then(|_| std::fs::read_to_string(&full).ok())?;
+            let wants = canvas::plan(index, &text, path, &moved);
+            (!wants.is_empty() || canvas::names(&text, &moved)).then(|| (moved.get(path.as_str()).map_or(path.clone(), |p| p.to_string()), wants))
+        })
+        .collect()
+}
+
+/// Makes a canvas's cards lead where they should, as [`relink`] does a note's links.
+fn relink_canvas(root: &Path, path: &str, moved: &HashMap<&str, &str>, wants: &index::Wants, index: &RwLock<Index>, write: bool) -> Result<index::Relinked> {
+    let mut tries = 0;
+    loop {
+        let bytes = std::fs::read(root.join(named::path_of(path)))?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| Error::Invalid("it is not text Demido can read".into()))?;
+        let (text, links, refused) = canvas::relinked(&index.read().unwrap_or_else(|e| e.into_inner()), text, path, moved, wants);
+        let linked = index::Relinked { text, links, refused };
+        if !write || linked.links == 0 {
+            return Ok(linked);
+        }
+        match crate::folder::save(root, path, linked.text.as_bytes(), &crate::folder::version_of(&bytes)) {
             Err(Error::Changed(_)) if tries < 3 => tries += 1,
             saved => return saved.map(|_| linked),
         }
@@ -529,6 +608,27 @@ mod tests {
         #[allow(clippy::permissions_set_readonly_false)]
         only_read.set_readonly(false);
         std::fs::set_permissions(root.join("B.md"), only_read).unwrap();
+    }
+
+    #[test]
+    fn a_rename_writes_the_canvases_that_name_what_moved_and_leaves_their_other_letters() {
+        let (dir, _, vaults) = vaults();
+        let root = dir.join("Notes");
+        write(&root, "Ideas/A.md", "x");
+        write(&root, "Pictures/p.png", "x");
+        let board =
+            "{\n\t\"nodes\":[\n\t\t{\"id\":\"1\",\"type\":\"file\",\"file\":\"Ideas/A.md\",\"x\":0},\n\t\t{\"type\":\"text\",\"text\":\"See [[A|this]] \\n and [[p.png]]\"}],\n\t\"edges\":[] }";
+        write(&root, "Board.canvas", board);
+        write(&root, "Other.canvas", "{\"nodes\":[]}");
+        let place = vaults.places().add(&root.display().to_string(), None, "vault").unwrap();
+        let done = vaults.rename(&place, "Ideas", "Thoughts", None).unwrap();
+        // The link by its name alone leads there still, and is not touched.
+        assert_eq!((done.updated, done.failed.len()), (1, 0));
+        assert_eq!(read(&root, "Board.canvas"), board.replace("Ideas/A.md", "Thoughts/A.md"));
+        let done = vaults.rename(&place, "Thoughts/A.md", "Thoughts/B.md", None).unwrap();
+        assert_eq!(done.updated, 2);
+        assert_eq!(read(&root, "Board.canvas"), board.replace("Ideas/A.md", "Thoughts/B.md").replace("[[A|this]]", "[[B|this]]"));
+        assert_eq!(read(&root, "Other.canvas"), "{\"nodes\":[]}");
     }
 
     // The disk is taken out by renaming its folder, which Windows refuses while a folder in it is watched.

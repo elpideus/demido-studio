@@ -154,10 +154,38 @@ describe('the Vault', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Star' })); await settle(20)
     expect(screen.getAllByRole('button', { name: /^Leeks/ }).length).toBeGreaterThan(0)
     core.reply('GET', /files\?/, () => ({ entries: [], more: 0 }))
-    core.reply('POST', /files\/move/, () => { notes = notes.map((x) => (x.path === 'Leeks.md' ? { ...x, path: 'Garden/Leeks.md' } : x)); return { entry: { name: 'Leeks.md', path: 'Garden/Leeks.md', kind: 'file', shown_as: 'markdown', size: 20, modified: 2 }, links_updated: 0, links_failed: [] } })
+    core.reply('POST', /files\/bring/, () => { notes = notes.map((x) => (x.path === 'Leeks.md' ? { ...x, path: 'Garden/Leeks.md' } : x)); return { entries: [{ place: vault, entry: { name: 'Leeks.md', path: 'Garden/Leeks.md', kind: 'file', shown_as: 'markdown', size: 20, modified: 2 } }], moves: [{ from: { place: vault, path: 'Leeks.md' }, to: { place: vault, path: 'Garden/Leeks.md' } }], there: [], there_more: 0, skipped: 0, failed: [], stopped: false, undo: 'u1', links_updated: 0, links_left: 0, links_failed: [] } })
     await act(() => bring([{ where: `place:${vault}`, path: 'Leeks.md', name: 'Leeks.md', kind: 'file', shown_as: 'markdown' }], `place:${vault}`, 'Garden', false, 'Garden')); await settle(400)
     expect(at).toBe(`/vault/${vault}/Garden/Leeks.md`)
     expect(screen.getByRole('button', { name: 'Star' }).getAttribute('aria-pressed')).toBe('true')
+  })
+
+  it('has canvases among its notes, and opens one itself', async () => {
+    core.reply('GET', /\/notes$/, () => ({ notes, files: ['Garden/hill.png', 'Garden/Plan.canvas'], settings: { new_notes: 'root', new_notes_folder: '', attachments: '', link_format: 'shortest', markdown_links: false, update_links: true } }))
+    core.reply('GET', /files\/content/, () => new TextFile('{"nodes":[{"id":"a","type":"text","text":"onions","x":0,"y":0,"width":100,"height":100}],"edges":[]}', '"1"'))
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} })
+    await show('Garden/Plan.canvas'); await settle(300)
+    expect(rows()).toEqual(['Garden', 'Beans', 'Plan.canvas', 'Squash', 'Leeks'])
+    expect(await screen.findByRole('application')).toBeTruthy()
+    expect(at).toBe(`/vault/${vault}/Garden/Plan.canvas`)
+  })
+
+  it('begins a note with a template, under the name that is given', async () => {
+    notes = [...notes, note('Forms/Week.md')]
+    const asked: [string, unknown][] = []
+    core.reply('GET', /templates\.json/, () => new TextFile('{"folder":"Forms","dateFormat":"[on] YYYY"}', '"t"'))
+    core.reply('GET', /content\?path=Forms/, () => new TextFile('# {{title}} {{date}}', '"w"'))
+    core.reply('POST', /\/files$/, (b) => { asked.push(['made', (b as { path: string }).path]); return { name: 'Third.md', path: 'Third.md', kind: 'file', shown_as: 'markdown', size: 0, modified: 2, undo: 'u' } })
+    core.reply('PUT', /files\/content/, (b) => { asked.push(['written', b]); return { version: '"2"', size: 1, modified: 2 } })
+    await show()
+    fireEvent.click(screen.getByRole('button', { name: 'More for Notes' })); await settle(30)
+    fireEvent.click(screen.getByRole('menuitem', { name: /New note from a template/ })); await settle(40)
+    expect(screen.getAllByRole('option').map((o) => o.textContent)).toEqual(['Week'])
+    fireEvent.click(screen.getByRole('option', { name: 'Week' })); await settle(30)
+    fireEvent.change(screen.getByLabelText('Its name'), { target: { value: 'Third' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Make it' })); await settle(60)
+    expect(asked).toEqual([['made', 'Third.md'], ['written', `# Third on ${new Date().getFullYear()}`]])
+    expect(at).toBe(`/vault/${vault}/Third.md`)
   })
 
   it('searches for a tag that is pressed, and opens a found note at its line', async () => {

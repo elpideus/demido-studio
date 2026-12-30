@@ -14,6 +14,7 @@ use serde_json::{Map, Value};
 use utoipa::ToSchema;
 
 use super::markdown::{self, Form, Heading, Link};
+use crate::folder::named;
 use crate::sessions::find::{Query, fold};
 
 /// Folders that are never read: Obsidian's own settings and trash, a repository's history, and any other folder or
@@ -294,7 +295,7 @@ impl Index {
         while let Some(dir) = stack.pop() {
             let Ok(entries) = std::fs::read_dir(&dir) else { continue };
             for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
+                let name = named::text_of(&entry.file_name());
                 if skipped(&name) {
                     continue;
                 }
@@ -332,7 +333,7 @@ impl Index {
         within
             .components()
             .filter_map(|c| match c {
-                Component::Normal(n) => Some(n.to_string_lossy().into_owned()),
+                Component::Normal(n) => Some(named::text_of(n)),
                 _ => None,
             })
             .collect::<Vec<_>>()
@@ -346,7 +347,7 @@ impl Index {
         if is_note(rel) {
             let stem = name.trim_end_matches(".md").to_string();
             self.names.entry(stem).or_default().push(rel.to_string());
-            let text = if meta.len() <= LARGEST_NOTE { std::fs::read_to_string(self.root.join(rel)).unwrap_or_default() } else { String::new() };
+            let text = if meta.len() <= LARGEST_NOTE { std::fs::read_to_string(self.root.join(named::path_of(rel))).unwrap_or_default() } else { String::new() };
             let read = markdown::read(&text);
             let title = file_name(rel);
             let title = title[..title.len() - 3].to_string();
@@ -377,7 +378,7 @@ impl Index {
         if rel.split('/').any(skipped) {
             return;
         }
-        let full = self.root.join(rel);
+        let full = self.root.join(named::path_of(rel));
         // A folder gone, or come: what was under it is forgotten, and what is there now read.
         let under: Vec<String> = self.files.iter().filter(|p| p.starts_with(&format!("{rel}/"))).cloned().collect();
         for p in under {
@@ -388,7 +389,7 @@ impl Index {
             Ok(meta) if meta.is_dir() => {
                 let inner = Index::build(&full);
                 for path in inner.files {
-                    if let Ok(meta) = std::fs::metadata(full.join(&path)) {
+                    if let Ok(meta) = std::fs::metadata(full.join(named::path_of(&path))) {
                         self.add(&format!("{rel}/{path}"), &meta);
                     }
                 }

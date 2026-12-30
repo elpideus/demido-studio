@@ -1,24 +1,28 @@
-/* What is asked in a dialog about a file: a name, or whether it goes for good. */
-import { useEffect, useRef, useState } from 'react'
-import { deleteFile, type FolderEntry } from '@/data/session-files'
-import { toast } from '@/data/toasts'
+/* A name asked for in a dialog. (What else is asked about files: questions.tsx.) */
+import { useCallback, useState } from 'react'
 import { Button, Dialog, Signal } from '@/ui'
 
 /** A name asked for in a dialog: for a new file, or a new place. `done` gives the core's words when it says no. The name at the
     end of the path is chosen, without its ending, ready to be typed over. */
-export function NameIt({ title, text, initial, action, done, onClose, label = 'Where, in the folder' }: { title: string; text: string; initial: string; action: string; done: (name: string) => Promise<string | null>; onClose: () => void; label?: string }) {
+export function NameIt({ title, text, initial, action, done, onClose, label = 'Where, in the folder', sample }: { title: string; text: string; initial: string; action: string; done: (name: string) => Promise<string | null>; onClose: () => void; /** What comes of the name that is typed. */ sample?: (name: string) => string; label?: string }) {
   const [name, setName] = useState(initial)
   const [problem, setProblem] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const box = useRef<HTMLInputElement>(null)
-  useEffect(() => {
+  /** The field, once the dialog has drawn it, which is after this: the name without its ending is taken, to be written over. */
+  const box = useCallback((el: HTMLInputElement | null) => {
+    if (!el) return
     const from = initial.lastIndexOf('/') + 1, dot = initial.lastIndexOf('.')
-    box.current?.setSelectionRange(from, dot > from ? dot : initial.length)
+    const take = () => { el.focus(); el.setSelectionRange(from, dot > from ? dot : initial.length) }
+    take()
+    // After another question, that one gives the keyboard back to where it was before it, once it is gone: this one waits for it.
+    const t = window.setTimeout(() => { if (el.ownerDocument.activeElement !== el) take() }, 0)
+    return () => window.clearTimeout(t)
   }, [initial])
   const go = async () => {
     if (!name.trim() || busy) return
     setBusy(true)
-    const said = await done(name.trim())
+    // A space at an end is a slip where it is typed, and a part of the name where it was before.
+    const said = await done(initial === initial.trim() ? name.trim() : name)
     setBusy(false)
     if (said) setProblem(said)
     else onClose()
@@ -28,29 +32,9 @@ export function NameIt({ title, text, initial, action, done, onClose, label = 'W
       actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={!name.trim() || busy} onClick={() => void go()}>{action}</Button></>}>
       <form onSubmit={(e) => { e.preventDefault(); void go() }}>
         <label className="d-field"><span className="d-field__label">{label}</span><input ref={box} className="d-input" spellCheck={false} autoComplete="off" autoFocus value={name} onChange={(e) => { setName(e.target.value); setProblem(null) }} /></label>
+        {sample && name.trim() && <p className="files__sample" dir="auto">{sample(name.trim())}</p>}
         {problem && <Signal level="caution">{problem}</Signal>}
       </form>
-    </Dialog>
-  )
-}
-
-/** Asks before something too big to keep is deleted for good: it cannot be put back. */
-export function ForGood({ session, entry, why, onDone, onClose }: { session: string; entry: FolderEntry; why: string; onDone: () => void; onClose: () => void }) {
-  const [problem, setProblem] = useState<string | null>(null)
-  const go = async () => {
-    try {
-      await deleteFile(session, entry.path, true)
-      toast(`${entry.name} deleted for good.`, undefined, 'task-done')
-      onDone()
-    } catch (e) {
-      setProblem((e as Error).message)
-    }
-  }
-  return (
-    <Dialog open onOpenChange={(o) => !o && onClose()} title={`Delete ${entry.name} for good?`}
-      text={`${why} Deleted for good, it cannot be put back, by Demido or from your system's trash.`}
-      actions={<><Button onClick={onClose}>Cancel</Button><Button variant="danger" onClick={() => void go()}>Delete for good</Button></>}>
-      {problem && <Signal level="caution">{problem}</Signal>}
     </Dialog>
   )
 }

@@ -4,6 +4,7 @@
 //! database and keys) through a place that holds it, the person's home folder among them.
 
 use super::*;
+use crate::folder::site::Site;
 use crate::places::Place;
 use crate::vaults::index;
 
@@ -35,23 +36,16 @@ pub(super) fn place_root(app: &App, id: &str) -> Result<(Place, PathBuf)> {
     Ok((place, root))
 }
 
-/// A path inside a place, refused if it leads into Demido's own folder.
-pub(super) fn guarded(app: &App, root: &std::path::Path, path: &str) -> Result<()> {
-    let p = path.trim().trim_start_matches('/');
-    let full = if p.is_empty() { root.to_path_buf() } else { crate::tools::files::inside(root, p).map_err(|why| Error::Invalid(format!("{why}.")))? };
-    if !app.vaults.places().outside_demido(&full) {
-        return Err(Error::Invalid("That is Demido's own folder: its database and keys are there, and Files does not reach into it.".into()));
-    }
-    Ok(())
+/// The same with where what is deleted from it is kept: what the work on its files needs.
+pub(super) fn site_of(app: &App, id: &str) -> Result<Site> {
+    let (place, root) = place_root(app, id)?;
+    let kept_in = app.vaults.kept_in(&place.id);
+    Ok(Site { place, root, kept_in })
 }
 
-/// A folder that Demido's own lies in is not moved, copied or deleted here: Demido would go with it.
-fn not_around_demido(app: &App, root: &std::path::Path, path: &str) -> Result<()> {
-    let full = crate::tools::files::inside(root, path.trim().trim_start_matches('/')).map_err(|why| Error::Invalid(format!("{why}.")))?;
-    if app.vaults.places().holds_demido(&full) {
-        return Err(Error::Invalid("Demido's own folder is in it: its database and keys are there, so it is not moved, copied or deleted from here.".into()));
-    }
-    Ok(())
+/// A path inside a place, refused if it leads into Demido's own folder.
+pub(super) fn guarded(app: &App, root: &std::path::Path, path: &str) -> Result<()> {
+    crate::folder::site::not_demidos(app.vaults.places(), &crate::folder::real(root, path)?)
 }
 
 /// A file of a place as a model is shown it (I26): a text file's text, or a PDF's; nothing else.
@@ -79,7 +73,7 @@ pub(crate) async fn file_shown(app: &App, place_id: &str, path: &str) -> Result<
 
 /// After Demido changed files of a place: a vault's index read again where it changed, the windows told, and a
 /// session's own panel too.
-fn changed(app: &App, place: &Place, paths: &[String]) {
+pub(super) fn changed(app: &App, place: &Place, paths: &[String]) {
     app.vaults.refresh(&place.id, paths);
     app.events.tell("place.changed", Some(&place.id), json!({ "paths": paths }));
     if let Some(session) = place.id.strip_prefix("session:") {
@@ -97,11 +91,13 @@ pub struct PlacesListed {
     pub places: Vec<Place>,
     /// The person's home folder on the computer Demido runs on, offered as a place until it is one.
     pub home: Option<String>,
+    /// This window is on that computer: a file can be opened with another program of it, and shown in its file manager.
+    pub here: bool,
 }
 
 /// The places of Files.
 #[utoipa::path(get, path = "/api/v1/places", tag = "files", responses((status = 200, body = PlacesListed)))]
-pub async fn places_list(State(app): State<App>) -> Result<Json<PlacesListed>> {
+pub(super) async fn places_list(State(app): State<App>, connected: Connected, headers: HeaderMap, uri: axum::http::Uri) -> Result<Json<PlacesListed>> {
     let mut places: Vec<Place> = app.vaults.places().list()?.into_iter().map(|p| app.vaults.with_step(p)).collect();
     let home = directories::BaseDirs::new().map(|d| d.home_dir().display().to_string()).filter(|h| !places.iter().any(|p| &p.path == h));
     for s in app.sessions.list()? {
@@ -121,7 +117,7 @@ pub async fn places_list(State(app): State<App>) -> Result<Json<PlacesListed>> {
             });
         }
     }
-    Ok(Json(PlacesListed { places, home }))
+    Ok(Json(PlacesListed { places, home, here: on_this_computer(&connected, &headers, &uri) }))
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -280,209 +276,6 @@ pub async fn place_step(State(app): State<App>, Path(id): Path<String>, Query(q)
         Some(held) => Err(Error::Busy(held.message)),
         None => Ok(Json(done)),
     }
-}
-
-/* ───────── what is in a place ───────── */
-
-#[derive(Deserialize, utoipa::IntoParams)]
-pub struct PlaceQuery {
-    /// A path inside the place, with `/`. Left out: the place itself.
-    #[serde(default)]
-    pub path: String,
-    /// Files and folders whose names start with a dot too.
-    #[serde(default)]
-    pub hidden: bool,
-}
-
-/// What is in a folder of a place: folders first, then files. Watched for a minute after, so that the window hears
-/// of what changes in it.
-#[utoipa::path(get, path = "/api/v1/places/{id}/files", tag = "files", params(("id" = String, Path, description = "The place's id"), PlaceQuery), responses((status = 200, body = crate::folder::Listing), (status = 404, body = Problem), (status = 422, body = Problem)))]
-pub async fn place_files(State(app): State<App>, Path(id): Path<String>, Query(q): Query<PlaceQuery>) -> Result<Json<crate::folder::Listing>> {
-    let (_, root) = place_root(&app, &id)?;
-    guarded(&app, &root, &q.path)?;
-    let (app2, root2) = (app.clone(), root.clone());
-    let mut listing = blocking(move || crate::folder::list(&root2, &q.path)).await?;
-    let base = PathBuf::from(&listing.folder);
-    listing.entries.retain(|e| (q.hidden || !e.name.starts_with('.')) && app2.vaults.places().outside_demido(&base.join(&e.path)));
-    app.vaults.looked_at(&base.join(&listing.path));
-    Ok(Json(listing))
-}
-
-/// A file of a place, to look at: as a session's folder's are sent.
-#[utoipa::path(get, path = "/api/v1/places/{id}/files/content", tag = "files", params(("id" = String, Path, description = "The place's id"), PlaceQuery), responses((status = 200, description = "The file"), (status = 206, description = "Part of the file"), (status = 404, body = Problem)))]
-pub async fn place_file(State(app): State<App>, Path(id): Path<String>, Query(q): Query<PlaceQuery>, headers: HeaderMap) -> Result<Response> {
-    let (_, root) = place_root(&app, &id)?;
-    guarded(&app, &root, &q.path)?;
-    file_sent(root, q.path, &headers).await
-}
-
-/// Saves a text file of a place, over the version that was opened (`If-Match`), as a session's folder's are.
-#[utoipa::path(put, path = "/api/v1/places/{id}/files/content", tag = "files", params(("id" = String, Path, description = "The place's id"), PlaceQuery, ("If-Match" = String, Header, description = "The version this replaces, or `*`")), request_body(content = String, content_type = "text/plain"), responses((status = 200, body = crate::folder::Saved), (status = 412, body = Problem), (status = 422, body = Problem)))]
-pub async fn place_file_save(State(app): State<App>, Path(id): Path<String>, Query(q): Query<PlaceQuery>, headers: HeaderMap, text: axum::body::Bytes) -> Result<Response> {
-    let Some(replaces) = headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok()).map(str::to_string) else {
-        return Err(Error::Invalid("Say which version of the file this replaces, with If-Match.".into()));
-    };
-    let (place, root) = place_root(&app, &id)?;
-    guarded(&app, &root, &q.path)?;
-    let saved = blocking(move || crate::folder::save(&root, &q.path, &text, &replaces)).await?;
-    changed(&app, &place, std::slice::from_ref(&saved.path));
-    Ok(([(header::ETAG, saved.version.clone())], Json(saved)).into_response())
-}
-
-/// What is different between a text file of a place and the person's edit of it, before they choose which to keep.
-#[utoipa::path(post, path = "/api/v1/places/{id}/files/compare", tag = "files", params(("id" = String, Path, description = "The place's id"), PlaceQuery), request_body(content = String, content_type = "text/plain"), responses((status = 200, body = crate::folder::Compared)))]
-pub async fn place_file_compare(State(app): State<App>, Path(id): Path<String>, Query(q): Query<PlaceQuery>, mine: axum::body::Bytes) -> Result<Json<crate::folder::Compared>> {
-    let (_, root) = place_root(&app, &id)?;
-    guarded(&app, &root, &q.path)?;
-    Ok(Json(blocking(move || crate::folder::compare(&root, &q.path, &mine)).await?))
-}
-
-/// Makes a file in a place, never over one that is there (409); the folders on the way are made.
-#[utoipa::path(post, path = "/api/v1/places/{id}/files", tag = "files", params(("id" = String, Path, description = "The place's id")), request_body = NewFile, responses((status = 200, body = crate::folder::Entry), (status = 409, body = Problem), (status = 422, body = Problem)))]
-pub async fn place_file_new(State(app): State<App>, Path(id): Path<String>, Json(body): Json<NewFile>) -> Result<Json<crate::folder::Entry>> {
-    let (place, root) = place_root(&app, &id)?;
-    guarded(&app, &root, &body.path)?;
-    let made = blocking(move || crate::folder::put(&root, &body.path, body.text.as_bytes(), false)).await?;
-    changed(&app, &place, std::slice::from_ref(&made.path));
-    Ok(Json(made))
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct NewFolder {
-    pub path: String,
-}
-
-/// Makes a folder in a place, and the folders on the way.
-#[utoipa::path(post, path = "/api/v1/places/{id}/folders", tag = "files", params(("id" = String, Path, description = "The place's id")), request_body = NewFolder, responses((status = 200, body = crate::folder::Entry), (status = 409, body = Problem), (status = 422, body = Problem)))]
-pub async fn place_folder_new(State(app): State<App>, Path(id): Path<String>, Json(body): Json<NewFolder>) -> Result<Json<crate::folder::Entry>> {
-    let (place, root) = place_root(&app, &id)?;
-    let path = body.path.trim().trim_matches('/').to_string();
-    if path.is_empty() {
-        return Err(Error::Invalid("Name the folder.".into()));
-    }
-    guarded(&app, &root, &path)?;
-    let dir = crate::tools::files::inside(&root, &path).map_err(|why| Error::Invalid(format!("{why}.")))?;
-    if dir.exists() {
-        return Err(Error::Busy(format!("There is a \"{path}\" there already.")));
-    }
-    std::fs::create_dir_all(&dir)?;
-    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    changed(&app, &place, std::slice::from_ref(&path));
-    Ok(Json(crate::folder::Entry { name, path, kind: "folder".into(), shown_as: None, size: 0, modified: Some(now_ms()) }))
-}
-
-#[derive(Deserialize, utoipa::IntoParams)]
-pub struct UploadQuery {
-    /// Where the file goes in the place, with its name.
-    pub path: String,
-    /// Over a file of that name, if there is one. Left out: never (409).
-    #[serde(default)]
-    pub replace: bool,
-}
-
-/// Puts a file into a place, as given (a file dropped into the window): any kind, up to 512 MB.
-#[utoipa::path(put, path = "/api/v1/places/{id}/files/upload", tag = "files", params(("id" = String, Path, description = "The place's id"), UploadQuery), request_body(content = Vec<u8>, content_type = "application/octet-stream"), responses((status = 200, body = crate::folder::Entry), (status = 409, body = Problem), (status = 422, body = Problem)))]
-pub async fn place_file_upload(State(app): State<App>, Path(id): Path<String>, Query(q): Query<UploadQuery>, bytes: axum::body::Bytes) -> Result<Json<crate::folder::Entry>> {
-    let (place, root) = place_root(&app, &id)?;
-    guarded(&app, &root, &q.path)?;
-    let made = blocking(move || crate::folder::put(&root, &q.path, &bytes, q.replace)).await?;
-    changed(&app, &place, std::slice::from_ref(&made.path));
-    Ok(Json(made))
-}
-
-/// Deletes a file or a folder of a place: kept for 30 days to be put back, or, `for_good`, with nothing kept.
-#[utoipa::path(delete, path = "/api/v1/places/{id}/files", tag = "files", params(("id" = String, Path, description = "The place's id"), DeleteQuery), responses((status = 200, body = crate::folder::Deleted), (status = 409, body = Problem), (status = 422, body = Problem)))]
-pub async fn place_file_delete(State(app): State<App>, Path(id): Path<String>, Query(q): Query<DeleteQuery>) -> Result<Json<crate::folder::Deleted>> {
-    let (place, root) = place_root(&app, &id)?;
-    guarded(&app, &root, &q.path)?;
-    not_around_demido(&app, &root, &q.path)?;
-    let kept_in = app.vaults.kept_in(&place.id);
-    let gone = blocking(move || crate::folder::delete(&root, &q.path, &kept_in, q.for_good)).await?;
-    changed(&app, &place, std::slice::from_ref(&gone.path));
-    Ok(Json(gone))
-}
-
-/// What was deleted from a place and is still kept, the most recent first.
-#[utoipa::path(get, path = "/api/v1/places/{id}/files/deleted", tag = "files", params(("id" = String, Path, description = "The place's id")), responses((status = 200, body = Vec<crate::folder::Deleted>)))]
-pub async fn place_files_deleted(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Vec<crate::folder::Deleted>>> {
-    let (place, _) = place_root(&app, &id)?;
-    let kept_in = app.vaults.kept_in(&place.id);
-    Ok(Json(blocking(move || crate::folder::deleted(&kept_in)).await?))
-}
-
-/// Puts a deleted file or folder back where it was; never over one that is there now (409).
-#[utoipa::path(post, path = "/api/v1/places/{id}/files/deleted/{deleted}/put-back", tag = "files", params(("id" = String, Path, description = "The place's id"), ("deleted" = String, Path, description = "The deleted file's id")), responses((status = 200, body = crate::folder::Entry), (status = 409, body = Problem)))]
-pub async fn place_file_put_back(State(app): State<App>, Path((id, deleted)): Path<(String, String)>) -> Result<Json<crate::folder::Entry>> {
-    let (place, root) = place_root(&app, &id)?;
-    let kept_in = app.vaults.kept_in(&place.id);
-    let back = blocking(move || crate::folder::put_back(&root, &kept_in, &deleted)).await?;
-    changed(&app, &place, std::slice::from_ref(&back.path));
-    Ok(Json(back))
-}
-
-#[derive(Deserialize, ToSchema)]
-pub struct Moved {
-    /// What is moved, from its place.
-    pub from: String,
-    /// The place it goes to: this one when left out.
-    #[serde(default)]
-    pub to_place: Option<String>,
-    /// Its new path there.
-    pub to: String,
-    /// Copied: it stays where it was too.
-    #[serde(default)]
-    pub copy: bool,
-    /// In a vault: the links to what moves are made to lead to its new place. Left out: as Obsidian's settings say
-    /// (they are, by default).
-    #[serde(default)]
-    pub update_links: Option<bool>,
-}
-
-#[derive(Serialize, ToSchema)]
-pub struct MovedTo {
-    pub entry: crate::folder::Entry,
-    /// In a vault, the links that were made to lead to its new place.
-    pub links_updated: usize,
-    /// The links that still lead to its old place, not updated as asked.
-    pub links_left: usize,
-    /// The notes whose links could not be made to lead there, and why: the rest was done.
-    pub links_failed: Vec<crate::vaults::sync::Left>,
-}
-
-/// Renames or moves a file or a folder within a place, or moves or copies it to another. In a vault, the links to
-/// what moves are updated, as Obsidian's settings say.
-#[utoipa::path(post, path = "/api/v1/places/{id}/files/move", tag = "files", params(("id" = String, Path, description = "The place's id")), request_body = Moved, responses((status = 200, body = MovedTo), (status = 404, body = Problem), (status = 409, body = Problem), (status = 422, body = Problem)))]
-pub async fn place_file_move(State(app): State<App>, Path(id): Path<String>, Json(body): Json<Moved>) -> Result<Json<MovedTo>> {
-    let (place, root) = place_root(&app, &id)?;
-    guarded(&app, &root, &body.from)?;
-    not_around_demido(&app, &root, &body.from)?;
-    let to_place_id = body.to_place.clone().unwrap_or_else(|| id.clone());
-    let (to_place, to_root) = if to_place_id == id { (place.clone(), root.clone()) } else { place_root(&app, &to_place_id)? };
-    guarded(&app, &to_root, &body.to)?;
-    let (from, to) = (body.from.trim().trim_matches('/').to_string(), body.to.trim().trim_matches('/').to_string());
-    if from.is_empty() || to.is_empty() {
-        return Err(Error::Invalid("Name what moves, and where to.".into()));
-    }
-    let (copy, update_links, went_from) = (body.copy, body.update_links, from.clone());
-    let app2 = app.clone();
-    let (place2, to_place2) = (place.clone(), to_place.clone());
-    let done = blocking(move || {
-        // Within one place, a rename; between two, a copy, and the first one taken away unless it is a copy.
-        if to_place2.id == place2.id && !copy {
-            let done = app2.vaults.rename(&place2, &from, &to, update_links)?;
-            return Ok(MovedTo { entry: done.entry, links_updated: done.updated, links_left: done.left, links_failed: done.failed });
-        }
-        let entry = crate::folder::across(&root, &from, &to_root, &to, copy)?;
-        Ok(MovedTo { entry, links_updated: 0, links_left: 0, links_failed: Vec::new() })
-    })
-    .await?;
-    if to_place.id == place.id {
-        changed(&app, &place, &[went_from, done.entry.path.clone()]);
-    } else {
-        changed(&app, &place, &[went_from]);
-        changed(&app, &to_place, std::slice::from_ref(&done.entry.path));
-    }
-    Ok(Json(done))
 }
 
 /* ───────── a vault's notes ───────── */
