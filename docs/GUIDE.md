@@ -69,12 +69,15 @@ for the month. What you ask such a model leaves your computer; its name says whe
 
 ## The apps
 
-- **Browser**: a browser inside Demido that a model can use too, with your sign-ins or without them.
-- **Email**: your mailboxes, by IMAP or POP3. For Gmail you make an app password. A model beside the mail sums up, drafts and searches.
+- **Browser**: a browser inside Demido that a model can use too, with your sign-ins or without them. It has tabs, bookmarks (another
+  browser's come in from the file it exports), history, downloads, private tabs and search in the page.
+- **Email**: your mailboxes, by IMAP or POP3. For Gmail you make an app password; for most others your address and password are enough.
+  After "Send" you have some seconds to take a mail back, or you set a time for it. Pictures in a mail load only when you say so, since
+  they tell the sender that you opened it. "?" lists the keys, which are Gmail's. A model beside the mail sums up, drafts and searches.
 - **WhatsApp, Telegram, Discord**: your own account or a bot, linked as you would link another device. What a model writes there waits for
   your yes at Cautious and Balanced.
-- **Markets**: prices, charts, indicators, scripts written like TradingView's Pine, tests of a strategy on past prices, and alerts. It
-  places no orders. Nothing in it is advice.
+- **Markets**: prices, charts, indicators, scripts written like TradingView's Pine, tests of a strategy on past prices, and alerts
+  on a price, a change in percent, the volume or an indicator. It places no orders. Nothing in it is advice.
 - **Files** and **Vault**: files on this computer, and notes as plain Markdown files, which Obsidian can open as well.
 - **Schedules**: "Give me my mail every morning at 7", or "tell me when this costs less than €80". They run while Demido runs, with nobody
   there to ask, so each may do only what you gave it when you made it.
