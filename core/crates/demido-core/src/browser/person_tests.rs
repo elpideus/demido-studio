@@ -62,9 +62,10 @@ async fn site(request: Request) -> Response {
         // Links to a tab of its own, which do not say who opened it.
         "/opens" => html("<title>Opens</title><a id=link target=_blank rel=noopener href=/one>one</a><button id=many onclick=\"for (let i = 0; i < 20; i++) window.open('/many?' + i, '_blank', 'noopener')\">x</button>".into()),
         "/gives" => html("<title>Gives</title><a id=file href=/file.bin>file</a><a id=beside target=_blank href=/file.bin>file</a><a id=endless href=/endless.bin>file</a>".into()),
-        // Fourteen files for one press, as fast as a page may begin them.
+        // Fourteen files for one press, as fast as a page may begin them. Asked for as downloads: a plain link followed
+        // before the one before it was answered takes its place.
         "/gives-many" => html(
-            "<title>Gives many</title><button id=go onclick=\"for (let i = 0; i < 14; i++) setTimeout(() => { const a = document.createElement('a'); a.href = '/file.bin?' + i; a.click() }, i * 120)\">x</button>"
+            "<title>Gives many</title><button id=go onclick=\"for (let i = 0; i < 14; i++) setTimeout(() => { const a = document.createElement('a'); a.href = '/slow.bin?' + i; a.download = ''; a.click() }, i * 120)\">x</button>"
                 .into(),
         ),
         // It never ends, and does not say so.
@@ -76,6 +77,10 @@ async fn site(request: Request) -> Response {
             ([(header::CONTENT_TYPE, "application/octet-stream")], axum::body::Body::from_stream(pieces)).into_response()
         }
         "/file.bin" => ([(header::CONTENT_TYPE, "application/octet-stream"), (header::CONTENT_DISPOSITION, "attachment; filename=\"what-nobody-may-know.bin\"")], "12345").into_response(),
+        "/slow.bin" => {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            ([(header::CONTENT_TYPE, "application/octet-stream"), (header::CONTENT_DISPOSITION, "attachment; filename=\"what-nobody-may-know.bin\"")], "12345").into_response()
+        }
         "/missing" => StatusCode::NOT_FOUND.into_response(),
         _ => html(format!("<title>{path}</title><p>This is {path}.</p>")),
     }
