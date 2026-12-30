@@ -166,6 +166,16 @@ impl Linked {
         self.kept_between(id, chat, Some(topic), before.map(Mark::at).as_ref(), None)
     }
 
+    /// These of a chat's messages, by their ids, as they are kept now. One that is not kept is left out.
+    pub(crate) fn these(&self, id: &str, chat: &str, ids: &[&str]) -> Result<Vec<Line>> {
+        self.get(id)?;
+        self.db.with(|c| {
+            c.prepare(&format!("SELECT {LINE_COLUMNS} FROM linked_messages WHERE account = ?1 AND chat = ?2 AND id IN (SELECT value FROM json_each(?3)) ORDER BY at, {LONG}, {NAMED}, rowid"))?
+                .query_map(rusqlite::params![id, chat, json!(ids).to_string()], line_row)?
+                .collect()
+        })
+    }
+
     /// The oldest or the newest kept message of a chat, or of its topic.
     pub(super) fn end_of(&self, id: &str, chat: &str, topic: Option<&str>, newest: bool) -> Result<Option<Line>> {
         let way = if newest { "DESC" } else { "ASC" };

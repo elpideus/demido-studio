@@ -37,12 +37,13 @@ import { Comments } from './comments'
 import { Composer, wordsIn } from './composer'
 import { prepare, type Pending } from './files'
 import { FindHere } from './find-here'
-import { around, filled, joined, type GapState } from './gaps'
+import { around, filled, type GapState } from './gaps'
 import { NewGroupDialog } from './groups'
 import { asks, LateBar, ScheduledList, useLate, type Scheduled } from './later'
 import type { LinkedAccount } from './linked'
 import { ChatRow, LineRow } from './list'
 import { MemberList } from './members'
+import { changedHere, linesNow } from './older'
 import { apart, lookedAt, sendOut, useUnsent, type Unsent } from './outbox'
 import { ChatFace, Picture } from './picture'
 import { ForwardDialog, NewChatDialog, PollDialog, ScheduleDialog } from './pickers'
@@ -139,8 +140,8 @@ export function Chats({ account, accounts, svc, told = null, onTold, page = null
   hereNow.current = here
   const openNow = useRef(open)
   openNow.current = open
-  // The older ones already shown stay above the newest 200.
-  const { data: read, error: unread } = useRead<Line[]>(here, () => coreGet<Line[]>(linesPath(open!, topic)).then((l) => joined(known<Line[]>(here!), l)))
+  // The older ones already shown stay above the newest 200, and are kept right too.
+  const { data: read, error: unread } = useRead<Line[]>(here, () => linesNow(here!, (more) => coreGet<Line[]>(linesPath(open!, topic, more))))
   const lines = useKept(read ?? NO_LINES, (l) => l.id)
   const place: Place = { account: account.id, chat: open ?? '', topic }
   const [q, setQ] = useState('')
@@ -221,7 +222,11 @@ export function Chats({ account, accounts, svc, told = null, onTold, page = null
   const [dropping, setDropping] = useState(false)
 
   const readChats = () => readNow(listKey)
-  const readLines = (chat: string) => refresh(`${inChat(chat)}lines/`)
+  /** Reads a chat's messages again; `of`: the ones something was done to, which may be older than the newest. */
+  const readLines = (chat: string, of: Line[] = []) => {
+    for (const l of of) changedHere(`${inChat(chat)}lines/`, { changed: l.id })
+    refresh(`${inChat(chat)}lines/`)
+  }
   const readPinned = (chat: string) => refresh(`${inChat(chat)}pinned`)
   const readScheduled = (chat: string) => refresh(`${inChat(chat)}scheduled`)
   const readStories = () => refresh(storiesKey)
@@ -283,6 +288,7 @@ export function Chats({ account, accounts, svc, told = null, onTold, page = null
     seen()
     return onCoreEvent('linked.message', (e) => {
       if (e.subject !== account.id || e.data.chat !== open) return
+      changedHere(`${inChat(open)}lines/`, e.data)
       readLines(open)
       if (e.data.mine || e.data.changed || e.data.receipt) return
       if (!atBottom.current) setBelow((n) => n + 1)
@@ -571,14 +577,14 @@ export function Chats({ account, accounts, svc, told = null, onTold, page = null
   const failed = (what: string) => (e: Error) => toast(`${what} ${e.message}`, undefined, 'task-failed')
   const react = (l: Line, emoji: string) => {
     const mine = l.reactions.find((r) => r.mine)
-    void coreSend('POST', `${msgBase(l)}/react`, { emoji: mine?.emoji === emoji ? '' : emoji }).then(() => readLines(l.chat), failed('Not sent.'))
+    void coreSend('POST', `${msgBase(l)}/react`, { emoji: mine?.emoji === emoji ? '' : emoji }).then(() => readLines(l.chat, [l]), failed('Not sent.'))
   }
-  const vote = async (l: Line, options: string[]) => { await coreSend('POST', `${msgBase(l)}/vote`, { options }); readLines(l.chat) }
-  const pin = (l: Line) => void coreSend('POST', `${msgBase(l)}/pin`, { on: !l.pinned }).then(() => { readLines(l.chat); readPinned(l.chat) }, failed(l.pinned ? 'Not unpinned.' : 'Not pinned.'))
-  const star = (l: Line) => void coreSend('POST', `${msgBase(l)}/star`, { on: !l.starred }).then(() => { readLines(l.chat); if (telegram && !l.starred) toast('Saved to your Saved Messages.') }, failed('Not done.'))
+  const vote = async (l: Line, options: string[]) => { await coreSend('POST', `${msgBase(l)}/vote`, { options }); readLines(l.chat, [l]) }
+  const pin = (l: Line) => void coreSend('POST', `${msgBase(l)}/pin`, { on: !l.pinned }).then(() => { readLines(l.chat, [l]); readPinned(l.chat) }, failed(l.pinned ? 'Not unpinned.' : 'Not pinned.'))
+  const star = (l: Line) => void coreSend('POST', `${msgBase(l)}/star`, { on: !l.starred }).then(() => { readLines(l.chat, [l]); if (telegram && !l.starred) toast('Saved to your Saved Messages.') }, failed('Not done.'))
   const forget = (l: Line) => coreSend('DELETE', `${msgBase(l)}?for_me=true`).then(() => {
     if (here) change<Line[]>(here, (all) => all?.filter((x) => x.id !== l.id || x.chat !== l.chat))
-    readLines(l.chat)
+    readLines(l.chat, [l])
   })
   const press = async (l: Line, b: BotButton) => {
     if (b.kind === 'url' && b.url) { openWeb(b.url); return }
@@ -588,7 +594,7 @@ export function Chats({ account, accounts, svc, told = null, onTold, page = null
       const a = await coreSend<{ message?: string | null; alert?: boolean; url?: string | null }>('POST', `${msgBase(l)}/press`, { data: b.data })
       if (a.url) openWeb(a.url)
       if (a.message) { if (a.alert) setAnswer(a.message); else toast(a.message) }
-      readLines(l.chat)
+      readLines(l.chat, [l])
     } catch (e) { toast(`The bot did not answer. ${(e as Error).message}`, undefined, 'task-failed') }
   }
   const setChat = (chat: Chat, change: { pinned?: boolean; archived?: boolean; muted?: boolean; marked?: boolean }) => void coreSend('PATCH', chatBase(chat.id), change).then(() => readChats(), failed('Not changed.'))
@@ -602,7 +608,7 @@ export function Chats({ account, accounts, svc, told = null, onTold, page = null
   const remove = async (of: Line[]) => {
     setDeleting(null)
     await eachOf(of, (l) => coreSend('DELETE', msgBase(l)))
-    if (of[0]) readLines(of[0].chat)
+    if (of[0]) readLines(of[0].chat, of)
   }
   const doAsked = async () => {
     if (!chat || !asking) return

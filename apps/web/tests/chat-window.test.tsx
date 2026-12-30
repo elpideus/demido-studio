@@ -246,6 +246,61 @@ describe('new messages', () => {
   })
 })
 
+describe('older messages that are shown', () => {
+  const old = (id: string, more: Partial<Line> = {}) => line(id, { at: Date.now() - 5e6 + Number(id), ...more })
+  const news = (id: string, data: object) => act(async () => { core.news.tells('linked.message', id, { chat: 'a', ...data }); await new Promise((done) => setTimeout(done, 80)); await settle(20) })
+  /** The ids asked for, by each question. */
+  const asked = () => core.all('GET', /\/chats\/a\/messages.*ids=/).map((a) => new URLSearchParams(a.path.split('?')[1]).get('ids'))
+  let kept: Line[] = []
+  beforeEach(async () => {
+    kept = [old('1', { mine: true, state: 'sent' }), old('2'), old('3')]
+    core.reply('GET', /\/chats\/a\/messages/, (_, p) => {
+      const q = new URLSearchParams(p.split('?')[1])
+      return q.has('ids') ? kept.filter((l) => q.get('ids')!.split(',').includes(l.id)) : q.has('before') ? kept : lines
+    })
+    lines = [line('11'), line('12')]
+    await show()
+    await open('a')
+    // The older page, as scrolling up brings it.
+    const thread = document.querySelector<HTMLElement>('.wa__thread')!
+    thread.scrollTop = 0
+    fireEvent.scroll(thread)
+    await settle(20)
+    expect(message('2')).not.toBeNull()
+  })
+  const me = () => String(accounts[0]!.id)
+
+  it('follow an edit and a deletion made elsewhere, and only those are read again', async () => {
+    kept[1] = { ...kept[1]!, text: 'Said otherwise', edited: true }
+    await news(me(), { changed: '2' })
+    expect(message('2').textContent).toContain('Said otherwise')
+    expect(asked()).toEqual(['2'])
+    // One of the newest needs no question of its own, and neither does a new one.
+    await news(me(), { changed: '12' })
+    await news(me(), {})
+    expect(asked()).toEqual(['2'])
+  })
+  it('show their ticks when they were read, and are gone when the chat was cleared elsewhere', async () => {
+    kept[0] = { ...kept[0]!, state: 'read' }
+    await news(me(), { receipt: 'read' })
+    expect(asked()).toEqual(['1'])
+    kept = [kept[2]!]
+    await news(me(), { changed: 'all' })
+    expect(message('1')).toBeNull()
+    expect(message('3')).not.toBeNull()
+    expect(message('12')).not.toBeNull()
+  })
+  it('are asked for again when they could not be read', async () => {
+    kept[1] = { ...kept[1]!, text: 'Said otherwise', edited: true }
+    core.reply('GET', /\/chats\/a\/messages.*ids=/, () => new Refusal(500, 'internal', 'Not now.'))
+    await news(me(), { changed: '2' })
+    expect(message('2').textContent).toContain('Said 2')
+    core.reply('GET', /\/chats\/a\/messages.*ids=/, () => [kept[1]!])
+    await news(me(), {})
+    expect(message('2').textContent).toContain('Said otherwise')
+  })
+})
+
 describe('starting something', () => {
   it('opens the chat there is with a contact, and asks for one that is not there yet', async () => {
     core.reply('GET', /\/contacts/, () => [{ id: 'known', name: 'Kenji', phone: '+15550001' }, { id: 'new', name: 'Mara', phone: '+15550002' }])

@@ -1442,7 +1442,7 @@ impl Linked {
                         self.too_early(id, &chat, msg, Heard::Pinned { chat: chat.clone(), ids: vec![msg.clone()], pinned });
                     }
                 }
-                self.events.tell("linked.message", Some(id), json!({ "chat": chat, "changed": ids.first() }));
+                self.events.tell("linked.message", Some(id), json!({ "chat": chat, "changed": if let [one] = &ids[..] { one } else { "all" } }));
             }
             Heard::Starred { chat, id: msg, starred } => {
                 let changed = self.db.with(|c| c.execute("UPDATE linked_messages SET starred = ?4 WHERE account = ?1 AND chat = ?2 AND id = ?3", rusqlite::params![id, chat, msg, starred as i64]))?;

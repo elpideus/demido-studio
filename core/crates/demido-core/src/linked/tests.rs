@@ -413,6 +413,11 @@ async fn a_discord_account_does_what_whatsapp_and_telegram_do_files_replies_reac
     assert_eq!(asked("GET", "/channels/dm-1/messages?limit=50&before=").len(), 1);
     assert!(linked.kept(&id, "dm-1", None).unwrap().iter().any(|l| l.id == "5" && l.text == "From long ago."));
 
+    // Some by their ids, as they are kept: one that is not there, or is another chat's, is left out.
+    let some = linked.these(&id, "dm-1", &["30", "nothing", "5", "20"]).unwrap();
+    assert_eq!(some.iter().map(|l| (l.id.as_str(), l.pinned, l.deleted)).collect::<Vec<_>>(), [("5", false, false), ("20", true, false), ("30", false, true)]);
+    assert!(linked.these(&id, "go", &["5", "20"]).unwrap().is_empty());
+
     // What happens on the person's other devices: changed, reacted to, deleted, read.
     linked.db.with(|c| c.execute("UPDATE linked_chats SET unread = 3 WHERE id = 'dm-1'", [])).unwrap();
     linked.typing(&id, "go", "typing").await.unwrap();

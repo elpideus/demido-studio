@@ -2520,11 +2520,17 @@ pub struct LinkedLines {
     pub before: Option<i64>,
     /// A Telegram forum's topic only, by its id (`1` is the General topic).
     pub topic: Option<String>,
+    /// Only these, by their ids with commas between, 200 at most, as they are kept now: what a window shows of older ones
+    /// and hears has changed. One that is not kept any more is left out. The service is not asked.
+    pub ids: Option<String>,
 }
 
-/// A chat's messages, the oldest first: the newest, or those before a time.
+/// A chat's messages, the oldest first: the newest, those before a time, or some by their ids.
 #[utoipa::path(get, path = "/api/v1/linked/{id}/chats/{chat}/messages", tag = "linked", params(("id" = String, Path, description = "The account's id"), ("chat" = String, Path, description = "The chat's id at the service"), LinkedLines), responses((status = 200, body = Vec<crate::linked::Line>), (status = 502, body = Problem)))]
 async fn linked_lines(State(app): State<App>, Path((id, chat)): Path<(String, String)>, Query(q): Query<LinkedLines>) -> Result<Json<Vec<crate::linked::Line>>> {
+    if let Some(ids) = &q.ids {
+        return Ok(Json(app.linked.these(&id, &chat, &ids.split(',').filter(|i| !i.is_empty()).take(200).collect::<Vec<_>>())?));
+    }
     Ok(Json(match (q.before, q.topic.as_deref()) {
         (Some(before), Some(topic)) => app.linked.topic_older(&id, &chat, topic, before).await?,
         (None, Some(topic)) => app.linked.topic_lines(&id, &chat, topic, q.fresh.unwrap_or(false)).await?,
