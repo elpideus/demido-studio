@@ -480,10 +480,49 @@ async fn a_download_does_not_fill_the_disk() {
     downloaded(&w, MINE, "one in a window of its own", |all| all.len() == 1 && all[0].state == "done").await;
     w.press(MINE, "endless").await;
     downloaded(&w, MINE, "one that comes", |all| all.len() == 2 && all[0].state == "downloading" && all[0].received > 0).await;
-    w.browser.has_free(500 * 1024 * 1024);
+    w.browser.has_free(500_000_000);
     let all = downloaded(&w, MINE, "stopped", |all| all[0].state == "stopped").await;
     assert_eq!(all[0].why.as_deref(), Some("the disk is nearly full: 500.0 MB is free"));
     assert_eq!(all[1].state, "done");
+    w.browser.end().await;
+}
+
+/// A tab that was opened for a file leaves nothing empty behind; one with a page in it stays, whatever it gives.
+#[tokio::test]
+async fn a_tab_that_only_gave_a_file_is_closed_again() {
+    let w = world!();
+    w.goes(MINE, "/long").await;
+    w.browser.open_tab(MINE, Some(&w.url("/gives"))).await.unwrap();
+    w.until(MINE, "the page with the links", |t| t.title == "Gives").await;
+    w.browser.open_tab(MINE, Some(&w.url("/keeps"))).await.unwrap();
+    let all = w.browser.tabs(MINE).await.0;
+    let gives = all.iter().find(|t| t.title == "Gives").unwrap().id.clone();
+    w.browser.activate(MINE, &gives).await;
+    let stays = async |what: &str| {
+        for _ in 0..100 {
+            let (all, front) = w.browser.tabs(MINE).await;
+            if all.len() == 3 && front.as_deref() == Some(gives.as_str()) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let (all, front) = w.browser.tabs(MINE).await;
+        panic!("{what}: {:?}, {front:?} in front", all.iter().map(|t| (&t.id, &t.title, &t.address)).collect::<Vec<_>>());
+    };
+    // Its page opens the window; then the person opens the link in a new tab. A large file still comes after it.
+    w.press(MINE, "beside").await;
+    downloaded(&w, MINE, "from a window", |all| all.len() == 1 && all[0].state == "done").await;
+    stays("a window").await;
+    w.browser.open_tab(MINE, Some(&w.url("/endless.bin"))).await.unwrap();
+    downloaded(&w, MINE, "from a new tab", |all| all.len() == 2 && all[0].received > 0).await;
+    stays("a new tab").await;
+    let had = w.browser.downloads(Some(MINE))[0].received;
+    downloaded(&w, MINE, "it still comes", |all| all[0].state == "downloading" && all[0].received > had).await;
+    // A tab that shows its page gives a file and stays.
+    w.press(MINE, "file").await;
+    downloaded(&w, MINE, "from the page", |all| all.len() == 3).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    stays("the page itself").await;
     w.browser.end().await;
 }
 
@@ -518,17 +557,14 @@ async fn what_is_done_in_private_is_not_written_down() {
     for owner in [MINE, SECRET] {
         w.goes(owner, "/gives").await;
         w.press(owner, "file").await;
-        for _ in 0..100 {
-            if w.browser.downloads(Some(owner)).iter().any(|d| d.state == "done") {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        assert_eq!(w.browser.downloads(Some(owner)).len(), 1, "it is in the list of {owner}");
+        downloaded(&w, owner, "one", |all| all.len() == 1 && all[0].state == "done").await;
+        w.press(owner, "beside").await;
+        downloaded(&w, owner, "one in a window of its own", |all| all.len() == 2 && all[0].state == "done").await;
         w.browser.clear_site(owner).await.unwrap();
     }
     let written: Vec<_> = w.events.after(0, 10_000).unwrap().into_iter().filter(|e| e.kind == "browser.page_downloaded" || e.kind == "browser.site_cleared").map(|e| (e.kind, e.subject)).collect();
-    assert_eq!(written, [("browser.page_downloaded".to_string(), Some(MINE.to_string())), ("browser.site_cleared".to_string(), None)]);
+    let mine = || ("browser.page_downloaded".to_string(), Some(MINE.to_string()));
+    assert_eq!(written, [mine(), mine(), ("browser.site_cleared".to_string(), None)]);
     w.browser.end().await;
 }
 

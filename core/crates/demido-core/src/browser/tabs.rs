@@ -285,6 +285,30 @@ impl Browser {
         self.takes_out(owner, target, true).await;
     }
 
+    /// A tab that was opened for a file is closed again once that comes, as browsers have it, and the tab it was opened
+    /// from is in front again. Not one with anything in it, nor a place's only tab.
+    pub(super) async fn close_if_it_only_gave_a_file(&self, owner: &str, target: &str) {
+        let key = self.runs_in(owner);
+        let (cdp, page, from, in_front) = {
+            let all = self.running.lock().await;
+            let Some(r) = all.get(&key).and_then(Option::as_ref) else { return };
+            let Some(place) = r.places.get(owner).filter(|p| p.tabs.len() > 1) else { return };
+            // One that is not taken in yet is looked at again when it is.
+            let (Some(at), Some(from)) = (place.tabs.iter().position(|t| t.target == target), r.record.only_gave_a_file(target)) else { return };
+            (r.cdp.clone(), place.tabs[at].session.clone(), from, place.active == at)
+        };
+        let empty = "['', 'about:blank'].includes(location.href) && !document.body?.hasChildNodes()";
+        let asked = cdp.call("Runtime.evaluate", json!({ "expression": empty, "returnByValue": true }), Some(&page));
+        let Ok(Ok(said)) = tokio::time::timeout(CLOSES_WITHIN, asked).await else { return };
+        if said.pointer("/result/value") != Some(&json!(true)) {
+            return;
+        }
+        self.close_tab(owner, target).await;
+        if in_front {
+            self.activate(owner, &from).await;
+        }
+    }
+
     /// A tab whose page closed itself, or ended.
     pub(super) async fn tab_is_gone(&self, owner: &str, target: &str) {
         self.takes_out(owner, target, false).await;

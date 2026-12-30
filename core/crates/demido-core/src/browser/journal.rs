@@ -215,6 +215,15 @@ pub(super) struct Opened {
     pub(super) context: Option<String>,
 }
 
+/// A window that shows no page yet.
+#[derive(Debug)]
+struct Empty {
+    target: String,
+    by: String,
+    /// A download began in it.
+    gave: bool,
+}
+
 /// What happened to the tabs since it was last looked at (`follow`): each thing once, however often it changed, so that
 /// a page that changes its title without end costs no more than one that does it now and then.
 #[derive(Default)]
@@ -222,6 +231,8 @@ pub(super) struct Changes {
     /// Tabs with another address or title, by their targets: the newest.
     pub(super) named: HashMap<String, (String, String)>,
     pub(super) opened: Vec<Opened>,
+    /// Windows that gave a file and show nothing.
+    pub(super) gave: Vec<String>,
     /// The targets of tabs that are there no more.
     pub(super) gone: Vec<String>,
     /// Pages that came or loaded: they are asked what they are called, and for their icon.
@@ -247,6 +258,9 @@ pub(super) struct Record {
     pub(super) owners: Mutex<HashMap<String, String>>,
     /// The page's session each frame is in.
     frames: Mutex<HashMap<String, String>>,
+    /// The windows that were opened last and show no page yet. One opened for a file never does: the file is that of the
+    /// page that opened it, and the window is closed again.
+    empties: Mutex<VecDeque<Empty>>,
     changes: Mutex<Changes>,
     /// Woken when there are changes.
     pub(super) wake: tokio::sync::Notify,
@@ -320,6 +334,35 @@ impl Record {
     /// The page a frame is in.
     pub(super) fn page_with(&self, frame: &str) -> Option<String> {
         self.frames.lock().unwrap_or_else(|e| e.into_inner()).get(frame).cloned()
+    }
+
+    fn empties(&self) -> std::sync::MutexGuard<'_, VecDeque<Empty>> {
+        self.empties.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A tab opened a window, or the person a link of it in a new tab.
+    pub(super) fn was_opened(&self, target: &str, by: &str) {
+        let mut all = self.empties();
+        all.push_back(Empty { target: target.to_string(), by: by.to_string(), gave: false });
+        while all.len() > WINDOWS_AT_ONCE {
+            all.pop_front();
+        }
+    }
+
+    /// A page came in a window: from now on, what it gives is its own.
+    pub(super) fn shows_a_page(&self, target: &str) {
+        self.empties().retain(|e| e.target != target);
+    }
+
+    /// The page that opened a window which shows nothing itself: its session, and whose it is.
+    pub(super) fn opener_of(&self, window: &str) -> Option<(String, String)> {
+        let by = self.empties().iter().find(|e| e.target == window)?.by.clone();
+        Some((self.page_of(&by)?, self.owner_of(&by)?))
+    }
+
+    /// The tab that opened a window which has given a file and shows nothing.
+    pub(super) fn only_gave_a_file(&self, window: &str) -> Option<String> {
+        self.empties().iter().find(|e| e.gave && e.target == window).map(|e| e.by.clone())
     }
 
     fn is_in(&self, frame: &str, page: &str) {
@@ -433,6 +476,9 @@ fn hear_tabs(record: &Record, page: &str, method: &str, p: &Value) {
         "Page.frameNavigated" => {
             // A frame in the page is none of the tab's.
             if record.with(page, |j| (j.own == text("/frame/id")).then(|| j.another_page(text("/frame/url").to_string()))).is_some() {
+                if !super::blank_address(text("/frame/url")) {
+                    record.shows_a_page(text("/frame/id"));
+                }
                 record.loads(page, method, p);
                 record.change(|c| {
                     c.came.insert(page.to_string());
@@ -473,6 +519,12 @@ fn hear_tabs(record: &Record, page: &str, method: &str, p: &Value) {
             if let Some(page) = record.page_of(own) {
                 record.loads(&page, method, p);
             }
+            if method == "Browser.downloadWillBegin" {
+                let gave = record.empties().iter_mut().find(|e| e.target == own).map(|e| e.gave = true).is_some();
+                if gave {
+                    record.change(|c| c.gave.push(own.to_string()));
+                }
+            }
         }
         "Page.windowOpen" => {
             if record.with(page, |j| j.opens(text("/url"))) {
@@ -504,17 +556,20 @@ fn hear_tabs(record: &Record, page: &str, method: &str, p: &Value) {
                 });
             }
         }
-        "Target.targetCreated" if text("/targetInfo/type") == "page" && !text("/targetInfo/openerId").is_empty() => record.change(|c| {
-            if c.opened.len() >= WINDOWS_AT_ONCE {
-                c.missed = true;
-                return;
-            }
-            c.opened.push(Opened {
-                target: text("/targetInfo/targetId").to_string(),
-                by: text("/targetInfo/openerId").to_string(),
-                context: p.pointer("/targetInfo/browserContextId").and_then(Value::as_str).map(str::to_string),
+        "Target.targetCreated" if text("/targetInfo/type") == "page" && !text("/targetInfo/openerId").is_empty() => {
+            record.was_opened(text("/targetInfo/targetId"), text("/targetInfo/openerId"));
+            record.change(|c| {
+                if c.opened.len() >= WINDOWS_AT_ONCE {
+                    c.missed = true;
+                    return;
+                }
+                c.opened.push(Opened {
+                    target: text("/targetInfo/targetId").to_string(),
+                    by: text("/targetInfo/openerId").to_string(),
+                    context: p.pointer("/targetInfo/browserContextId").and_then(Value::as_str).map(str::to_string),
+                });
             });
-        }),
+        }
         "Target.targetDestroyed" if record.owner_of(text("/targetId")).is_some() => record.change(|c| c.gone.push(text("/targetId").to_string())),
         cdp::ENDED => record.change(|c| c.ended = true),
         _ => {}

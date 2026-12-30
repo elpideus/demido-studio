@@ -551,6 +551,7 @@ pub struct UploadAsked {
 }
 
 #[derive(Serialize, ToSchema)]
+#[schema(as = PlaceUploaded)]
 pub struct Uploaded {
     /// None when it was skipped.
     pub entry: Option<crate::folder::Entry>,

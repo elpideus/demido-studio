@@ -1660,7 +1660,17 @@ impl Browser {
         self.place(running, &key, owner).await?;
         let r = running.as_mut().expect("a place means it runs");
         match url {
-            Some(url) => Going { page: self.tab_at(r, owner, &url).await?, url }.on_its_own(),
+            Some(url) => {
+                let front = |r: &mut Running| r.places.get_mut(owner).and_then(Place::front).map(|t| t.target.clone());
+                let from = front(r);
+                let page = self.tab_at(r, owner, &url).await?;
+                if let (Some(from), Some(new)) = (from, front(r))
+                    && from != new
+                {
+                    r.record.was_opened(&new, &from);
+                }
+                Going { page, url }.on_its_own();
+            }
             // A place just made came up with an empty tab: that is the new tab.
             None if !there && r.places.get_mut(owner).and_then(Place::front).is_some_and(|t| blank_address(&t.address)) => {}
             None => self.new_tab(r, owner, None).await?,
@@ -1714,6 +1724,7 @@ impl Browser {
             record.forget(&page, &page);
             let _ = cdp.call("Target.detachFromTarget", json!({ "sessionId": page }), None).await;
         }
+        self.close_if_it_only_gave_a_file(owner, target).await;
         self.changed(owner);
         Ok(())
     }

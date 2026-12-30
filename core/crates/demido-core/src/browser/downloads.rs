@@ -148,14 +148,15 @@ impl Downloads {
     pub(super) fn begins(self: &Arc<Self>, p: &Value, record: &Record, events: &Arc<EventLog>, cdp: &Weak<Cdp>) {
         let text = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
         let (frame, address, name) = (text("frameId"), text("url"), text("suggestedFilename"));
-        let page = record.page_with(&frame);
+        // A link that opens a window for its file: that window shows nothing, and the file is the page's with the link.
+        let (page, owner) = record.opener_of(&frame).map_or_else(|| (record.page_with(&frame), record.owner_of(&frame)), |(page, owner)| (Some(page), Some(owner)));
         let may = match &page {
             Some(page) => record.with(page, |j| j.may_download()),
             None => self.may_stray(),
         };
         let mut d = Download {
             id: text("guid"),
-            owner: record.owner_of(&frame).unwrap_or_default(),
+            owner: owner.unwrap_or_default(),
             name: if name.trim().is_empty() { "download".into() } else { name },
             address: kept_address(&address),
             state: "downloading".into(),
@@ -175,8 +176,9 @@ impl Downloads {
         }
         let before = all.iter().position(|x| x.again && x.page == d.page && x.whole.is_some() && x.whole == d.whole).filter(|_| may).map(|at| all.remove(at).id);
         Self::tell(events, &d, before.as_deref());
-        if may && !is_private(&d.owner) {
-            let _ = events.append("browser.page_downloaded", (!d.owner.is_empty()).then_some(d.owner.as_str()), json!({ "name": d.name, "address": d.address }));
+        // One that is nobody's may be Private's: nothing of it is written down.
+        if may && !d.owner.is_empty() && !is_private(&d.owner) {
+            let _ = events.append("browser.page_downloaded", Some(d.owner.as_str()), json!({ "name": d.name, "address": d.address }));
         }
         all.push(d);
         if may && !self.watched.swap(true, Ordering::SeqCst) {

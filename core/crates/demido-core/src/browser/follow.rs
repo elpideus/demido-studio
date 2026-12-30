@@ -110,6 +110,11 @@ impl Browser {
         for o in std::mem::take(&mut c.opened) {
             self.window_opened(cdp, record, o).await;
         }
+        for window in std::mem::take(&mut c.gave) {
+            if let (Some(owner), Some(me)) = (record.owner_of(&window), self.me.upgrade()) {
+                tokio::spawn(async move { me.close_if_it_only_gave_a_file(&owner, &window).await });
+            }
+        }
         for (page, wanted) in std::mem::take(&mut c.boxes) {
             let Some(owner) = record.owner_of(&page) else { continue };
             // A model's use of the page is told that nobody answered; what is only read, and what the person wants no more
@@ -324,6 +329,9 @@ impl Browser {
         }) else {
             return;
         };
+        if !blank_address(text(0)) {
+            record.shows_a_page(&target);
+        }
         let (address, title) = (text(0).to_string(), text(1).chars().take(super::journal::TITLE_AT_MOST).collect());
         record.change(|c| {
             c.named.insert(target, (address.clone(), title));
