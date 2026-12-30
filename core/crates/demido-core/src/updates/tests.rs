@@ -382,6 +382,7 @@ async fn the_version_before_comes_back_when_the_person_asks_and_what_that_loses_
     std::fs::write(new.join(&place.program), "this program").unwrap();
     std::fs::write(new.join("ui/index.html"), "this window").unwrap();
     place.put(&new, "0.0.1", VERSION, 90).unwrap();
+    let updates = installed.updates();
     updates.came_up();
     assert!(installed.events.latest(5).unwrap().iter().any(|e| e.kind == "updates.installed" && e.data["from"] == "0.0.1"));
     assert_eq!(updates.now().before, Some(Before { version: "0.0.1".into(), loses_since: None }));
@@ -412,7 +413,15 @@ async fn the_version_before_comes_back_when_the_person_asks_and_what_that_loses_
 async fn how_an_update_ended_while_no_server_ran_is_said_once() {
     let installed = Installed::new("demido-updates-told").await;
     let updates = installed.updates();
-    let last = Last { version: "9.9.9".into(), problem: Some("Version 9.9.9 did not come up, so version 0.1.0 is back.".into()), kept: None, at: 1, went_back: true, told: false };
+    let last = Last {
+        version: "9.9.9".into(),
+        folder: updates.place().unwrap().folder,
+        problem: Some("Version 9.9.9 did not come up, so version 0.1.0 is back.".into()),
+        kept: None,
+        at: 1,
+        went_back: true,
+        told: false,
+    };
     updates.place().unwrap().keep_last(Some(&last));
     for _ in 0..2 {
         updates.tidy();
@@ -420,6 +429,66 @@ async fn how_an_update_ended_while_no_server_ran_is_said_once() {
     }
     assert_eq!(installed.events.latest(10).unwrap().iter().filter(|e| e.kind == "updates.went_back").count(), 1);
     assert_eq!(updates.now().problem, last.problem);
+}
+
+/// Two servers may run from one folder, each with its own data. One that starts takes nothing away from the one that is
+/// installing, and neither puts a version in place over the other's.
+#[tokio::test]
+async fn two_servers_of_one_folder_do_not_get_in_each_others_way() {
+    let installed = Installed::new("demido-updates-two").await;
+    installed.announces("9.9.9");
+    let another = || {
+        Arc::new(
+            Updates::new(&installed.home.join("data of another"), installed.settings.clone(), installed.events.clone())
+                .for_a_test(installed.program.clone(), &key_of(&installed.pair), &installed.at)
+                .trying(|_, _| Ok(Tried { version: "9.9.9".into(), database: crate::db::known() })),
+        )
+    };
+    let (second, starts) = (another(), another());
+    second.check().await.unwrap();
+    let here = Here { answering: true.into(), ..Here::default() };
+    let first = installed.updates();
+    first.check().await.unwrap();
+    let staged = installed.program.with_file_name(".demido-update");
+    let (done, ()) = tokio::join!(first.install(&here, false), async {
+        until_it_waits(&first).await;
+        starts.tidy();
+        assert!(staged.exists(), "what is being installed is not what an install left behind");
+        let refused = second.install(&NoServer, true).await.unwrap_err().to_string();
+        assert!(refused.contains("the same folder") && staged.exists(), "{refused}");
+        here.answering.store(false, Ordering::SeqCst);
+    });
+    assert_eq!(done.unwrap(), "9.9.9");
+    assert_eq!(installed.there().0, "the program, new");
+    // The first was started again since. What the second would keep as the version before is the new one.
+    drop(first);
+    let refused = second.install(&NoServer, true).await.unwrap_err().to_string();
+    assert!(refused.contains("start Demido again") && second.now().why_not.is_some_and(|why| why == refused), "{refused}");
+    let before = std::fs::read_to_string(installed.program.with_file_name(".demido-before").join(installed.program.file_name().unwrap())).unwrap();
+    assert_eq!(before, "the program, as it was");
+    // What an install that was cut short left behind is still taken away.
+    std::fs::create_dir_all(&staged).unwrap();
+    starts.tidy();
+    assert!(!staged.exists());
+}
+
+/// How an update ended is said by the Demido it was for, and one in another folder with the same data neither says it nor
+/// takes it away.
+#[tokio::test]
+async fn how_an_update_ended_is_the_affair_of_the_folder_it_was_for() {
+    let installed = Installed::new("demido-updates-whose").await;
+    installed.announces("9.9.9");
+    let updates = installed.updates().trying(|_, _| Err(Error::Other("a library it needs is not here.".into())));
+    updates.check().await.unwrap();
+    updates.install(&NoServer, false).await.unwrap_err();
+    assert!(installed.updates().now().problem.is_some());
+    let program = installed.home.join("another").join(installed.program.file_name().unwrap());
+    std::fs::create_dir_all(program.parent().unwrap()).unwrap();
+    std::fs::write(&program, "another program").unwrap();
+    let other = Place::new(&program, &installed.home.join("data")).unwrap();
+    assert_eq!(other.last(), None);
+    other.came_up();
+    assert!(installed.updates().now().problem.is_some_and(|p| p.contains("a library it needs")));
 }
 
 #[cfg(unix)]

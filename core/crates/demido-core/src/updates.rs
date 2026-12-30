@@ -329,6 +329,15 @@ pub struct Updates {
     home: PathBuf,
     asks: Asks,
     state: Mutex<State>,
+    /// The program as it was when this Demido started, by when it was changed and its size.
+    as_started: Option<(std::time::SystemTime, u64)>,
+    /// The folder, held once a new version is in it, until this process has ended.
+    held: Mutex<Option<std::fs::File>>,
+}
+
+fn stamp(program: &Path) -> Option<(std::time::SystemTime, u64)> {
+    let there = std::fs::metadata(program).ok()?;
+    Some((there.modified().ok()?, there.len()))
 }
 
 impl Updates {
@@ -355,10 +364,12 @@ impl Updates {
             key: key.filter(|k| !k.trim().is_empty()),
             releases,
             api,
+            as_started: stamp(&program),
             program,
             home: home.to_path_buf(),
             asks: Arc::new(|program, copy| Box::pin(ask_to_try(program, copy))),
             state: Mutex::default(),
+            held: Mutex::default(),
         }
     }
 
@@ -366,6 +377,7 @@ impl Updates {
     #[cfg(test)]
     pub(crate) fn for_a_test(mut self, program: PathBuf, key: &str, at: &str) -> Self {
         (self.program, self.key, self.releases, self.api) = (program, Some(key.to_string()), format!("{at}/releases"), format!("{at}/api/releases"));
+        self.as_started = stamp(&self.program);
         self
     }
 
@@ -414,6 +426,11 @@ impl Updates {
         let app = folder.join(if cfg!(windows) { "demido-desktop.exe" } else { "demido-desktop" });
         if app.is_file() || folder.join(OF_THE_APP).is_file() || !folder.join("ui").join("index.html").is_file() {
             return ("desktop", Some("The desktop app updates Demido, with itself: from its tray.".into()));
+        }
+        // Another Demido that runs from here put a new version in place, or a person did: what is there is not this one any
+        // more, and would be kept as the version before.
+        if self.state().installing.is_none() && self.as_started.is_some() && stamp(&self.program) != self.as_started {
+            return ("itself", Some("Another version is in this one's place already: start Demido again to use it.".into()));
         }
         // It can only replace what it may write.
         let probe = folder.join(format!(".demido-may-write-{}", std::process::id()));
@@ -571,6 +588,7 @@ impl Updates {
     pub async fn install(&self, server: &dyn Server, now: bool) -> Result<String> {
         self.can_install()?;
         let place = self.place()?;
+        let alone = Self::alone(&place)?;
         let offer = {
             let mut s = self.state();
             if s.installing.is_some() {
@@ -586,14 +604,25 @@ impl Updates {
         let mut s = self.state();
         match &done {
             // The rest is said by the new version: `came_up`, or the one before, back in its place.
-            Ok(()) => s.offered = None,
+            Ok(()) => {
+                s.offered = None;
+                *self.held.lock().unwrap_or_else(|e| e.into_inner()) = Some(alone);
+            }
             Err(NotInstalled { why, now, lasting }) => {
                 let _ = std::fs::remove_dir_all(place.folder.join(STAGED));
                 let problem = format!("Version {} was not installed: {} {now}", offer.version, sentence(why));
                 s.installing = None;
                 let _ = self.events.append("updates.install_failed", None, json!({ "version": offer.version, "problem": why.to_string() }));
                 if *lasting {
-                    place.keep_last(Some(&Last { version: offer.version.clone(), problem: Some(problem.clone()), kept: None, at: crate::now_ms(), went_back: false, told: true }));
+                    place.keep_last(Some(&Last {
+                        version: offer.version.clone(),
+                        folder: place.folder.clone(),
+                        problem: Some(problem.clone()),
+                        kept: None,
+                        at: crate::now_ms(),
+                        went_back: false,
+                        told: true,
+                    }));
                 }
                 s.problem = Some(problem);
             }
@@ -601,6 +630,11 @@ impl Updates {
         drop(s);
         self.events.tell("updates.changed", None, json!({}));
         done.map(|()| offer.version).map_err(|e| e.why)
+    }
+
+    /// The folder Demido runs from, for this one alone.
+    fn alone(place: &Place) -> Result<std::fs::File> {
+        place.alone()?.ok_or_else(|| Error::Invalid("Another Demido that runs from the same folder is changing its version now: try again when it is done.".into()))
     }
 
     async fn install_offer(&self, offer: &Offer, place: &Place, server: &dyn Server) -> std::result::Result<(), NotInstalled> {
@@ -635,6 +669,7 @@ impl Updates {
     pub async fn go_back(&self, server: &dyn Server, now: bool) -> Result<String> {
         let to = self.can_go_back()?;
         let place = self.place()?;
+        let alone = Self::alone(&place)?;
         let kept = place.before().ok_or_else(|| Error::Invalid("The version before is not kept any more.".into()))?;
         {
             let mut s = self.state();
@@ -649,6 +684,9 @@ impl Updates {
             Ok(()) => self.start_again(&to, server, Why::Back).await.inspect_err(|_| place.stay()),
             Err(e) => Err(e),
         };
+        if done.is_ok() {
+            *self.held.lock().unwrap_or_else(|e| e.into_inner()) = Some(alone);
+        }
         if let Err(e) = &done {
             server.open_again();
             let mut s = self.state();
@@ -892,12 +930,21 @@ impl Updates {
         now.auto && now.how == "itself" && now.why_not.is_none() && now.installing.is_none() && now.offered.is_some_and(|o| o.installable && left.as_ref() != Some(&o.version))
     }
 
-    /// Takes away what an install that did not end left behind: called when the server starts.
+    /// Takes away what an install that did not end left behind: called when the server starts. Not what another Demido that
+    /// runs from the same folder is installing now.
     pub fn tidy(&self) {
-        if let Some(folder) = self.folder() {
-            let _ = std::fs::remove_dir_all(folder.join(STAGED));
+        let left: Vec<PathBuf> = self.folder().map(|f| f.join(STAGED)).into_iter().chain([self.downloads()]).filter(|p| p.exists()).collect();
+        if left.is_empty() {
+            return;
         }
-        let _ = std::fs::remove_dir_all(self.downloads());
+        // Kept until all is gone, so that no install begins meanwhile.
+        let alone = self.place().ok().map(|place| place.alone());
+        if matches!(alone, Some(Ok(None))) {
+            return;
+        }
+        for path in left {
+            let _ = std::fs::remove_dir_all(path);
+        }
     }
 
     /// Asks this server whether it answers, as anyone would, until it does: then this version stays (F42).

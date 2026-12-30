@@ -11,6 +11,7 @@
 //!
 //! Each step may be done twice: one that was cut short is done again at the next start.
 
+use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -26,6 +27,8 @@ const HOW_BACK: &str = "back.json";
 /// In Demido's data folder, under `updates`: the change under way, and how the last one ended when it went wrong.
 const NOTE: &str = "change.json";
 const LAST: &str = "last.json";
+/// Held by the Demido that changes the version in the folder it runs from: two may run from one, each with its own data.
+const LOCK: &str = ".demido-update.lock";
 /// How often a new version may start without coming up. Twice: a power cut in its first seconds is not its fault.
 const MOST_STARTS: u32 = 2;
 
@@ -64,6 +67,9 @@ pub struct Note {
 pub struct Last {
     /// The version that is not used: it is not installed by itself again.
     pub version: String,
+    /// The folder it was to be put in, as in `Note`. Not said by a Demido before this one.
+    #[serde(default)]
+    pub folder: PathBuf,
     /// What went wrong, for the person. `None`: they went back themselves.
     pub problem: Option<String>,
     /// Where the database as the newer version left it is kept, when the version before could not read it.
@@ -131,17 +137,32 @@ impl Place {
     }
 
     pub fn last(&self) -> Option<Last> {
-        files::read_json(&self.notes.join(LAST)).ok().flatten()
+        files::read_json::<Last>(&self.notes.join(LAST)).ok().flatten().filter(|l| l.folder == self.folder || l.folder.as_os_str().is_empty())
     }
 
     pub(super) fn keep_last(&self, last: Option<&Last>) {
         let at = self.notes.join(LAST);
         let kept = match last {
+            // What is kept there of a Demido in another folder is not this one's to take away.
+            None if at.exists() && self.last().is_none() => Ok(()),
             None => std::fs::remove_file(&at).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }),
             Some(last) => std::fs::create_dir_all(&self.notes).and_then(|()| files::write(&at, serde_json::to_string_pretty(last).unwrap_or_default())),
         };
         if let Err(e) = kept {
             tracing::warn!("How the last update ended could not be written down: {e}");
+        }
+    }
+
+    /// Has this folder to itself for as long as what is given back is kept, or the process runs. `None`: another Demido
+    /// has it now.
+    pub(super) fn alone(&self) -> std::io::Result<Option<File>> {
+        let lock = File::options().create(true).truncate(false).write(true).open(self.folder.join(LOCK))?;
+        match lock.try_lock() {
+            Ok(()) => Ok(Some(lock)),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            // A disk that knows no locks: as it was before there was one.
+            Err(TryLockError::Error(e)) if e.kind() == std::io::ErrorKind::Unsupported => Ok(Some(lock)),
+            Err(TryLockError::Error(e)) => Err(e),
         }
     }
 
@@ -257,7 +278,7 @@ impl Place {
         self.files_back(&note)?;
         let kept = note.kept.as_ref().map(|k| format!(" What the newer one wrote is kept in {}.", k.display())).unwrap_or_default();
         let problem = note.why.as_ref().map(|why| format!("Version {} did not come up, so version {} is back, with its database.{kept} {why}", note.to, note.from));
-        self.keep_last(Some(&Last { version: note.to.clone(), problem, kept: note.kept, at: now_ms(), went_back: true, told: false }));
+        self.keep_last(Some(&Last { version: note.to.clone(), folder: self.folder.clone(), problem, kept: note.kept, at: now_ms(), went_back: true, told: false }));
         let _ = std::fs::remove_dir_all(self.folder.join(BEFORE));
         self.forget();
         Ok(())
@@ -277,7 +298,7 @@ impl Place {
             } else {
                 self.undo(&note)?;
                 let problem = format!("Version {} was not installed: it was interrupted while its files were put in place. Nothing was replaced.", note.to);
-                self.keep_last(Some(&Last { version: note.to, problem: Some(problem), kept: None, at: now_ms(), went_back: false, told: false }));
+                self.keep_last(Some(&Last { version: note.to, folder: self.folder.clone(), problem: Some(problem), kept: None, at: now_ms(), went_back: false, told: false }));
             }
             return Ok(AtStart::Usual);
         }
@@ -305,7 +326,7 @@ impl Place {
             let why = note.why.map(|why| format!(" {why}")).unwrap_or_default();
             let problem = format!("Version {} could not come back: there is no whole copy of the database that it can read. Version {} goes on.{why}", note.from, note.to);
             self.forget();
-            self.keep_last(Some(&Last { version: note.to, problem: Some(problem), kept: None, at: now_ms(), went_back: false, told: false }));
+            self.keep_last(Some(&Last { version: note.to, folder: self.folder.clone(), problem: Some(problem), kept: None, at: now_ms(), went_back: false, told: false }));
             return Ok(AtStart::Usual);
         }
         self.go_back(&note)?;
