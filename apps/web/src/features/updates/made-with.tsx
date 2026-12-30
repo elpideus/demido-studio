@@ -15,6 +15,21 @@ const read = () => (kept ??= fetch('./notices.json').then((r) => (r.ok && r.head
 /** For a test: the next look reads them again. */
 export const forget = () => { kept = null }
 
+/** A licence's text for a window of any width: its lines were broken for a page of 72 letters. A line that was full goes on
+    with the next, unless that one begins something: an item, a heading, another's copyright. */
+export function flowing(text: string): string {
+  const out: string[] = []
+  let full = false
+  for (const line of text.split('\n')) {
+    const t = line.trim()
+    const begins = !t || /^([-*•·>#=+|]|\d+(\.\d+)*[.):]|\(?[a-z0-9]{1,3}[.)]\s|copyright\b|\(c\)|©|https?:)/i.test(t) || /^[A-Z][A-Z0-9 ,.&/-]{6,40}$/.test(t)
+    if (full && !begins) out[out.length - 1] += ` ${t}`
+    else out.push(t)
+    full = t.length >= 45
+  }
+  return out.join('\n')
+}
+
 const keyOf = (p: Part) => `${p.name} ${p.version}`
 /** The part an address names: "/updates/made-with/react%2019.3.1". */
 const addressOf = (p: Part) => `/updates/made-with/${encodeURIComponent(keyOf(p))}`
@@ -30,8 +45,9 @@ export function MadeWith({ part }: { part: string }) {
     const words = wanted.split(/\s+/).filter(Boolean)
     return all?.parts.filter((p) => { const said = `${p.name} ${p.version} ${p.licence} ${p.in.join(' ')}`.toLowerCase(); return words.every((w) => said.includes(w)) }) ?? []
   }, [all, wanted])
-  if (none) return <Main title="Made with"><div className="app-page"><div className="app-page__inner app-page__inner--narrow"><Signal level="note">A release of Demido carries the licences of the parts it is made with, here. This one was built without them: <code>node scripts/notices.mjs</code> gathers them.</Signal></div></div></Main>
   const now = all?.parts.find((p) => keyOf(p) === part) ?? all?.parts[0]
+  const shown = useMemo(() => now?.texts.map((t) => flowing(all!.texts[t]!)), [now]) // eslint-disable-line react-hooks/exhaustive-deps
+  if (none) return <Main title="Made with"><div className="app-page"><div className="app-page__inner app-page__inner--narrow"><Signal level="note">A release of Demido carries the licences of the parts it is made with, here. This one was built without them: <code>node scripts/notices.mjs</code> gathers them.</Signal></div></div></Main>
   return (
     <>
       <Mid label="Parts" find={<Find value={q} onChange={setQ} label="Search the parts" placeholder="A name or a licence" />}>
@@ -52,7 +68,7 @@ export function MadeWith({ part }: { part: string }) {
               <Fact name="Licence">{now.licence}</Fact>
               {now.in.length > 0 && <Fact name="Used in">{said(now.in)}</Fact>}
             </FactList>
-            {now.texts.map((t) => <pre key={t} className="upd-licence" tabIndex={0} aria-label={`A licence of ${now.name}`}>{all.texts[t]}</pre>)}
+            {shown?.map((text, i) => <div key={now.texts[i]} className="upd-licence">{text}</div>)}
           </div></div>
         )}
       </Main>

@@ -15,6 +15,5 @@
   .upd-notes { min-width: 0; overflow-wrap: anywhere; }
   .upd-note { margin: 0; color: var(--d-color-text-secondary); text-wrap: pretty; }
   .upd-value { color: var(--d-color-text-secondary); }
-  .upd-licence { margin: 0; padding: var(--d-space-16); overflow-x: auto; border-radius: var(--d-radius-md); background: var(--d-color-bg-sunken); color: var(--d-color-text-secondary); font: var(--d-type-caption-size)/1.6 var(--d-font-family-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
-  .upd-licence:focus-visible { outline: var(--d-stroke-focus, 2px) solid var(--d-color-accent-base); outline-offset: 2px; }
+  .upd-licence { padding-block-start: var(--d-space-16); border-block-start: var(--d-stroke-hairline) solid var(--d-color-border-hairline); color: var(--d-color-text-secondary); white-space: pre-wrap; overflow-wrap: anywhere; }
 }

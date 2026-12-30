@@ -57,10 +57,15 @@ describe('the screen', () => {
       await act(async () => { fireEvent.change(screen.getByRole('searchbox', { name: 'Search the parts' }), { target: { value: 'mit window' } }) }); await settle(20)
       expect(screen.queryByText('brotli')).toBeNull()
       await press(screen.getByText('ONNX Runtime'))
-      expect([screen.queryByText('The GPL.'), screen.getByText('The MIT licence.').tagName, screen.getByText('The BSD licence.').tagName]).toEqual([null, 'PRE', 'PRE'])
+      expect([screen.queryByText('The GPL.'), Boolean(screen.getByText('The MIT licence.')), Boolean(screen.getByText('The BSD licence.'))]).toEqual([null, true, true])
       expect(screen.getByText('The core and the window')).toBeTruthy()
       expect(screen.getByRole('link', { name: 'Its page' }).getAttribute('href')).toBe('https://example.test/ONNX Runtime')
     } finally { vi.unstubAllGlobals() }
+  })
+  it('lets the paragraphs of a licence flow, and keeps what begins on a line of its own there', async () => {
+    const { flowing } = await import('@/features/updates/made-with')
+    expect(flowing('                    THE LICENSE\n                  Version 3, 2007\n\n  Permission is hereby granted, free of charge, to any person\nobtaining a copy of this software.\n\nCopyright (c) 2014 The people who made it, and all others\nCopyright (c) 2020 Ada\n   (a) You must give any other recipients of the Work or\n       Derivative Works a copy; and\n   (b) You must say so.'))
+      .toBe('THE LICENSE\nVersion 3, 2007\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of this software.\n\nCopyright (c) 2014 The people who made it, and all others\nCopyright (c) 2020 Ada\n(a) You must give any other recipients of the Work or Derivative Works a copy; and\n(b) You must say so.')
   })
   it('says how to gather the licences where the window was built without them', async () => {
     const real = globalThis.fetch
