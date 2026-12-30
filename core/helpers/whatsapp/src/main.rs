@@ -327,18 +327,6 @@ pub(crate) async fn channels(client: &Client) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_mute_is_said_in_milliseconds_and_for_ever_as_such() {
-        assert_eq!(muted_until(None), 0);
-        assert_eq!(muted_until(Some(1_800_000_000)), 1_800_000_000_000);
-        assert_eq!(muted_until(Some(u64::MAX)), -1, "WhatsApp's -1, in a number without a sign");
-    }
-}
-
 #[tokio::main]
 async fn main() {
     let _ = log::set_logger(&Log).map(|()| log::set_max_level(log::LevelFilter::Info));
@@ -422,4 +410,16 @@ async fn main() {
     }
     // Now, also while the core holds the standard input open: the read that waits on it would keep the program going.
     std::process::exit(0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mute_is_said_in_milliseconds_and_for_ever_as_such() {
+        assert_eq!(muted_until(None), 0);
+        assert_eq!(muted_until(Some(1_800_000_000)), 1_800_000_000_000);
+        assert_eq!(muted_until(Some(u64::MAX)), -1, "WhatsApp's -1, in a number without a sign");
+    }
 }

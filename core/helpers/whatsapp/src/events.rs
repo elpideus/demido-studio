@@ -338,10 +338,10 @@ async fn group(client: &Client, id: &Jid) {
     let mut chat = json!({ "event": "chat", "id": id.to_string(), "name": meta.subject, "kind": kind, "about": meta.description, "lasting": lasting(&meta) });
     chat["extra"] = json!({ "community": meta.parent_group_jid.as_ref().map(|p| p.to_string()), "announcements": meta.is_default_sub_group, "general": meta.is_general_chat });
     rules(&meta, &mut chat["extra"]);
-    if let Some(parent) = &meta.parent_group_jid {
-        if let Ok(p) = client.groups().fetch_metadata(parent).await {
-            chat["place"] = json!(p.subject);
-        }
+    if let Some(parent) = &meta.parent_group_jid
+        && let Ok(p) = client.groups().fetch_metadata(parent).await
+    {
+        chat["place"] = json!(p.subject);
     }
     say(chat);
 }
