@@ -790,6 +790,7 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE market_alerts ADD COLUMN last_value REAL;      -- what was compared at the last check
      ALTER TABLE market_alerts ADD COLUMN seen_t INTEGER;       -- the last candle looked at
      ALTER TABLE market_alerts ADD COLUMN scaled_at INTEGER;    -- its price is of the shares of then; NULL: of when it was made
+     ALTER TABLE market_alerts ADD COLUMN edit INTEGER NOT NULL DEFAULT 1;      -- how often it was written: a check writes over no change made while it looked
      CREATE TABLE market_lists (
         source   TEXT PRIMARY KEY,         -- kraken, coinbase, frankfurter
         body     TEXT NOT NULL,            -- JSON: its symbols, as Demido keeps them

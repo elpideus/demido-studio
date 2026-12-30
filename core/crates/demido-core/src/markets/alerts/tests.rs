@@ -302,3 +302,31 @@ async fn a_fall_like_a_split_that_was_none_is_told_once_that_is_known() {
     w.look(600_000).await;
     assert_eq!(w.alert(&more.id).state, "fired");
 }
+
+/// A look takes as long as a feed takes to answer. What the person does meanwhile holds: an alert deleted then is not back
+/// afterwards, one turned off or put on another level stays so, and nothing is told of what it was.
+#[tokio::test]
+async fn what_the_person_changes_while_an_alert_is_looked_at_holds() {
+    let w = world().await;
+    let new = |price| NewAlert { symbol: "BTC/USD".into(), price, direction: "up".into(), ..NewAlert::default() };
+    let mut set = Vec::new();
+    for price in [100.0, 101.0, 102.0, 103.0] {
+        set.push(w.m.add_alert(&new(price)).await.unwrap());
+    }
+    let met = || Outcome { fire: Some("It crossed.".into()), now: 110.0 };
+    remove(&w.m.db, &set[0].id).unwrap();
+    w.m.change_alert(&set[1].id, &AlertChange { state: Some("off".into()), ..AlertChange::default() }).unwrap();
+    w.m.change_alert(&set[2].id, &AlertChange { price: Some(200.0), ..AlertChange::default() }).unwrap();
+    for a in &set {
+        w.m.settle(Alert { last_price: Some(110.0), ..a.clone() }, met(), crate::now_ms(), &w.events).unwrap();
+    }
+    assert_eq!(w.told(), ["It crossed."], "only the one nobody touched");
+    let now: HashMap<String, Alert> = all(&w.m.db).unwrap().into_iter().map(|a| (a.id.clone(), a)).collect();
+    assert_eq!(now.len(), 3);
+    assert_eq!(now[&set[1].id].state, "off");
+    assert_eq!((now[&set[2].id].price, now[&set[2].id].last_price, now[&set[2].id].state.as_str()), (200.0, None, "on"));
+    assert_eq!((now[&set[3].id].state.as_str(), now[&set[3].id].fired), ("fired", 1));
+    // And a change is made to what the check wrote.
+    let a = w.m.change_alert(&set[3].id, &AlertChange { message: Some("Look".into()), ..AlertChange::default() }).unwrap();
+    assert_eq!((a.state.as_str(), a.fired, a.message.as_str()), ("fired", 1, "Look"));
+}

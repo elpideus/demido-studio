@@ -118,6 +118,9 @@ pub struct Alert {
     /// The shares its price is of are those of this moment.
     #[serde(skip)]
     scaled_at: i64,
+    /// How often it was written: what was read before another change is not written over that.
+    #[serde(skip)]
+    edit: i64,
 }
 
 /// An alert as the person sets it.
@@ -182,10 +185,11 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Alert> {
         last_value: r.get(16)?,
         seen_t: r.get(17)?,
         scaled_at: r.get::<_, Option<i64>>(18)?.unwrap_or(created_at),
+        edit: r.get(19)?,
     })
 }
 
-const COLUMNS: &str = "id, symbol, price, direction, every_time, message, state, last_price, checked_at, fired_at, fired, created_at, kind, about, ends_at, note, last_value, seen_t, scaled_at";
+const COLUMNS: &str = "id, symbol, price, direction, every_time, message, state, last_price, checked_at, fired_at, fired, created_at, kind, about, ends_at, note, last_value, seen_t, scaled_at, edit";
 
 /// Every alert, the newest first.
 pub fn all(db: &crate::db::Db) -> Result<Vec<Alert>> {
@@ -196,12 +200,19 @@ fn one(db: &crate::db::Db, id: &str) -> Result<Alert> {
     all(db)?.into_iter().find(|a| a.id == id).ok_or_else(|| Error::NotFound("No such alert.".into()))
 }
 
-/// Writes an alert as it is, new or not.
-fn save(db: &crate::db::Db, a: &Alert) -> Result<()> {
+/// Writes an alert as it is: a new one (`edit` 0), or in place of the one that was read. `false`: it was changed or deleted
+/// since then, and nothing was written. Looking at an alert may take as long as a feed takes to answer, and what the person
+/// did meanwhile holds.
+fn save(db: &crate::db::Db, a: &mut Alert) -> Result<bool> {
     let about = serde_json::to_string(&a.about).map_err(|e| Error::Other(e.to_string()))?;
-    db.with(|c| {
+    let wrote = db.with(|c| {
         c.execute(
-            &format!("INSERT OR REPLACE INTO market_alerts ({COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)"),
+            &format!(
+                "INSERT INTO market_alerts ({COLUMNS}) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20 + 1
+                 WHERE ?20 = 0 OR EXISTS (SELECT 1 FROM market_alerts WHERE id = ?1)
+                 ON CONFLICT (id) DO UPDATE SET price = ?3, direction = ?4, every_time = ?5, message = ?6, state = ?7, last_price = ?8, checked_at = ?9, fired_at = ?10,
+                    fired = ?11, about = ?14, ends_at = ?15, note = ?16, last_value = ?17, seen_t = ?18, scaled_at = ?19, edit = ?20 + 1 WHERE edit = ?20"
+            ),
             rusqlite::params![
                 a.id,
                 a.symbol,
@@ -221,11 +232,13 @@ fn save(db: &crate::db::Db, a: &Alert) -> Result<()> {
                 a.note,
                 a.last_value,
                 a.seen_t,
-                a.scaled_at
+                a.scaled_at,
+                a.edit
             ],
         )
     })?;
-    Ok(())
+    a.edit += wrote as i64;
+    Ok(wrote > 0)
 }
 
 pub fn remove(db: &crate::db::Db, id: &str) -> Result<()> {
@@ -343,7 +356,7 @@ impl Markets {
     pub async fn add_alert(&self, new: &NewAlert) -> Result<Alert> {
         let entry = self.entry_or_ask(&new.symbol).await?;
         let now = crate::now_ms();
-        let a = Alert {
+        let mut a = Alert {
             id: uuid::Uuid::new_v4().simple().to_string()[..10].to_string(),
             symbol: entry.symbol.id.clone(),
             kind: new.kind.clone().unwrap_or_else(|| "price".into()),
@@ -363,6 +376,7 @@ impl Markets {
             created_at: now,
             seen_t: None,
             scaled_at: now,
+            edit: 0,
         };
         self.fits(&a)?;
         if a.ends_at.is_some_and(|t| t <= now) {
@@ -371,14 +385,22 @@ impl Markets {
         if all(&self.db)?.iter().filter(|a| a.state == "on").count() >= MOST {
             return Err(Error::Invalid(format!("At most {MOST} alerts can be on at once.")));
         }
-        save(&self.db, &a)?;
+        save(&self.db, &mut a)?;
         self.live.alerted.notify_one();
         Ok(a)
     }
 
     /// Changes an alert. Turned on again, or on another level, it starts from what there is at its next check.
     pub fn change_alert(&self, id: &str, ch: &AlertChange) -> Result<Alert> {
-        let mut a = one(&self.db, id)?;
+        loop {
+            // A check wrote down what it saw between the reading and the writing: the change is made to that.
+            if let Some(a) = self.changed_alert(one(&self.db, id)?, ch)? {
+                return Ok(a);
+            }
+        }
+    }
+
+    fn changed_alert(&self, mut a: Alert, ch: &AlertChange) -> Result<Option<Alert>> {
         let now = crate::now_ms();
         let mut anew = false;
         if let Some(p) = ch.price {
@@ -416,9 +438,11 @@ impl Markets {
             (a.last_price, a.last_value, a.checked_at, a.seen_t, a.note, a.scaled_at) = (None, None, None, None, None, now);
         }
         self.fits(&a)?;
-        save(&self.db, &a)?;
+        if !save(&self.db, &mut a)? {
+            return Ok(None);
+        }
         self.live.alerted.notify_one();
-        Ok(a)
+        Ok(Some(a))
     }
 
     /// Whether what an alert says makes sense, and is about something there is.
@@ -726,8 +750,11 @@ impl Markets {
                 a.state = "fired".into();
             }
         }
-        if let Err(e) = save(&self.db, &a) {
-            return Err(Error::Other(format!("The alert for {} could not be saved, so it is looked at again: {e}", a.symbol)));
+        match save(&self.db, &mut a) {
+            Ok(true) => {}
+            // Changed, turned off or deleted while it was looked at: what was seen was of another alert than there is now.
+            Ok(false) => return Ok(()),
+            Err(e) => return Err(Error::Other(format!("The alert for {} could not be saved, so it is looked at again: {e}", a.symbol))),
         }
         if let Some(said) = fire {
             let said = if a.message.is_empty() { said } else { format!("{said} {}", a.message) };
