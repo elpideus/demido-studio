@@ -34,6 +34,7 @@
 pub mod adapt;
 pub mod api;
 pub mod apps;
+pub mod aside;
 pub mod auth;
 pub mod beneath;
 pub mod bots;

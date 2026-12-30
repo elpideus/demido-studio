@@ -768,6 +768,19 @@ const MIGRATIONS: &[&str] = &[
      ALTER TABLE characters ADD COLUMN greeting TEXT NOT NULL DEFAULT '';
      ALTER TABLE characters ADD COLUMN starters TEXT NOT NULL DEFAULT '[]';     -- JSON: what a session can begin with
      ALTER TABLE characters ADD COLUMN tools TEXT;         -- JSON: the kinds of tools it may use; NULL: all the settings allow",
+    // 46: what belongs to a session is found by it (P9): without these, each task deleted with a session read the whole table
+    // for tasks under it, and everything else waited. The two short ones are for the start, which closes what was still open.
+    "CREATE INDEX tasks_of_session ON tasks (session_id);
+     CREATE INDEX tasks_under ON tasks (parent_id);
+     CREATE INDEX changes_of_session ON changes (session_id);
+     CREATE INDEX summaries_of_session ON summaries (session_id);
+     CREATE INDEX schedules_of_session ON schedules (session_id);
+     CREATE INDEX sessions_of_group ON sessions (group_id);
+     CREATE INDEX sessions_of_character ON sessions (character_id);
+     CREATE INDEX sessions_in_folder ON sessions (folder) WHERE folder IS NOT NULL;
+     CREATE INDEX email_drafts_of_account ON email_drafts (account);
+     CREATE INDEX messages_answering ON messages (id) WHERE state = 'answering';
+     CREATE INDEX tasks_running ON tasks (id) WHERE state = 'running';",
 ];
 
 pub struct Db {
@@ -1222,6 +1235,25 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    /// Whoever deletes a row makes SQLite look for all that hangs on it. Without an index it reads the whole table, once for
+    /// each row deleted, on the one connection everybody uses.
+    #[test]
+    fn whatever_hangs_on_another_table_is_found_by_an_index() {
+        let bare: Vec<String> = Db::memory()
+            .unwrap()
+            .with(|c| {
+                c.prepare(
+                    "SELECT m.name || '.' || f.\"from\" FROM sqlite_master m, pragma_foreign_key_list(m.name) f
+                     WHERE m.type = 'table' AND f.seq = 0 AND NOT EXISTS (
+                        SELECT 1 FROM pragma_index_list(m.name) i, pragma_index_info(i.name) c WHERE i.partial = 0 AND c.seqno = 0 AND c.name = f.\"from\")",
+                )?
+                .query_map([], |r| r.get(0))?
+                .collect()
+            })
+            .unwrap();
+        assert!(bare.is_empty(), "no index on {}", bare.join(", "));
     }
 
     /// Mail an earlier Demido kept: the list stays as it was until the server is asked, and only what it could not read

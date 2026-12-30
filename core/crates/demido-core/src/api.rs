@@ -3949,12 +3949,17 @@ async fn session_answer_now(State(app): State<App>, Path(id): Path<String>) -> R
 /// Deletes a session and everything said in it. An answer being written in it is stopped.
 #[utoipa::path(delete, path = "/api/v1/sessions/{id}", tag = "sessions", params(("id" = String, Path, description = "The session's id")), responses((status = 200, body = Session), (status = 404, body = Problem)))]
 async fn session_delete(State(app): State<App>, Path(id): Path<String>) -> Result<Json<Session>> {
-    let gone = app.chat.delete(&id)?;
-    // The files deleted from its folder, kept to be put back, go with it; so do its page in the browser and its pictures.
-    let _ = std::fs::remove_dir_all(app.deleted_in.join(&gone.id));
+    let (chat, deleted_in) = (app.chat.clone(), app.deleted_in.clone());
+    let gone = crate::aside::aside(move || {
+        let gone = chat.delete(&id)?;
+        // The files deleted from its folder, kept to be put back, go with it, and the pictures given with its messages (L27).
+        let _ = std::fs::remove_dir_all(deleted_in.join(&gone.id));
+        chat.forget_pictures(&gone.id);
+        Ok(gone)
+    })
+    .await?;
+    // So does its page in the browser.
     app.browser.forget(&gone.id).await;
-    // And the pictures given with its messages (L27).
-    app.chat.forget_pictures(&gone.id);
     // And the servers its model started (T35).
     if let Some(servers) = app.chat.servers() {
         servers.forget(&gone.id);

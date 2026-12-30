@@ -1165,7 +1165,7 @@ impl Chat {
                     let what = obeyed.then(|| permissions::what_whole(&tool, given, |path| self.in_folder(session, path)));
                     if asks && self.ask_person(session, answer_id, &tool, given, reach, decided.why, decided.once_only, stop, what).await? == Said::No {
                         if let Some((_, place)) = &saved {
-                            let _ = std::fs::remove_dir_all(place);
+                            crate::aside::remove(vec![place.clone()]).await;
                         }
                         let step = steps.last_mut().expect("just pushed");
                         (step.state, step.result) = ("refused".into(), SAID_NO.into());
@@ -1787,7 +1787,10 @@ impl Chat {
                             }
                         }
                     } else {
-                        tools::run(&tool, args.as_object().expect("made as one"), &tools::Ground { clock: self.clock, folder, seen: &seen })
+                        // A search reads thousands of files: beside the threads that answer everybody.
+                        let (clock, tool, args) = (self.clock, tool.clone(), args.as_object().expect("made as one").clone());
+                        let (folder, seen) = (folder.map(std::path::Path::to_path_buf), seen.clone());
+                        crate::aside::aside(move || Ok(tools::run(&tool, &args, &tools::Ground { clock, folder: folder.as_deref(), seen: &seen }))).await?
                     };
                     let took_ms = started.elapsed().as_millis() as u64;
                     if let Some(watch) = watch {
@@ -1821,9 +1824,7 @@ impl Chat {
                                 self.sessions.set_diff(id, &shown.text, &shown.stat())?;
                             }
                         }
-                        for old in self.sessions.old_checkpoints(&session.id, super::SAVED_FOLDERS_KEPT)? {
-                            let _ = std::fs::remove_dir_all(old);
-                        }
+                        crate::aside::remove(self.sessions.old_checkpoints(&session.id, super::SAVED_FOLDERS_KEPT)?.into_iter().map(Into::into).collect()).await;
                     }
                     // Whatever a tool gave, a key Demido keeps is taken out before the model or the person reads it.
                     match outcome {

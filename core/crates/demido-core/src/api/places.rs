@@ -87,9 +87,7 @@ fn changed(app: &App, place: &Place, paths: &[String]) {
     }
 }
 
-pub(super) async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
-    tokio::task::spawn_blocking(f).await.map_err(|e| Error::Other(e.to_string()))?
-}
+pub(super) use crate::aside::aside as blocking;
 
 /* ───────── the places ───────── */
 
@@ -203,7 +201,7 @@ pub async fn vault_import(State(app): State<App>, Json(body): Json<VaultImported
         Err(why) => {
             // Half a vault is not left behind: the folder was made for this import, a moment ago.
             app.vaults.places().forget(&place.id)?;
-            let _ = std::fs::remove_dir_all(&place.path);
+            crate::aside::remove(vec![PathBuf::from(&place.path)]).await;
             return Err(why);
         }
     };

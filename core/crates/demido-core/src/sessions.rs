@@ -425,6 +425,11 @@ impl Sessions {
         self.db.with(|c| c.prepare(&format!("{SESSION} ORDER BY s.updated_at DESC, s.id DESC"))?.query_map([], session_from)?.collect())
     }
 
+    /// The sessions that work in this folder.
+    pub fn in_folder(&self, folder: &str) -> Result<Vec<Session>> {
+        self.db.with(|c| c.prepare(&format!("{SESSION} WHERE s.folder = ?1 ORDER BY s.updated_at DESC, s.id DESC"))?.query_map([folder], session_from)?.collect())
+    }
+
     /// The models of the sessions last spoken in, the newest first.
     pub fn last_models(&self) -> Result<Vec<String>> {
         self.db.with(|c| {

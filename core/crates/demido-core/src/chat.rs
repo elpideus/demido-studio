@@ -1007,7 +1007,7 @@ impl Chat {
     /// those told when this one changes a file there. Schedules' sessions are among them.
     pub(crate) fn others_in_folder(&self, session: &Session) -> Vec<Session> {
         let Some(folder) = session.folder.as_deref() else { return Vec::new() };
-        self.sessions.list().unwrap_or_default().into_iter().filter(|s| s.id != session.id && s.folder.as_deref() == Some(folder)).collect()
+        self.sessions.in_folder(folder).unwrap_or_default().into_iter().filter(|s| s.id != session.id).collect()
     }
 
     /// Puts a message into another session, from `from` (a session's title, or Demido's own note), as text from
@@ -1868,8 +1868,13 @@ impl Chat {
             if let Some(servers) = &self.servers {
                 servers.end_in(std::path::Path::new(&folder), "The folder was put back as it was before, so it was stopped.").await;
             }
-            crate::checkpoint::restore(std::path::Path::new(&folder), std::path::Path::new(&place)).map_err(Error::Invalid)?;
-            let _ = std::fs::remove_dir_all(&place);
+            let into = folder.clone();
+            crate::aside::aside(move || {
+                crate::checkpoint::restore(std::path::Path::new(&into), std::path::Path::new(&place)).map_err(Error::Invalid)?;
+                let _ = std::fs::remove_dir_all(&place);
+                Ok(())
+            })
+            .await?;
         } else {
             tools::files::put_back(std::path::Path::new(&folder), &tools::files::Changed { path: change.path.clone(), before }).map_err(Error::Invalid)?;
         }

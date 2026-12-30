@@ -1861,7 +1861,7 @@ impl Browser {
         if let Some(p) = &self.profiles {
             p.forget_session(session);
         }
-        let _ = std::fs::remove_dir_all(self.pictures.join(session));
+        crate::aside::remove(vec![self.pictures.join(session)]).await;
     }
 }
 

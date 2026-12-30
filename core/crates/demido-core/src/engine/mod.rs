@@ -1438,11 +1438,8 @@ impl Engine {
         if path.parent() != Some(self.models_dir.as_path()) {
             return Err(Error::Invalid(format!("{} is not in the models folder.", path.display())));
         }
-        if path.is_dir() {
-            std::fs::remove_dir_all(&path)?
-        } else {
-            std::fs::remove_file(&path)?
-        }
+        // Gigabytes: a disk may take its time over them.
+        crate::aside::aside(move || Ok(if path.is_dir() { std::fs::remove_dir_all(&path)? } else { std::fs::remove_file(&path)? })).await?;
         let sources_path = self.models_dir.join(".sources.json");
         if let Some(mut sources) = std::fs::read(&sources_path).ok().and_then(|b| serde_json::from_slice::<serde_json::Map<String, Value>>(&b).ok())
             && sources.remove(id).is_some()

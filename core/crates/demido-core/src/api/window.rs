@@ -9,7 +9,7 @@ use crate::themes::audit::Audit;
 
 async fn blocking<T: Send + 'static>(app: &App, f: impl FnOnce(&crate::adapt::Adapt) -> T + Send + 'static) -> Result<T> {
     let adapt = app.adapt.clone();
-    tokio::task::spawn_blocking(move || f(&adapt)).await.map_err(|e| Error::Other(e.to_string()))
+    crate::aside::aside(move || Ok(f(&adapt))).await
 }
 
 /// What the window uses: the changed files, compiled, and the styles the changes added.
