@@ -490,10 +490,16 @@ impl Mail {
         if self.look_closer(&mut line, &account.id, folder, validity, &closer).await? {
             self.keep_line(&account, line);
         }
-        let new: HashSet<u32> = match before {
+        let mut new: HashSet<u32> = match before {
             Some(before) => now.iter().map(|(_, uid, _)| *uid).filter(|uid| *uid as i64 >= before).collect(),
             None => HashSet::new(),
         };
+        if folder == "INBOX" {
+            let mut put = self.put_there.lock().unwrap_or_else(|e| e.into_inner());
+            new.retain(|uid| !put.contains(&(account.id.clone(), validity, *uid)));
+            // One put there since this look began is for the next to see.
+            put.retain(|(of, of_validity, uid)| *of != account.id || (*of_validity == validity && i64::from(*uid) >= next));
+        }
         let mut arrived: Vec<Summary> = Vec::new();
         if !new.is_empty() {
             arrived = self.kept_back(&account.id, folder, new.len().max(many))?.into_iter().filter(|m| new.contains(&m.uid)).collect();

@@ -33,6 +33,11 @@ pub(super) fn is_kept(owner: &str) -> bool {
     owner.strip_prefix(PERSON).is_some_and(|set| set != profiles::PRIVATE)
 }
 
+/// Whether a place is the person's own in Private: what they do there is written down nowhere.
+pub(super) fn is_private(owner: &str) -> bool {
+    owner.strip_prefix(PERSON) == Some(profiles::PRIVATE)
+}
+
 /// Closes, or leaves to itself, the box a page has open: `yes` presses its OK.
 pub(super) async fn answer_box(cdp: &cdp::Cdp, page: &str, yes: bool, written: Option<&str>) {
     let mut asked = json!({ "accept": yes });

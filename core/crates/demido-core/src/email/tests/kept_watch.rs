@@ -155,3 +155,50 @@ async fn an_away_answer_is_the_servers_and_leaves_the_persons_filters() {
     assert!(!off.away.on && off.away.text == "Back on Monday.", "its words are kept for the next time");
     assert_eq!(w.box_.lock().unwrap().script_in_use, "sorting");
 }
+
+/// What the person takes out of the spam folder, or puts back into the inbox, is where they want it: no rule and no block
+/// moves it away again, and it is not told as new.
+#[tokio::test]
+async fn what_the_person_puts_into_the_inbox_stays_there() {
+    let w = world().await;
+    let account = w.mail.add(mine(&w)).await.unwrap();
+    w.mail.refresh(&account.id, "INBOX").await.unwrap();
+    w.mail.treat_person("thief@example.com", None, Some(true)).unwrap();
+    w.mail.keep_rule(&Rule { from: "@shop.example".into(), move_to: Some("role:archive".into()), on: true, ..Rule::default() }).unwrap();
+    {
+        let mut b = w.box_.lock().unwrap();
+        b.comes("INBOX", from("Thief <thief@example.com>", "Not spam at all"));
+        b.comes("INBOX", from("Shop <news@shop.example>", "The bill"));
+    }
+    w.mail.refresh(&account.id, "INBOX").await.unwrap();
+    let told = said(&w, "email.came").len();
+    for (folder, subject) in [("Junk", "Not spam at all"), ("Archive", "The bill")] {
+        let there = w.mail.refresh(&account.id, folder).await.unwrap().into_iter().find(|m| m.subject == subject).unwrap_or_else(|| panic!("{subject} is not in {folder}"));
+        w.mail.move_message(&account.id, folder, &[there.uid], "INBOX").await.unwrap();
+        for _ in 0..2 {
+            let list = w.mail.refresh(&account.id, "INBOX").await.unwrap();
+            assert!(list.iter().any(|m| m.subject == subject), "{subject} was taken away again: {:?}", list.iter().map(|m| &m.subject).collect::<Vec<_>>());
+        }
+    }
+    assert_eq!(said(&w, "email.came").len(), told, "none of it is new mail");
+}
+
+/// A spam folder that cannot be had hides no other mail, and holds up no rule.
+#[tokio::test]
+async fn a_blocked_sender_that_cannot_be_moved_hides_nobody_elses_mail() {
+    let w = world().await;
+    let account = w.mail.add(mine(&w)).await.unwrap();
+    w.mail.refresh(&account.id, "INBOX").await.unwrap();
+    w.mail.treat_person("thief@example.com", None, Some(true)).unwrap();
+    w.mail.keep_rule(&Rule { subject: "urgent".into(), star: true, on: true, ..Rule::default() }).unwrap();
+    {
+        let mut b = w.box_.lock().unwrap();
+        // It has none, and makes none.
+        b.lacks.push("CREATE".into());
+        b.comes("INBOX", from("Thief <thief@example.com>", "Your account"));
+        b.comes("INBOX", from("Ada <ada@example.org>", "Urgent: the engine"));
+    }
+    let list = w.mail.refresh(&account.id, "INBOX").await.unwrap();
+    assert!(list.iter().any(|m| m.subject == "Urgent: the engine" && m.flagged), "{list:?}");
+    assert_eq!(said(&w, "email.came").last().unwrap()["count"], 1, "the mail that is not blocked is told");
+}

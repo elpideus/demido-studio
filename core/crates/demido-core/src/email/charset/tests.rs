@@ -139,7 +139,7 @@ fn words_cut_in_the_middle_of_a_character_are_whole_again() {
     // A name with a comma in it, in Japanese: still one sender.
     let name = bytes(ISO_2022_JP, "山田, 太郎");
     let raw = format!("From: =?iso-2022-jp?B?{}?= <taro@example.jp>\r\n\r\n", b64(&name));
-    assert_eq!(head(raw.as_bytes()).from, "山田, 太郎 <taro@example.jp>");
+    assert_eq!(head(raw.as_bytes()).from, "\"山田, 太郎\" <taro@example.jp>");
 }
 
 /// A header with no encoded words at all, its bytes bare, as older programs in Asia and Russia write it; and names of files

@@ -261,6 +261,30 @@ describe('sending', () => {
     await undo()
     expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Message' }).value).toBe('hello')
   })
+  it('goes to those it was changed to, where the first answer never came', async () => {
+    const taken: object[] = [], back = { id: 'd1', to: 'ada@example.org', cc: '', bcc: '', subject: 'Plan', text: 'hello', in_reply_to: null, references: [], updated_at: 1, on_server: false }
+    let answers = false
+    core.reply('POST', /outbox\/o1\/back$/, () => { taken.length = 0; return back })
+    // The same key given twice is the mail that is there already.
+    core.reply('POST', /\/send$/, (b) => {
+      const it = b as { from: string | null; at: number | null; files: { name: string }[] }
+      if (!taken.length) taken.push(waiting({ ...it, from: it.from ?? '', files: it.files.map((f) => f.name), later: it.at !== null, due_at: it.at ?? NOW + 10_000 }))
+      return answers ? taken[0] : new Refusal(503, 'gone', 'No answer.')
+    })
+    await show()
+    await write()
+    await press('Cc Bcc')
+    const bcc = () => screen.getByRole('combobox', { name: /^Bcc/ })
+    fireEvent.change(bcc(), { target: { value: 'eve@example.org, ' } }); await settle(5)
+    await press('Send')
+    expect(said().at(-1)!.text).toMatch(/^Not sent/)
+    answers = true
+    await press('Take eve@example.org out of Bcc')
+    fireEvent.change(bcc(), { target: { value: 'bob@example.org, ' } }); await settle(5)
+    await press('Send')
+    expect(core.all('POST', /outbox\/o1\/back$/)).toHaveLength(1)
+    expect(taken).toMatchObject([{ bcc: 'bob@example.org' }])
+  })
   it('asks first where a file seems forgotten', async () => {
     await show()
     await write('The plan is attached.')
@@ -354,6 +378,8 @@ describe('mail with its own layout', () => {
   })
   it('knows a link that says one site and opens another', () => {
     expect([misleads('https://click.shop.example/x', 'www.shop.example'), misleads('https://evil.example', 'https://bank.example/login'), misleads('https://a.co.uk/', 'b.co.uk'), misleads('https://evil.example', 'Read more')]).toEqual([false, true, true, false])
+    // With a sign in it that nobody sees.
+    expect(['www.bank\u200b.example', '\u200ebank.example', 'https://bank.exam\u00adple/login', 'bank\u034f.example', 'shop.evil\u2060.example'].map((words) => misleads('https://evil.example/login', words))).toEqual([true, true, true, true, false])
   })
 })
 

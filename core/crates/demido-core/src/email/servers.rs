@@ -8,7 +8,7 @@
 
 use std::time::Duration;
 
-use dom_smoothie::dom_query::{Document, Selection};
+use dom_smoothie::dom_query::Selection;
 use serde::Serialize;
 use utoipa::ToSchema;
 
@@ -75,7 +75,7 @@ fn first(of: &Selection<'_>, tls: u16, start_tls: u16) -> (Option<String>, Optio
 
 /// Reads such a page. `None` when it names no server Demido can speak to, nor says why.
 fn read(page: &str, from: &str) -> Option<Servers> {
-    let doc = Document::from(page);
+    let doc = crate::web::page::taken_apart(page);
     let (imap, name, own_imap) = first(&doc.select("incomingserver[type=imap]"), 993, 143);
     let (pop3, pop_name, _) = first(&doc.select("incomingserver[type=pop3]"), 995, 110);
     let (smtp, _, own_smtp) = first(&doc.select("outgoingserver[type=smtp]"), 465, 587);

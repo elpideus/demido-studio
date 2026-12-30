@@ -22,7 +22,7 @@ use axum::http::{HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use dom_smoothie::dom_query::{Document, NodeRef};
+use dom_smoothie::dom_query::NodeRef;
 use futures_util::StreamExt;
 use serde::Serialize;
 use utoipa::ToSchema;
@@ -388,7 +388,7 @@ fn tells_only(node: &NodeRef<'_>) -> bool {
 
 /// A mail's HTML with only a layout left of it, and its styles.
 fn clean(html: &str, pictures: &Pictures<'_>, found: &mut Found) -> (String, String) {
-    let doc = Document::from(html);
+    let doc = crate::web::page::taken_apart(html);
     let mut css = String::new();
     for node in doc.root().descendants() {
         if node.is_comment() || node.is_doctype() {
@@ -431,6 +431,10 @@ fn clean(html: &str, pictures: &Pictures<'_>, found: &mut Found) -> (String, Str
             }
         }
         node.retain_attrs(ATTRIBUTES);
+        if name == "img" {
+            // By its name a picture would stand for what the frame's own script asks its page for (`document.body`).
+            node.remove_attr("name");
+        }
         if style.trim().is_empty() {
             node.remove_attr("style");
         } else {
@@ -485,7 +489,7 @@ pub(super) fn words(html: &str) -> String {
         (Some(open), close) if close.is_none_or(|c| c < open) => &html[..open],
         _ => html,
     };
-    let doc = Document::from(whole);
+    let doc = crate::web::page::taken_apart(whole);
     let mut out = String::new();
     let mut skip: Vec<_> = Vec::new();
     // Words in two different blocks (a paragraph, a cell) are not one word, also where the first block has just ended.
@@ -762,6 +766,15 @@ mod tests {
         }
         assert_eq!((mail.away, mail.trackers), (4, 1), "{:?}", mail.sites);
         assert_eq!(mail.sites, ["cdn.example", "e.example"]);
+    }
+
+    /// A page has its named pictures among its own properties, before those it is born with: `<img name="body">` is
+    /// `document.body` from then on. A place in the mail that is only named stays one.
+    #[test]
+    fn no_picture_stands_for_a_part_of_the_frame() {
+        let said = shown("<a name=top>Top</a><img name=body src='data:image/png;base64,AA=='><IMG NAME='createElement'><p>Hello");
+        assert!(!said.html.contains("body") && !said.html.contains("createElement"), "{}", said.html);
+        assert!(said.html.contains("name=\"top\""), "{}", said.html);
     }
 
     #[test]

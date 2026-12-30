@@ -89,6 +89,22 @@ async fn a_pop3_search_looks_further_back_than_the_list() {
     assert_eq!(subjects(&w.mail.search(&account.id, "INBOX", "subject:\"number 3\" before:2026-11-25").await.unwrap()).len(), 11);
 }
 
+/// A POP3 server deletes only as the connection ends. One that could not says so, and so does Demido.
+#[tokio::test]
+async fn pop3_mail_that_was_not_deleted_is_not_said_to_be() {
+    let w = world().await;
+    w.box_.lock().unwrap().inbox = (1..=3).map(|n| held(n, n)).collect();
+    w.box_.lock().unwrap().lacks.push("QUIT".into());
+    let pop = stand_in::start_pop(w.box_.clone()).await.unwrap();
+    let account = w.mail.add(NewAccount { incoming: Some("pop3".into()), imap_port: Some(pop), ..mine(&w) }).await.unwrap();
+    let uid = w.mail.refresh(&account.id, "INBOX").await.unwrap()[0].uid;
+    assert!(w.mail.delete_message(&account.id, "INBOX", &[uid]).await.is_err());
+    assert_eq!(subjects(&w.mail.kept(&account.id, "INBOX").unwrap()), ["Number 3", "Number 2", "Number 1"]);
+    w.box_.lock().unwrap().lacks.clear();
+    w.mail.delete_message(&account.id, "INBOX", &[uid]).await.unwrap();
+    assert_eq!(subjects(&w.mail.refresh(&account.id, "INBOX").await.unwrap()), ["Number 2", "Number 1"]);
+}
+
 #[tokio::test]
 async fn put_off_until_later_and_back_at_the_top() {
     let (w, account) = with_inbox((1..=5).map(|n| held(n, n)).collect()).await;

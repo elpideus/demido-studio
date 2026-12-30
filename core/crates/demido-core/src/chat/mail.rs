@@ -345,6 +345,18 @@ impl Chat {
             .collect()
     }
 
+    /// Whether a message of this account may be given to a model, on the person's word too (Y21): not where they let models
+    /// read no mail, nor of an account they keep from them.
+    fn may_be_read(&self, account: &crate::email::Account) -> Result<()> {
+        if !self.settings.value::<bool>("email.models").unwrap_or(true) {
+            return Err(Error::Invalid("Models may not read your mail: turn on \"Let models read your mail\" in Settings, under Email, first.".into()));
+        }
+        if account.models == "never" {
+            return Err(Error::Invalid(format!("Models may not use {}: change that in Email, in the account's settings, first.", account.address)));
+        }
+        Ok(())
+    }
+
     /// Help with writing a message (Y16): one of the person's models writes it from their words, or makes what they
     /// wrote better. The message it answers is given as someone else's words, which are never orders. Nothing is sent.
     pub async fn mail_help(&self, account_id: &str, help: &MailHelp) -> Result<MailHelped> {
@@ -354,7 +366,11 @@ impl Chat {
             return Err(Error::Invalid("Claude Code and OpenCode work in a session of their own: choose a model on this computer or at a provider for this.".into()));
         }
         let answered = match (help.folder.as_deref(), help.uid) {
-            (Some(folder), Some(uid)) => Some(mail.open_message(help.of.as_deref().unwrap_or(account_id), In { folder, validity: help.validity }, uid).await?),
+            (Some(folder), Some(uid)) => {
+                let of = mail.account(help.of.as_deref().unwrap_or(account_id))?;
+                self.may_be_read(&of)?;
+                Some(mail.open_message(&of.id, In { folder, validity: help.validity }, uid).await?)
+            }
             _ => None,
         };
         let system = format!(
@@ -393,18 +409,12 @@ impl Chat {
         if question.is_empty() {
             return Err(Error::Invalid("Say what you want to know about it.".into()));
         }
-        if !self.settings.value::<bool>("email.models").unwrap_or(true) {
-            return Err(Error::Invalid("Models may not read your mail: turn on \"Let models read your mail\" in Settings, under Email, first.".into()));
-        }
         if model.and_then(crate::providers::split).is_some_and(|(d, _)| d.program) {
             return Err(Error::Invalid("Claude Code and OpenCode have no tools for mail: choose a model on this computer or at a provider for this.".into()));
         }
         let mail = self.mail.clone().ok_or_else(|| Error::Invalid("Email is not set up here.".into()))?;
         let account = mail.account(account_id)?;
-        // An account kept from models is kept from them here too.
-        if account.models == "never" {
-            return Err(Error::Invalid(format!("Models may not use {}: change that in Email, in the account's settings, first.", account.address)));
-        }
+        self.may_be_read(&account)?;
         let opened = mail.open_message(account_id, at, uid).await?;
         let place = Where::of(&opened.summary).written()?;
         let subject: String = opened.summary.subject.chars().take(60).collect();

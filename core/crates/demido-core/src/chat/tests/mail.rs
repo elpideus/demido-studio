@@ -479,3 +479,32 @@ async fn help_with_an_answer_reads_the_message_in_the_account_it_is_in() {
     assert!(asked.contains("The count is on Saturday at six") && !asked.contains("Nobody else may read this"), "{asked}");
     w.end().await;
 }
+
+/// Y21: a message of an account kept from models is given to none, however it is asked for: the help with an answer, too.
+#[tokio::test]
+async fn help_with_an_answer_gives_no_model_the_mail_kept_from_them() {
+    let (w, _box, _) = mailing_with("mail-help-kept", true).await;
+    let mail = w.chat.mail.clone().unwrap();
+    let all = mail.accounts().unwrap();
+    mail.refresh(&all[0].id, "INBOX").await.unwrap();
+    let help = |of: &str| -> crate::chat::MailHelp { serde_json::from_value(json!({ "model": "small", "ask": "say yes", "folder": "INBOX", "uid": 7, "of": of })).unwrap() };
+    let kept = |models: &str| crate::email::AccountChange { models: Some(models.into()), ..Default::default() };
+    mail.change_account(&all[0].id, &kept("never")).await.unwrap();
+    let before = w.stand.asked.lock().unwrap().len();
+    // Answered from that account, and from another one.
+    for from in [&all[0].id, &all[1].id] {
+        let said = w.chat.mail_help(from, &help(&all[0].id)).await.unwrap_err().to_string();
+        assert!(said.contains("Models may not use me@example.org"), "{said}");
+    }
+    assert_eq!(w.stand.asked.lock().unwrap().len(), before, "no model was asked anything");
+    // Nor any mail, where the person lets models read none.
+    mail.change_account(&all[0].id, &kept("named")).await.unwrap();
+    w.chat.settings.set("email.models", json!(false)).unwrap();
+    let said = w.chat.mail_help(&all[0].id, &help(&all[0].id)).await.unwrap_err().to_string();
+    assert!(said.contains("Models may not read your mail"), "{said}");
+    // What the person writes themself is theirs to have help with.
+    w.stand.replies.lock().unwrap().push_back("Dear Ada.".into());
+    let own: crate::chat::MailHelp = serde_json::from_value(json!({ "model": "small", "ask": "greet Ada" })).unwrap();
+    assert_eq!(w.chat.mail_help(&all[0].id, &own).await.unwrap().text, "Dear Ada.");
+    w.end().await;
+}

@@ -936,6 +936,12 @@ const MIGRATIONS: &[&str] = &[
      ) STRICT;
      CREATE INDEX email_outbox_of_account ON email_outbox (account);
      CREATE INDEX email_rules_of_account ON email_rules (account);",
+    // 50: A sender's name with a comma in it was kept without quotes, and could pass for somebody else's address. The heads
+    // of such mail are read once more (`head_again`, 41): any with a comma in who it is from or whom to answer, and those
+    // whose other people do not have as many addresses as there are of them.
+    "UPDATE email_messages SET head_again = 1 WHERE instr(from_who || coalesce(reply_to, ''), ',') > 0 OR instr(from_who || coalesce(reply_to, ''), ';') > 0
+        OR (to_who != '' AND length(to_who) - length(replace(to_who, ',', '')) + 1 != length(to_who) - length(replace(to_who, '@', '')))
+        OR (cc_who != '' AND length(cc_who) - length(replace(cc_who, ',', '')) + 1 != length(cc_who) - length(replace(cc_who, '@', '')));",
 ];
 
 pub struct Db {
@@ -1424,17 +1430,19 @@ mod tests {
             "INSERT INTO email_accounts (id, address, label, preset, imap_host, imap_port, smtp_host, smtp_port, username, created_at) VALUES ('a', 'a@b.c', '', 'other', 'h', 1, 'h', 1, 'a', 1);
              INSERT INTO email_pop_ids (account, uidl, uid) VALUES ('a', 'x', 4), ('a', 'y', 9);
              INSERT INTO email_messages (account, folder, uid_validity, uid, from_who, to_who, subject, date, seen, size, kept_at, text, files) VALUES
-                ('a', 'INBOX', 7, 1, 'Ada', 'me', 'Fine', 5, 1, 1, 1, 'Fine', '[]'),
-                ('a', 'INBOX', 7, 2, 'Ada', 'me', char(27) || '$B2q5D', 5, 1, 1, 1, NULL, NULL),
+                ('a', 'INBOX', 7, 1, 'Ada', 'me@x.y', 'Fine', 5, 1, 1, 1, 'Fine', '[]'),
+                ('a', 'INBOX', 7, 2, 'Ada', 'me@x.y', char(27) || '$B2q5D', 5, 1, 1, 1, NULL, NULL),
                 ('a', 'INBOX', 7, 3, char(65533), 'me', 'Hello', 5, 1, 1, 1, 'Fine', '[]'),
                 ('a', 'INBOX', 7, 4, 'Ada', 'me', 'No date', NULL, 1, 1, 1, 'a' || char(65533), '[]'),
-                ('a', 'INBOX', 7, 5, 'Ada', 'me', 'A file', 5, 1, 1, 1, 'Fine', '[\"\\u001b$B2q\"]');",
+                ('a', 'INBOX', 7, 5, 'Ada', 'me@x.y, you@x.y', 'A file', 5, 1, 1, 1, 'Fine', '[\"\\u001b$B2q\"]'),
+                ('a', 'INBOX', 7, 6, 'ada@bank.example, x <eve@evil.example>', 'me@x.y', 'A name', 5, 1, 1, 1, 'Fine', '[]'),
+                ('a', 'INBOX', 7, 7, 'Ada', 'me@x.y, Lovelace, Ada <ada@x.y>', 'A name', 5, 1, 1, 1, 'Fine', '[]');",
         )
         .unwrap();
         let db = Db::prepare(conn).unwrap();
         let rows: Vec<(i64, bool, bool)> =
             db.with(|c| c.prepare("SELECT place, head_again, text_again FROM email_messages ORDER BY uid")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect()).unwrap();
-        assert_eq!(rows, [(1, false, false), (2, true, false), (3, true, false), (4, true, true), (5, false, true)]);
+        assert_eq!(rows, [(1, false, false), (2, true, false), (3, true, false), (4, true, true), (5, false, true), (6, true, false), (7, true, false)]);
         assert_eq!(db.with(|c| c.query_row("SELECT pop_next FROM email_accounts", [], |r| r.get::<_, i64>(0))).unwrap(), 10);
     }
 

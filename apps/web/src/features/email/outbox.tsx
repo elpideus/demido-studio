@@ -13,7 +13,7 @@ import type { Mailbox } from './mailbox'
 import { itWent, needsYou, sendOut, takeBack, type OutMail } from './sent'
 import { addressOf, namesOf, titleOf } from './words'
 import { draftsChanged } from './writing'
-import { WhenDialog } from './when'
+import { IF_OFF, WhenDialog } from './when'
 
 /** What is so with one, in a few words. */
 export const stateOf = (m: OutMail): string => (m.state === 'sending' ? 'Sending…'
@@ -41,7 +41,7 @@ function useDoing(answers: Answers) {
   ])
   const dialogs = (
     <>
-      {when && <WhenDialog title="When does it go?" text="Demido sends it then, also with this window closed. The computer has to be on: if it is not, you are asked once it is." act="Keep" at={when.state === 'waiting' ? when.due_at : undefined} onPick={(at) => void sendOut(when, at)} onClose={() => setWhen(null)} />}
+      {when && <WhenDialog title="When does it go?" text={`Demido sends it then, also with this window closed. ${IF_OFF}`} act="Keep" at={when.state === 'waiting' ? when.due_at : undefined} onPick={(at) => void sendOut(when, at)} onClose={() => setWhen(null)} />}
       {gone && <Dialog open onOpenChange={(o) => !o && setGone(null)} title="Throw it away?" text={`“${titleOf(gone.subject)}” does not go to ${namesOf(gone.to)}, and is not kept.`} actions={<><Button onClick={() => setGone(null)}>Keep it</Button><Button variant="danger" onClick={() => { setGone(null); drop(gone) }}>Throw it away</Button></>} />}
       {twice && <Dialog open onOpenChange={(o) => !o && setTwice(null)} title="Send it again?" text={`The mail server may have taken it already. If it did, ${namesOf(twice.to)} may get it twice.`} actions={<><Button onClick={() => setTwice(null)}>Cancel</Button><Button variant="primary" onClick={() => { setTwice(null); void sendOut(twice) }}>Send it again</Button></>} />}
     </>

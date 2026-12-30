@@ -179,11 +179,20 @@ impl Mail {
         if let Some((validity, pairs)) = went {
             moved.validity = Some(validity);
             moved.uids = pairs.into_iter().map(|(_, new)| new).collect();
+            self.is_put_there(&account.id, to, validity, &moved.uids);
         }
         self.count_moved(&account.id, folder, -unseen, -(uids.len() as i64))?;
         self.count_moved(&account.id, to, unseen, uids.len() as i64)?;
         self.events.append("email.moved", Some(&account.id), json!({ "folder": folder, "uids": uids, "to": to }))?;
         Ok(moved)
+    }
+
+    /// What the person puts into the inbox is where they want it: no rule and no block moves it on, and it is no new mail
+    /// (`look_at`). What came meanwhile still is.
+    fn is_put_there(&self, account: &str, folder: &str, validity: i64, uids: &[u32]) {
+        if folder == "INBOX" {
+            self.put_there.lock().unwrap_or_else(|e| e.into_inner()).extend(uids.iter().map(|uid| (account.to_string(), validity, *uid)));
+        }
     }
 
     /// Takes a move back: the same messages, to where they were. They are named by the numbers the server gave them where
@@ -224,15 +233,7 @@ impl Mail {
             })?;
             back.validity = Some(validity);
             back.uids = pairs.into_iter().map(|(_, new)| new).collect();
-        }
-        // It is where it was before, not new mail.
-        if let Some(next) = back.uids.iter().max() {
-            self.db.with(|c| {
-                c.execute(
-                    "UPDATE email_folders SET uid_next = max(uid_next, ?3) WHERE account = ?1 AND name = ?2 AND uid_next IS NOT NULL",
-                    rusqlite::params![account.id, moved.from, *next as i64 + 1],
-                )
-            })?;
+            self.is_put_there(&account.id, &moved.from, validity, &back.uids);
         }
         self.count_moved(&account.id, &moved.to, -unseen, -(uids.len() as i64))?;
         self.count_moved(&account.id, &moved.from, unseen, uids.len() as i64)?;

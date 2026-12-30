@@ -188,6 +188,8 @@ const CURSORS: &[&str] = &[
 /// How long a page is waited for that is asked something small. One whose site has not answered yet says nothing until it
 /// has, and what the person does next is not to wait for that, least of all their "stop".
 const ANSWERS_WITHIN: Duration = Duration::from_secs(1);
+/// And one that did not answer the last time: what the person does is still sent to it, but they are not to wait for each.
+const STUCK_ANSWERS_WITHIN: Duration = Duration::from_millis(300);
 /// How long without a word from the window before its view counts as gone.
 const QUIET_AT_MOST: Duration = Duration::from_secs(120);
 
@@ -317,9 +319,9 @@ async fn soon(asked: impl Future<Output = Result<Value, String>>) -> Option<Valu
     tokio::time::timeout(ANSWERS_WITHIN, asked).await.ok()?.ok()
 }
 
-/// Does something of the person's on a page, and waits until the page took it: not for one that takes long, nor for one
-/// that put a box up at it, which takes nothing more until the box is answered.
-async fn put(front: &Front, method: &str, params: Value) {
+/// Does something of the person's on a page, and waits until the page took it: not for one that takes longer than this, nor
+/// for one that put a box up at it, which takes nothing more until the box is answered. Whether it did either.
+async fn put(front: &Front, method: &str, params: Value, within: Duration) -> bool {
     let boxed = async {
         loop {
             tokio::time::sleep(Duration::from_millis(40)).await;
@@ -329,10 +331,25 @@ async fn put(front: &Front, method: &str, params: Value) {
         }
     };
     tokio::select! {
-        _ = front.cdp.call(method, params, Some(&front.page)) => {}
-        () = boxed => {}
-        () = tokio::time::sleep(ANSWERS_WITHIN) => {}
+        _ = front.cdp.call(method, params, Some(&front.page)) => true,
+        () = boxed => true,
+        () = tokio::time::sleep(within) => false,
     }
+}
+
+/// Whether a page did not answer only just now, so that asking it again tells nothing.
+fn just_silent(stuck: Option<Instant>) -> bool {
+    stuck.is_some_and(|since| since.elapsed() < ANSWERS_WITHIN)
+}
+
+/// Something of the page that takes it a little longer to say, if it says anything.
+async fn if_it_says<T>(stuck: &mut Option<Instant>, asked: impl Future<Output = T>) -> Option<T> {
+    if just_silent(*stuck) {
+        return None;
+    }
+    let got = tokio::time::timeout(ANSWERS_WITHIN * 3, asked).await.ok();
+    *stuck = got.is_none().then(Instant::now);
+    got
 }
 
 impl Front {
@@ -357,6 +374,8 @@ struct View {
     scale: f64,
     watching: bool,
     drawing: Drawing,
+    /// When the page in front last did not answer in time, until it does.
+    stuck: Option<Instant>,
     /// What the window was last told of each thing.
     told: HashMap<&'static str, Value>,
     began: Instant,
@@ -388,6 +407,12 @@ impl View {
         // What a server's page here wants to load, for the window to ask the person about (T34).
         let wants = self.browser.wants(&self.owner).await;
         self.tell(socket, "wants", json!({ "hosts": wants })).await;
+    }
+
+    /// Does something of the person's on the page in front.
+    async fn put(&mut self, method: &str, params: Value) {
+        let within = if self.stuck.is_some() { STUCK_ANSWERS_WITHIN } else { ANSWERS_WITHIN };
+        self.stuck = (!put(&self.front, method, params, within).await).then(Instant::now);
     }
 
     /// Draws the page in front from now on.
@@ -456,6 +481,7 @@ impl View {
             self.news = front.cdp.listen();
         }
         self.front = front;
+        self.stuck = None;
         // Each of these is of the page in front.
         for kind in ["zoomed", "files", "box", "notOpened"] {
             self.told.remove(kind);
@@ -489,6 +515,7 @@ async fn show(mut socket: WebSocket, browser: Arc<Browser>, session: String, her
         scale: 1.0,
         watching: false,
         drawing: Drawing::default(),
+        stuck: None,
         told: HashMap::new(),
         began: Instant::now(),
         here,
@@ -536,12 +563,14 @@ async fn show(mut socket: WebSocket, browser: Arc<Browser>, session: String, her
                             "mouseMoved" => {}
                             _ => continue,
                         }
-                        put(&view.front, "Input.dispatchMouseEvent", json!({
+                        // Told sixty times a second: a page that answers nothing is asked now and then whether it does again.
+                        if matches!(kind.as_str(), "mouseMoved" | "mouseWheel") && just_silent(view.stuck) { continue }
+                        view.put("Input.dispatchMouseEvent", json!({
                             "type": kind, "x": num("x"), "y": num("y"), "button": asked.get("button").cloned().unwrap_or(json!("none")),
                             "buttons": num("buttons") as i64, "clickCount": num("clickCount") as i64, "modifiers": num("modifiers") as i64,
                             "deltaX": num("deltaX"), "deltaY": num("deltaY"),
                         })).await;
-                        if view.front.has_a_box() { continue }
+                        if view.front.has_a_box() || view.stuck.is_some() { continue }
                         if kind == "mouseMoved" || kind == "mouseReleased" { hovering = Some((num("x"), num("y"))); }
                         let (cdp, page) = (&view.front.cdp, &view.front.page);
                         // A right-click the page left to the browser: Demido's own menu, of what is there (Z23).
@@ -569,13 +598,13 @@ async fn show(mut socket: WebSocket, browser: Arc<Browser>, session: String, her
                         if !typed.is_empty() { key["text"] = json!(typed); key["unmodifiedText"] = json!(typed); }
                         // The editing keys a browser knows, said as its commands, as on every system.
                         if kind != "keyUp" && let Some(command) = editing(&text_of("key"), num("modifiers") as i64) { key["commands"] = json!([command]); }
-                        put(&view.front, "Input.dispatchKeyEvent", key).await;
+                        view.put("Input.dispatchKeyEvent", key).await;
                     }
-                    "text" => { touches(&view.front); put(&view.front, "Input.insertText", json!({ "text": text_of("text") })).await; }
+                    "text" => { touches(&view.front); view.put("Input.insertText", json!({ "text": text_of("text") })).await; }
                     // Words being put together with an input method (IME), not yet written (Z23).
                     "ime" => {
                         touches(&view.front);
-                        put(&view.front, "Input.imeSetComposition", json!({ "text": text_of("text"), "selectionStart": num("start") as i64, "selectionEnd": num("end") as i64 })).await;
+                        view.put("Input.imeSetComposition", json!({ "text": text_of("text"), "selectionStart": num("start") as i64, "selectionEnd": num("end") as i64 })).await;
                     }
                     "touch" => {
                         let kind = text_of("event");
@@ -584,12 +613,12 @@ async fn show(mut socket: WebSocket, browser: Arc<Browser>, session: String, her
                         let points: Vec<Value> = asked.get("points").and_then(Value::as_array).map(|all| all.iter().take(10).map(|p| json!({
                             "x": p.get("x").and_then(Value::as_f64).unwrap_or(0.0), "y": p.get("y").and_then(Value::as_f64).unwrap_or(0.0), "id": p.get("id").and_then(Value::as_f64).unwrap_or(0.0),
                         })).collect()).unwrap_or_default();
-                        put(&view.front, "Input.dispatchTouchEvent", json!({ "type": kind, "touchPoints": points, "modifiers": num("modifiers") as i64 })).await;
+                        view.put("Input.dispatchTouchEvent", json!({ "type": kind, "touchPoints": points, "modifiers": num("modifiers") as i64 })).await;
                     }
                     // Copying out of the page onto the person's own clipboard (Z23): the page hears it as a copy, and
                     // what it gave, or the words chosen, go to the window, which puts them on the clipboard.
                     "copy" => {
-                        let copied = copy(&view.front.cdp, &view.front.page, is("cut")).await;
+                        let copied = if_it_says(&mut view.stuck, copy(&view.front.cdp, &view.front.page, is("cut"))).await.unwrap_or_default();
                         let _ = socket.send(said("copied", json!({ "text": copied }))).await;
                     }
                     "zoom" => {
@@ -606,7 +635,7 @@ async fn show(mut socket: WebSocket, browser: Arc<Browser>, session: String, her
                             let _ = socket.send(said("found", json!({ "count": 0, "at": 0 }))).await;
                             continue;
                         }
-                        find(&view.front.cdp, &view.front.page, &mut finding, &words, is("back")).await;
+                        let _ = if_it_says(&mut view.stuck, find(&view.front.cdp, &view.front.page, &mut finding, &words, is("back"))).await;
                         let _ = socket.send(said("found", json!({ "count": finding.2, "at": finding.1 }))).await;
                     }
                     "history" => {
@@ -661,19 +690,19 @@ async fn show(mut socket: WebSocket, browser: Arc<Browser>, session: String, her
                     "goTo" => {
                         browser.turns().touched(&session);
                         view.front.person_went();
-                        put(&view.front, "Page.navigateToHistoryEntry", json!({ "entryId": num("id") as i64 })).await;
+                        view.put("Page.navigateToHistoryEntry", json!({ "entryId": num("id") as i64 })).await;
                     }
                     "reload" => {
                         browser.turns().touched(&session);
                         view.front.person_went();
                         browser.ask_again(&session).await;
-                        put(&view.front, "Page.reload", json!({ "ignoreCache": is("fresh") })).await;
+                        view.put("Page.reload", json!({ "ignoreCache": is("fresh") })).await;
                     }
                     // What the person said of the hosts a server's page wants to load from (T34).
                     "mayLoad" => {
                         let hosts: Vec<String> = asked.get("hosts").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
                         browser.may_load(&session, &hosts, is("yes")).await;
-                        if is("yes") { put(&view.front, "Page.reload", json!({})).await; }
+                        if is("yes") { view.put("Page.reload", json!({})).await; }
                         view.tell_all(&mut socket).await;
                     }
                     "stop" => {
@@ -692,7 +721,8 @@ async fn show(mut socket: WebSocket, browser: Arc<Browser>, session: String, her
                         tokio::spawn(async move { browser.person_closes(&session, &id).await });
                     }
                     "describe" => {
-                        let described = Browser::describe(&view.front.cdp, &view.front.page, num("x"), num("y"), num("w"), num("h")).await.unwrap_or(Value::Null);
+                        let described = if_it_says(&mut view.stuck, Browser::describe(&view.front.cdp, &view.front.page, num("x"), num("y"), num("w"), num("h"))).await;
+                        let described = described.and_then(Result::ok).unwrap_or(Value::Null);
                         let _ = socket.send(said("described", json!({ "ask": asked.get("ask"), "element": described }))).await;
                     }
                     // "here": the window is still watching, which the word itself says.
@@ -738,7 +768,7 @@ async fn show(mut socket: WebSocket, browser: Arc<Browser>, session: String, her
             }
             _ = look.tick(), if hovering.is_some() => {
                 let (x, y) = hovering.take().expect("just looked");
-                if view.front.has_a_box() { continue }
+                if view.front.has_a_box() || view.stuck.is_some() { continue }
                 let wanted = soon(Browser::in_our_world(&view.front.cdp, &view.front.page, &format!("({CURSOR})({x}, {y})"))).await;
                 let wanted = wanted.as_ref().and_then(Value::as_str).filter(|c| CURSORS.contains(c)).unwrap_or("default");
                 if wanted != shown_cursor {

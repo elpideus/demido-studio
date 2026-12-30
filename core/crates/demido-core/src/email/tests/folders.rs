@@ -147,3 +147,26 @@ async fn a_server_that_stops_answering_is_given_up_everywhere() {
         assert!(w.mail.refresh(&other.id, "INBOX").await.unwrap_err().to_string().contains("stopped answering"), "{at}");
     }
 }
+
+/// A rule goes on after the folder it moves mail to is called something else, or one that folder is in.
+#[tokio::test]
+async fn a_rule_follows_the_folder_it_names() {
+    let w = world().await;
+    let account = w.mail.add(mine(&w)).await.unwrap();
+    let shops = w.mail.make_folder(&account.id, "Shops", None).await.unwrap();
+    let bills = w.mail.make_folder(&account.id, "Bills", Some(&shops)).await.unwrap();
+    for (from, to) in [("@shop.example", &shops), ("@bill.example", &bills)] {
+        w.mail.keep_rule(&Rule { from: from.into(), move_to: Some(to.clone()), on: true, ..Rule::default() }).unwrap();
+    }
+    let two = w.mail.add(NewAccount { address: "two@example.org".into(), username: Some("me@example.org".into()), label: Some("Work".into()), ..mine(&w) }).await.unwrap();
+    w.mail.keep_rule(&Rule { from: "@other.example".into(), account: Some(two.id), move_to: Some(shops.clone()), on: true, ..Rule::default() }).unwrap();
+    w.mail.refresh(&account.id, "INBOX").await.unwrap();
+    w.mail.rename_folder(&account.id, &shops, "Bought").await.unwrap();
+    assert_eq!(w.mail.rules().unwrap().into_iter().map(|r| r.move_to.unwrap()).collect::<Vec<_>>(), ["Bought", "Bought/Bills", "Shops"], "one of another account names a folder of its own");
+    for who in ["news@shop.example", "pay@bill.example"] {
+        w.box_.lock().unwrap().comes("INBOX", stand_in::message(who, "me@example.org", "Yours", "Wed, 25 Nov 2026 10:00:00 +0000", "Hello."));
+    }
+    w.mail.refresh(&account.id, "INBOX").await.unwrap();
+    let b = w.box_.lock().unwrap();
+    assert_eq!((b.held_in("Bought").unwrap().len(), b.held_in("Bought/Bills").unwrap().len()), (1, 1));
+}

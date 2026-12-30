@@ -57,6 +57,12 @@ async fn site(request: Request) -> Response {
             ([(header::CONTENT_TYPE, "audio/wav")], b).into_response()
         }
         "/plays" => html("<title>Plays</title><audio id=a loop src=/silence.wav></audio><button id=go onclick=\"a.play()\">x</button><button id=loose onclick=\"window.b = new Audio('/silence.wav'); b.loop = true; b.play()\">y</button>".into()),
+        // Pressed, it computes without end.
+        "/stuck" => html("<title>Stuck</title><button id=go onclick=\"for (;;);\">x</button>".into()),
+        // Links to a tab of its own, which do not say who opened it.
+        "/opens" => html("<title>Opens</title><a id=link target=_blank rel=noopener href=/one>one</a><button id=many onclick=\"for (let i = 0; i < 20; i++) window.open('/many?' + i, '_blank', 'noopener')\">x</button>".into()),
+        "/gives" => html("<title>Gives</title><a id=file href=/file.bin>file</a>".into()),
+        "/file.bin" => ([(header::CONTENT_TYPE, "application/octet-stream"), (header::CONTENT_DISPOSITION, "attachment; filename=\"what-nobody-may-know.bin\"")], "12345").into_response(),
         "/missing" => StatusCode::NOT_FOUND.into_response(),
         _ => html(format!("<title>{path}</title><p>This is {path}.</p>")),
     }
@@ -261,6 +267,27 @@ async fn a_page_opens_a_window_only_for_something_done_on_it() {
     w.browser.end().await;
 }
 
+/// Also those that do not say who opened them, as most links to another site: a press opens one, and no page opens many.
+#[tokio::test]
+async fn a_window_that_does_not_say_who_opened_it_is_a_tab_too() {
+    let w = world!();
+    w.goes(MINE, "/opens").await;
+    w.press(MINE, "link").await;
+    w.until(MINE, "the link's own tab", |t| t.title == "/one" && !t.loading).await;
+    assert_eq!(w.titles(MINE).await, ["Opens", "/one"]);
+    let opens = w.browser.tabs(MINE).await.0[0].id.clone();
+    w.browser.activate(MINE, &opens).await;
+    w.press(MINE, "many").await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let page = w.page(MINE).await;
+    let there = page.cdp.call("Target.getTargets", json!({}), None).await.unwrap();
+    let there: Vec<&str> = there["targetInfos"].as_array().unwrap().iter().filter(|t| t["type"] == "page").filter_map(|t| t["url"].as_str()).filter(|u| *u != "about:blank").collect();
+    let tabs = w.browser.tabs(MINE).await.0;
+    assert_eq!(tabs.len(), 3, "{tabs:?}");
+    assert!(there.len() <= tabs.len(), "windows nobody sees: {there:?}");
+    w.browser.end().await;
+}
+
 #[tokio::test]
 async fn a_box_waits_for_the_person_and_no_model_answers_it() {
     let w = world!();
@@ -360,6 +387,56 @@ async fn tabs_are_back_in_their_order_and_load_once_they_are_looked_at() {
     w.browser.activate(MINE, &c).await;
     assert!(w.until(MINE, "the pinned one", |t| t.id == c && !t.loading && !t.waiting).await.address.ends_with("/c"));
     assert!(w.browser.tabs(SECRET).await.0.iter().all(|t| !t.address.contains("secret")));
+    w.browser.end().await;
+}
+
+/// A browser that ends while the tabs are brought back (it had no memory left for so many) takes none of them with it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_browser_that_ends_as_the_tabs_come_back_loses_none_of_them() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut w = world!();
+    let addresses: Vec<String> = (0..80).map(|n| w.url(&format!("/tab-{n}"))).collect();
+    let file = w.browser.copy().profiles_dir().join("your-tabs.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let tabs: Vec<Value> = addresses.iter().map(|a| json!({ "address": a, "title": a, "pinned": false })).collect();
+    std::fs::write(&file, json!({ MINE: { "front": 3, "tabs": tabs } }).to_string()).unwrap();
+    let kept = || addresses.iter().filter(|a| std::fs::read_to_string(&file).unwrap().contains(&format!("{a}\""))).count();
+    assert_eq!(kept(), 80);
+    // The shell, ended by hand as soon as it has a few tabs.
+    let short = w.home.join("short-lived");
+    std::fs::write(&short, format!("#!/bin/bash\nif [ \"$1\" = --version ]; then exec '{0}' \"$@\"; fi\n( sleep 0.9; kill -9 $$ ) 3>&- 4>&- &\nexec '{0}' \"$@\"\n", w.program.display())).unwrap();
+    std::fs::set_permissions(&short, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let whole = std::mem::replace(&mut w.program, short);
+    w.again().await;
+    let _ = w.browser.front(MINE).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(kept(), 80, "they are kept as they were");
+    w.program = whole;
+    w.again().await;
+    w.browser.front(MINE).await.map(|_| ()).unwrap();
+    assert_eq!(w.browser.tabs(MINE).await.0.len(), 80, "and come back with the next");
+    w.browser.end().await;
+}
+
+/// What is downloaded in Private is written down nowhere, nor which site was cleared there.
+#[tokio::test]
+async fn what_is_done_in_private_is_not_written_down() {
+    let w = world!();
+    for owner in [MINE, SECRET] {
+        w.goes(owner, "/gives").await;
+        w.press(owner, "file").await;
+        for _ in 0..100 {
+            if w.browser.downloads(Some(owner)).iter().any(|d| d.state == "done") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(w.browser.downloads(Some(owner)).len(), 1, "it is in the list of {owner}");
+        w.browser.clear_site(owner).await.unwrap();
+    }
+    let written: Vec<_> = w.events.after(0, 10_000).unwrap().into_iter().filter(|e| e.kind == "browser.page_downloaded" || e.kind == "browser.site_cleared").map(|e| (e.kind, e.subject)).collect();
+    assert_eq!(written, [("browser.page_downloaded".to_string(), Some(MINE.to_string())), ("browser.site_cleared".to_string(), None)]);
     w.browser.end().await;
 }
 
@@ -559,5 +636,48 @@ async fn a_window_is_shown_the_page_as_it_is_laid_out_and_nothing_else() {
         assert!(size_of(&said).is_none_or(|size| size == (700, 600)), "{:?}", size_of(&said));
     }
     assert!(whole.await.unwrap().unwrap() > 0);
+    w.browser.end().await;
+}
+
+/// A page that computes without end takes nothing any more. What the person does about it is not to wait for what they did on
+/// it before: the mouse moved over it is told sixty times a second.
+#[tokio::test]
+async fn a_page_that_never_ends_is_left_at_once() {
+    use axum::extract::ws::WebSocketUpgrade;
+    use futures_util::{SinkExt as _, StreamExt as _};
+    use tokio_tungstenite::tungstenite::Message as Said;
+
+    let w = world!();
+    w.goes(MINE, "/other").await;
+    let other = w.browser.tabs(MINE).await.0[0].id.clone();
+    w.browser.open_tab(MINE, Some(&w.url("/stuck"))).await.unwrap();
+    w.until(MINE, "the page", |t| t.title == "Stuck" && !t.loading).await;
+    let browser = w.browser.clone();
+    let live = Router::new().route("/live", axum::routing::get(async move |upgrade: WebSocketUpgrade| upgrade.on_upgrade(async move |socket| live::serve(socket, browser, MINE.into(), true).await)));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, live).await });
+    let (window, _) = tokio_tungstenite::client_async(format!("ws://{at}/live"), tokio::net::TcpStream::connect(at).await.unwrap()).await.unwrap();
+    let (mut sends, mut hears) = window.split();
+    w.press(MINE, "go").await;
+    for n in 0..120 {
+        sends.send(Said::text(json!({ "type": "mouse", "event": "mouseMoved", "x": 10 + n, "y": 20 }).to_string())).await.unwrap();
+    }
+    for event in ["mousePressed", "mouseReleased"] {
+        sends.send(Said::text(json!({ "type": "mouse", "event": event, "x": 100, "y": 200, "button": "left", "clickCount": 1 }).to_string())).await.unwrap();
+    }
+    let began = Instant::now();
+    sends.send(Said::text(json!({ "type": "activate", "id": other }).to_string())).await.unwrap();
+    let left = tokio::time::timeout(Duration::from_secs(60), async {
+        while let Some(Ok(said)) = hears.next().await {
+            let Said::Text(text) = said else { continue };
+            let said: Value = serde_json::from_str(&text).unwrap();
+            if said["type"] == "tabs" && said["front"] == json!(other) {
+                return;
+            }
+        }
+    })
+    .await;
+    assert!(left.is_ok() && began.elapsed() < Duration::from_secs(8), "it took {:?}", began.elapsed());
     w.browser.end().await;
 }

@@ -118,10 +118,11 @@ impl Browser {
     }
 
     /// The person's own tabs in a place that was just made: as they were left, in their order. Each stays empty until it
-    /// is looked at, so that Demido starting does not load, all at once, everything the person ever left open.
-    pub(super) async fn bring_back(&self, r: &mut Running, owner: &str) {
+    /// is looked at, so that Demido starting does not load, all at once, everything the person ever left open. `Err`: the
+    /// browser ended over it. The place is to be made anew then: with some of its tabs only, the others would be lost.
+    pub(super) async fn bring_back(&self, r: &mut Running, owner: &str) -> Result<(), String> {
         if !is_kept(owner) {
-            return;
+            return Ok(());
         }
         let all: Value = std::fs::read_to_string(self.kept_tabs_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
         let kept = all.get(owner).map(KeptPlace::read).unwrap_or_default();
@@ -129,8 +130,13 @@ impl Browser {
         for (at, t) in kept.tabs.into_iter().take(COME_BACK_AT_MOST).enumerate() {
             let Ok(url) = self.person_may_go(&t.address) else { continue };
             let of_servers = self.servers.session_at(&url);
-            if blank_address(&t.address) || self.new_tab(r, owner, of_servers).await.is_err() {
+            if blank_address(&t.address) {
                 continue;
+            }
+            match self.new_tab(r, owner, of_servers).await {
+                Err(why) if why == super::cdp::STOPPED || !r.cdp.running() => return Err(why),
+                Err(_) => continue,
+                Ok(()) => {}
             }
             let Some(tab) = r.places.get_mut(owner).and_then(|p| p.tabs.last_mut()) else { continue };
             (tab.address, tab.title, tab.pinned, tab.waiting) = (url.to_string(), t.title, t.pinned, Some(url));
@@ -156,6 +162,7 @@ impl Browser {
         if let (Some(at), Some(place)) = (front, r.places.get_mut(owner)) {
             place.active = at;
         }
+        Ok(())
     }
 
     /// The tab in front that waits since Demido was started again goes where it was.

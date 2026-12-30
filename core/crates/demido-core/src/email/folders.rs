@@ -409,6 +409,7 @@ impl Mail {
             }
             Ok(())
         })?;
+        self.rules_follow(&account.id, name, &format!("{name}{}", folder.delim.as_deref().unwrap_or("/")), &full)?;
         self.folders(account_id).await?;
         self.events.append("email.folders", Some(&account.id), json!({ "renamed": name, "to": full }))?;
         Ok(full)

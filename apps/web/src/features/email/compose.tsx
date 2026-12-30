@@ -17,7 +17,7 @@ import { moment, shortSize } from '@/ui/format'
 import { Helper, ownPart } from './help'
 import { filesOf, saySent, takeBack, type OutMail } from './sent'
 import { To } from './to'
-import { timeEntries, WhenDialog } from './when'
+import { IF_OFF, timeEntries, WhenDialog } from './when'
 import { calledIn, isAddress, people, QUOTED, signed } from './words'
 import { changeFiles, changeWritten, closeWritten, draftsChanged, endWritten, filesBack, NO_FILES, settled, throwAway, useFiles, useSending, useWritten, writtenNow, type Written } from './writing'
 
@@ -107,6 +107,11 @@ export function doubts(c: Pick<Written, 'subject' | 'text' | 'mode'>, files: num
 /** Addresses, without the comma that waits for one more. */
 const tidy = (line: string) => line.replace(/[\s,;]+$/, '').trim()
 
+/** Whether what waits to be sent is what was just given to be: in all that decides who gets what, and when. */
+const isIt = (out: OutMail, account: string, mail: { from: string | null; to: string; cc: string; bcc: string; subject: string; text: string; files: { name: string }[]; at: number | null }) =>
+  out.account === account && (out.from ?? '') === (mail.from ?? '') && (['to', 'cc', 'bcc', 'subject', 'text'] as const).every((k) => out[k] === mail[k])
+  && out.files.join('\n') === mail.files.map((f) => f.name).join('\n') && (mail.at === null ? !out.later : out.later && out.due_at === mail.at)
+
 function Writing({ c, accounts, onSent, onBack }: { c: Written; accounts: Account[]; onSent: (account: string) => void; onBack: (d: KeptDraft & { account: string }) => void }) {
   /** Asked once more before it goes: now (`null`), or at that time. */
   const [sure, setSure] = useState<{ at: number | null } | null>(null)
@@ -189,7 +194,7 @@ function Writing({ c, accounts, onSent, onBack }: { c: Written; accounts: Accoun
       await settled(c.key)
       let out = await give(c.key, writtenNow()?.key === c.key ? writtenNow()!.draft : c.draft)
       // It was taken once before, when no answer reached this window, and written on since: that one is had back.
-      if (out.text !== mail.text || out.subject !== mail.subject || out.to !== mail.to) {
+      if (!isIt(out, from.id, mail)) {
         const was = await takeBack(out)
         if (!was) { useSending.setState({ key: null }); return }
         out = await give(freshId(), was.id)
@@ -264,7 +269,7 @@ function Writing({ c, accounts, onSent, onBack }: { c: Written; accounts: Accoun
           </footer>
         </>
       )}
-      {choosing && <WhenDialog title="Send it later" text="Demido keeps it and sends it at that time, also with this window closed. If this computer is off then, it goes once Demido runs again." act="Send it then" onPick={go} onClose={() => setChoosing(false)} />}
+      {choosing && <WhenDialog title="Send it later" text={`Demido keeps it and sends it at that time, also with this window closed. ${IF_OFF}`} act="Send it then" onPick={go} onClose={() => setChoosing(false)} />}
       {sure && (
         <Dialog open wide onOpenChange={(o) => !o && !busy && setSure(null)} title="Send this message?" text={[...unsure, !undo && sure.at === null ? 'Once it has gone, it is in their mailbox and cannot be had back.' : ''].filter(Boolean).join(' ')}
           actions={<><Button disabled={busy} onClick={() => setSure(null)}>Back to it</Button><Button variant="primary" autoFocus disabled={busy} onClick={() => void send(sure.at)}>{busy ? 'Sending…' : sure.at ? 'Send it then' : 'Send'}</Button></>}>

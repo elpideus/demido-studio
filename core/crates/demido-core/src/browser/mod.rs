@@ -731,7 +731,7 @@ impl Browser {
     /// The browser a place is in, by its name in `running`: that of its set of sign-ins. The person's own Private has one
     /// apart from the sessions', so that nothing a model does is in the same browser as they are.
     fn runs_in(&self, owner: &str) -> String {
-        if owner.strip_prefix(PERSON) == Some(profiles::PRIVATE) { YOUR_PRIVATE.into() } else { self.profile_of(owner) }
+        if follow::is_private(owner) { YOUR_PRIVATE.into() } else { self.profile_of(owner) }
     }
 
     /// The set of sign-ins of a browser in `running`.
@@ -1010,7 +1010,10 @@ impl Browser {
                 None
             };
             r.places.insert(owner.to_string(), Place { context, served: HashMap::new(), tabs: Vec::new(), active: 0, used: Instant::now(), size: (WIDTH, HEIGHT), zooms: HashMap::new() });
-            self.bring_back(r, owner).await;
+            if let Err(why) = self.bring_back(r, owner).await {
+                r.places.remove(owner);
+                return Err(why);
+            }
         }
         if r.places.get(owner).is_some_and(|p| p.tabs.is_empty()) {
             self.new_tab(r, owner, None).await?;
@@ -1583,6 +1586,16 @@ impl Browser {
         let d = self.downloads.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|d| d.id == id && d.state == "done").cloned()?;
         let file = journal::download_file(&self.downloads_dir, id)?;
         file.is_file().then_some((d, file))
+    }
+
+    /// A download that finished, for a test.
+    #[cfg(test)]
+    pub(crate) fn has_downloaded(&self, name: &str, bytes: &[u8]) -> String {
+        let id = uuid::Uuid::new_v4().to_string();
+        std::fs::create_dir_all(&self.downloads_dir).unwrap();
+        std::fs::write(journal::download_file(&self.downloads_dir, &id).unwrap(), bytes).unwrap();
+        self.downloads.lock().unwrap().push(Download::done(&id, name, bytes.len() as u64));
+        id
     }
 
     /// Forgets a download, and deletes its file; one still coming is stopped first.

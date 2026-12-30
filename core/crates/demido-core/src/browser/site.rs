@@ -66,7 +66,9 @@ impl Browser {
             .await
             .map_err(|why| format!("the site could not be cleared ({why})"))?;
         let left = self.site(owner).await?;
-        let _ = self.events.append("browser.site_cleared", None, json!({ "site": left.site, "profile": self.profile_of(owner) }));
+        if !super::follow::is_private(owner) {
+            let _ = self.events.append("browser.site_cleared", None, json!({ "site": left.site, "profile": self.profile_of(owner) }));
+        }
         // What it still holds in the page would be written again by it.
         let _ = tokio::time::timeout(std::time::Duration::from_secs(1), page.cdp.call("Page.reload", json!({}), Some(&page.id))).await;
         Ok(left)

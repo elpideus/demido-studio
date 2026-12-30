@@ -111,13 +111,37 @@ impl Mail {
             if is { blocked.push(m.uid) } else { rest.push(m) }
         }
         if !blocked.is_empty() && account.incoming != "pop3" {
-            let junk = self.folder_for_or_new(&account.id, "junk").await?;
-            self.move_message(&account.id, "INBOX", &blocked, &junk).await?;
+            let moved = async { self.move_message(&account.id, "INBOX", &blocked, &self.folder_for_or_new(&account.id, "junk").await?).await };
+            if let Err(e) = moved.await {
+                // They stay where they are, and hide no other mail.
+                tracing::warn!("Mail of somebody blocked could not be moved to the spam folder: {e}");
+            }
         }
         for rule in rules {
             self.go_by(account, &rule, &mut rest).await?;
         }
         Ok(rest)
+    }
+
+    /// A folder is called something else: the rules that name it, or one in it, name it so. `inner`: what the names of those
+    /// in it begin with. A rule for every account goes along where no other account has a folder of that name.
+    pub(super) fn rules_follow(&self, account: &str, name: &str, inner: &str, to: &str) -> Result<()> {
+        for rule in self.rules()? {
+            let Some(named) = rule.move_to.as_deref() else { continue };
+            let new = match named.strip_prefix(inner) {
+                Some(rest) => format!("{to}{}{rest}", &inner[name.len()..]),
+                None if named == name => to.to_string(),
+                None => continue,
+            };
+            let its = match &rule.account {
+                Some(of) => of == account,
+                None => self.one("SELECT 1 FROM email_folders WHERE account != ?1 AND name = ?2", [account, named], |_| Ok(()))?.is_none(),
+            };
+            if its {
+                self.keep_rule(&Rule { move_to: Some(new), ..rule })?;
+            }
+        }
+        Ok(())
     }
 
     /// One rule, with messages of an inbox. Those it moved are no longer among them. How many it was for.

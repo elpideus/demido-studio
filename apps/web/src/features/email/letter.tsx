@@ -28,7 +28,8 @@ function owned(host: string): string {
 const hostOf = (address: string) => { try { return new URL(address).hostname } catch { return null } }
 /** The site a link's words name, where they are written as an address. */
 function named(words: string): string | null {
-  const it = /^(?:https?:\/\/)?((?:[\p{L}\p{N}-]+\.)+\p{L}{2,})(?::\d+)?(?:[/?#]\S*)?$/iu.exec(words.trim())
+  // Signs nobody sees are not read: with one of them in it, a site is still the site it looks like.
+  const it = /^(?:https?:\/\/)?((?:[\p{L}\p{N}-]+\.)+\p{L}{2,})(?::\d+)?(?:[/?#]\S*)?$/iu.exec(words.replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, '').trim())
   return it ? hostOf(`https://${it[1]}`) : null
 }
 /** Whether a link says one site and opens another. */

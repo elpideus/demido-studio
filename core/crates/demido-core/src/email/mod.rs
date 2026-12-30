@@ -496,6 +496,9 @@ pub struct Mail {
     /// The lists being asked for, by account and mailbox: one at a time each, so that an older answer never lands over a
     /// newer one.
     asking: std::sync::Mutex<std::collections::HashMap<(String, String), Turn>>,
+    /// What was put into an inbox from here, by account, numbering and number, until its list is looked at: the person wants
+    /// it there, and it is no new mail.
+    put_there: std::sync::Mutex<std::collections::HashSet<(String, i64, u32)>>,
     /// Signed-in connections nobody uses just now, by account.
     lines: std::sync::Mutex<std::collections::HashMap<String, Vec<(Instant, line::Line)>>>,
     /// How long a server may say nothing.
@@ -528,15 +531,23 @@ fn is_gmail(account: &Account) -> bool {
     account.has_labels || account.preset == "gmail" || account.imap_host.eq_ignore_ascii_case("imap.gmail.com") || account.smtp_host.eq_ignore_ascii_case("smtp.gmail.com")
 }
 
+/// A name as it stands beside an address in a line. It is its sender's own words, and may hold what parts people there: then
+/// it is in quotes, and what could end those is left out, so that it names nobody else and hides no address.
+fn called(name: &str) -> String {
+    let name: String = name.chars().filter(|c| !matches!(c, '"' | '\\')).map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.contains([',', ';', '<', '>']) { format!("\"{name}\"") } else { name }
+}
+
 /// Who a message is from or to, in a line: "Ada Lovelace <ada@example.org>".
 fn people(addresses: Option<mail_parser::AddressList<'_>>) -> String {
     let Some(addresses) = addresses else { return String::new() };
     addresses
         .mailboxes()
-        .map(|a| match (a.name(), a.address()) {
+        .map(|a| match (a.name().map(called).filter(|n| !n.is_empty()), a.address()) {
             (Some(name), Some(address)) => format!("{name} <{address}>"),
             (None, Some(address)) => address.to_string(),
-            (Some(name), None) => name.to_string(),
+            (Some(name), None) => name,
             (None, None) => String::new(),
         })
         .filter(|s| !s.is_empty())
@@ -639,6 +650,7 @@ impl Mail {
             vault,
             events,
             asking: std::sync::Mutex::default(),
+            put_there: std::sync::Mutex::default(),
             lines: std::sync::Mutex::default(),
             patience: line::TAKES_AT_MOST,
             settings: None,
@@ -803,7 +815,7 @@ impl Mail {
     /// Signs in and out again: whether a password is right. Whether the server has Gmail's labels.
     async fn try_password(&self, account: &Account, password: &str) -> Result<bool> {
         if account.incoming == "pop3" {
-            self.pop(account, password).await?.quit().await;
+            let _ = self.pop(account, password).await?.quit().await;
             return Ok(false);
         }
         let line = self.sign_in(account, password).await?;
@@ -1039,12 +1051,11 @@ pub fn type_by_name(name: &str) -> &'static str {
 }
 
 /// The addresses in a list of people as Demido keeps it ("Ada <ada@x.org>, bob@y.org"), without their names. A name
-/// with a comma in it ("Lovelace, Ada <ada@x.org>") is not taken for an address.
+/// with a comma in it ("Lovelace, Ada <ada@x.org>") is not taken for an address, and one in quotes for nothing at all.
 pub fn addresses(people: &str) -> Vec<String> {
-    people
-        .split(',')
+    each(people)
+        .iter()
         .filter_map(|p| {
-            let p = p.trim();
             let address = match (p.rfind('<'), p.rfind('>')) {
                 (Some(open), Some(close)) if open < close => &p[open + 1..close],
                 _ => p,

@@ -33,6 +33,9 @@ export const timeEntries = (pick: (at: number) => void, other: () => void): Menu
   { label: 'Another time…', lead: <Icon icon={AlarmClock} size="sm" />, onSelect: other },
 ]
 
+/** What is said of a time for sending: one more than a day late waits for the person (Y28). */
+export const IF_OFF = 'If this computer is off then, it goes once Demido runs again; if that is more than a day later, you are asked first.'
+
 export function WhenDialog({ title, text, act, at: first, onPick, onClose }: { title: string; text: string; act: string; at?: number; onPick: (at: number) => void; onClose: () => void }) {
   const [at, setAt] = useState<number | null>(() => first ?? on(Date.now(), 1, 8))
   const id = useId(), ready = at !== null && at > Date.now() + 30_000

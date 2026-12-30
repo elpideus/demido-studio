@@ -7,8 +7,13 @@
 //! was asked, in the order they stand on the page. No second model reads the page first: choosing by
 //! words costs nothing and cannot be talked into anything.
 
+use std::time::{Duration, Instant};
+
 use dom_smoothie::dom_query::Document;
 use dom_smoothie::{Config, Readability, TextMode};
+use html5ever::tendril::{StrTendril, TendrilSink};
+use html5ever::tree_builder::TreeBuilderOpts;
+use html5ever::{ParseOpts, parse_document};
 
 /// A page as text.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -21,6 +26,61 @@ pub struct Text {
 const AN_ARTICLE_HAS_AT_LEAST: usize = 400;
 /// What never holds what a page says.
 const NOT_TEXT: &str = "script, style, noscript, template, svg, canvas, iframe, object, embed, nav, header, footer, aside, form, button, select, dialog, [hidden], [aria-hidden=true]";
+
+/// The most elements and texts that are read of a page or a mail. A long one has some ten thousand.
+const MOST_PARTS: usize = 300_000;
+/// And how deep they may be in each other, all of them together: what goes through them goes up from each.
+const MOST_DEPTHS: usize = 20_000_000;
+/// And the longest that is spent on taking one apart.
+const TAKEN_APART_WITHIN: Duration = Duration::from_secs(10);
+
+/// Takes HTML apart, as far as that goes within reason. By the rules of HTML, a few kilobytes can be written so that they
+/// stand for more elements than a computer has memory for (`<b>` a thousand times, never closed, and then a thousand
+/// paragraphs, each of which has them all again), or take hours (elements in each other without end). What a stranger wrote
+/// is read up to there, and what comes after is left out.
+pub fn taken_apart(html: &str) -> Document {
+    let opts = ParseOpts { tree_builder: TreeBuilderOpts { scripting_enabled: false, ..TreeBuilderOpts::default() }, ..ParseOpts::default() };
+    let mut parser = parse_document(Document::default(), opts);
+    let (began, mut looked_at) = (Instant::now(), 2000);
+    let mut rest = html;
+    while !rest.is_empty() {
+        // So little at a time that no piece stands for much.
+        let (piece, after) = rest.split_at(rest.floor_char_boundary(64));
+        parser.process(StrTendril::from(piece));
+        rest = after;
+        let doc = &parser.tokenizer.sink.sink;
+        let mut too_much = doc.tree.len() > MOST_PARTS || began.elapsed() > TAKEN_APART_WITHIN;
+        // Each time there are half as many more: that is quick enough for any.
+        if !too_much && doc.tree.len() > looked_at / 2 * 3 {
+            looked_at = doc.tree.len();
+            too_much = depths(doc) > MOST_DEPTHS;
+        }
+        if too_much {
+            tracing::warn!("A page or a mail of {} bytes was read only up to byte {}: it stands for more than is taken apart", html.len(), html.len() - rest.len());
+            break;
+        }
+    }
+    parser.finish()
+}
+
+/// How deep everything in a page is, added up.
+fn depths(doc: &Document) -> usize {
+    let (mut at, mut deep, mut all) = (doc.root(), 0, 0);
+    loop {
+        all += deep;
+        if let Some(child) = at.first_child() {
+            (at, deep) = (child, deep + 1);
+            continue;
+        }
+        at = loop {
+            if let Some(next) = at.next_sibling() {
+                break next;
+            }
+            let Some(parent) = at.parent() else { return all };
+            (at, deep) = (parent, deep - 1);
+        };
+    }
+}
 
 /// Lines without the spaces at their ends, and never more than one empty line in a row.
 pub fn tidy(text: &str) -> String {
@@ -43,9 +103,9 @@ pub fn tidy(text: &str) -> String {
 
 /// The readable text of an HTML page.
 pub fn readable(html: &str, address: &str) -> Text {
-    let article = Readability::new(html, Some(address), Some(Config { text_mode: TextMode::Formatted, ..Default::default() })).ok().and_then(|mut r| r.parse().ok());
+    let doc = taken_apart(html);
+    let article = Readability::with_document(doc.clone(), Some(address), Some(Config { text_mode: TextMode::Formatted, ..Default::default() })).ok().and_then(|mut r| r.parse().ok());
     let whole = || {
-        let doc = Document::from(html);
         let title = tidy(&doc.select_single("title").text());
         doc.select(NOT_TEXT).remove();
         let body = doc.select_single("body");
@@ -124,7 +184,7 @@ struct RawOffer {
 }
 
 fn products(html: &str) -> Vec<Product> {
-    let doc = Document::from(html);
+    let doc = taken_apart(html);
     let mut found = Vec::new();
     for script in doc.select(r#"script[type="application/ld+json"]"#).iter() {
         let Ok(data) = serde_json::from_str::<serde_json::Value>(&script.text()) else { continue };
@@ -337,6 +397,25 @@ mod tests {
         assert!(page.text.contains("for use in documentation examples") && page.text.contains("Learn more") && !page.text.contains("x()"), "{}", page.text);
         // Not HTML at all: whatever text is there.
         assert!(readable("just words", "https://example.com/").text.contains("just words"));
+    }
+
+    /// Small enough for any mail, and each stands for more elements than there is memory for, or takes hours.
+    #[test]
+    fn a_page_made_to_have_no_end_is_read_up_to_somewhere() {
+        // Every paragraph is in all of the five thousand again: 25 million elements, in 100 KB.
+        let again = format!("<p>The beginning.</p><div>{}</div>{}", (0..5000).map(|n| format!("<b a={n}>")).collect::<String>(), "<div>x</div>".repeat(5000));
+        // Each looks through all of those it is in: hours, for the 2 MB of a page.
+        let deep = format!("<p>The beginning.</p>{}", "<div>".repeat(400_000));
+        for html in [again, deep] {
+            let began = Instant::now();
+            let doc = taken_apart(&html);
+            assert!(doc.tree.len() < 2 * MOST_PARTS && depths(&doc) < 4 * MOST_DEPTHS, "{}", doc.tree.len());
+            assert!(readable(&html, "https://example.com/").text.starts_with("The beginning."));
+            assert!(began.elapsed() < Duration::from_secs(30), "{:?}", began.elapsed());
+        }
+        // And a long page is read to its end: ten thousand paragraphs, with words of every kind in them.
+        let long = format!("<html><body>{}<p>The end.</p></body></html>", "<p>Some <b>words</b> \u{65e5}\u{672c}\u{8a9e} and <a href=/x>a link</a>, &amp; more.</p>".repeat(10_000));
+        assert_eq!(taken_apart(&long).html(), Document::from(long.as_str()).html());
     }
 
     #[test]

@@ -230,3 +230,27 @@ async fn mail_goes_from_another_address_of_the_account_and_from_no_other() {
     assert_eq!(account.written_to(&to("list@example.org")), None);
     assert_eq!(answer_to(&to("shop@example.org, bo@example.org"), &account.own(), true), (vec!["ada@example.org".into()], vec!["bo@example.org".into()]), "never to oneself");
 }
+
+/// Its server was busy, it was to be tried again in a minute, and Demido was closed then for days: it is asked about, as one
+/// whose first time passed is.
+#[tokio::test]
+async fn one_to_be_tried_again_is_not_sent_unasked_days_later() {
+    let w = world().await;
+    let account = w.mail.add(mine(&w)).await.unwrap();
+    w.box_.lock().unwrap().trouble = Trouble::Busy;
+    let out = w.mail.put_out(&account.id, &to_ada("Are you coming tonight?"), Duration::ZERO).unwrap();
+    w.mail.send_what_is_due().await.unwrap();
+    let waits = w.mail.out(&out.id).unwrap();
+    assert_eq!((waits.state.as_str(), waits.tries), ("waiting", 1), "{waits:?}");
+    w.box_.lock().unwrap().trouble = Trouble::None;
+    let past = |by: i64| w.mail.db.with(|c| c.execute("UPDATE email_outbox SET due_at = ?2 WHERE id = ?1", rusqlite::params![out.id, now_ms() - by])).unwrap();
+    past(3 * 86_400_000);
+    w.mail.send_what_is_due().await.unwrap();
+    assert!(sent(&w).is_empty(), "three days later nobody was asked");
+    assert_eq!(w.mail.out(&out.id).unwrap().state, "held");
+    // On the person's word it goes; and one that is hours late goes by itself, as before.
+    w.mail.send_at(&out.id, None).unwrap();
+    past(3_600_000);
+    w.mail.send_what_is_due().await.unwrap();
+    assert_eq!(sent(&w).len(), 1);
+}

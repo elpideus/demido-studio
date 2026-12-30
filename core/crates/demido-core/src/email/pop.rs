@@ -111,9 +111,9 @@ impl Pop {
         self.command(&format!("DELE {n}")).await.map(|_| ())
     }
 
-    /// Ends the connection; what was marked to go goes now.
-    pub(super) async fn quit(mut self) {
-        let _ = self.command("QUIT").await;
+    /// Ends the connection; what was marked to go goes now, or the server says that it did not.
+    pub(super) async fn quit(mut self) -> Result<()> {
+        self.command("QUIT").await.map(|_| ())
     }
 }
 
@@ -223,7 +223,7 @@ impl Mail {
             };
             now.push((uid, None));
         }
-        pop.quit().await;
+        let _ = pop.quit().await;
         self.list_is(&account.id, "INBOX", &now, &[], depth == held.len())?;
         // New is what stands behind the newest that was known. At the first look nothing is: all of it was there.
         let after = now.iter().rposition(|(uid, _)| known.contains(uid));
@@ -284,7 +284,7 @@ impl Mail {
         if held.is_empty() {
             out.back_to = None;
         }
-        pop.quit().await;
+        let _ = pop.quit().await;
         out.mail.sort_by_key(|s| std::cmp::Reverse((s.date.unwrap_or(0), s.uid)));
         Ok(out)
     }
@@ -295,7 +295,7 @@ impl Mail {
         let mut pop = self.pop(account, &password).await?;
         let n = self.pop_number(&mut pop, &account.id, uid).await?;
         let raw = pop.whole(n).await;
-        pop.quit().await;
+        let _ = pop.quit().await;
         raw
     }
 
@@ -318,7 +318,7 @@ impl Mail {
             let n = self.pop_number(&mut pop, &account.id, *uid).await?;
             pop.delete(n).await?;
         }
-        pop.quit().await;
+        pop.quit().await?;
         let ids = self.pop_ids(&account.id)?;
         self.db.with(|c| {
             for uid in uids {

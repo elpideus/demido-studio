@@ -1652,6 +1652,7 @@ dependencies = [
  "grammers-client",
  "grammers-crypto",
  "grammers-session",
+ "html5ever",
  "jiff 1.1.1",
  "keyring-core",
  "lettre",

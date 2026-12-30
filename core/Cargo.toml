@@ -23,6 +23,8 @@ clap = { version = "4.6", features = ["derive"] }
 directories = "6"
 # A web page turned into its readable text. Read from crates.io on 2026-11-21: 0.20.0, MIT (docs/research/15-search-and-fetch.md).
 dom_smoothie = "0.20"
+# What dom_smoothie takes HTML apart with, in the same version: here so that it can be stopped (web/page.rs).
+html5ever = "0.40"
 # Pages that are not written in UTF-8.
 encoding_rs = "0.8"
 # The text of a PDF that read_page fetched (web/pdf.rs). pdf-extract 0.12, MIT, on lopdf (MIT). Read 2026-11-22.

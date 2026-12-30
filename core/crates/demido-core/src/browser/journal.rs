@@ -222,6 +222,13 @@ pub struct Download {
     told: u64,
 }
 
+#[cfg(test)]
+impl Download {
+    pub(super) fn done(id: &str, name: &str, size: u64) -> Self {
+        Self { id: id.into(), owner: String::new(), name: name.into(), address: String::new(), received: size, total: size, state: "done".into(), why: None, at: crate::now_ms(), told: 10 }
+    }
+}
+
 /// A window a page opened.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Opened {
@@ -621,7 +628,9 @@ pub(super) async fn hear(mut news: broadcast::Receiver<News>, record: Arc<Record
                     told: 0,
                 };
                 events.tell("browser.page_download", Some(&owner), json!({ "download": d }));
-                let _ = events.append("browser.page_downloaded", (!owner.is_empty()).then_some(owner.as_str()), json!({ "name": d.name, "address": d.address }));
+                if !super::follow::is_private(&owner) {
+                    let _ = events.append("browser.page_downloaded", (!owner.is_empty()).then_some(owner.as_str()), json!({ "name": d.name, "address": d.address }));
+                }
                 downloads.lock().unwrap_or_else(|e| e.into_inner()).push(d);
             }
             "Browser.downloadProgress" => {

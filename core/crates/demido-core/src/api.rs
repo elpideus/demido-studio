@@ -2154,19 +2154,16 @@ async fn browser_downloads(State(app): State<App>, Query(q): Query<DownloadsQuer
 /// A file a page downloaded, to save under its name. Never shown as a page: a download, with `nosniff` and a
 /// `sandbox` policy, whatever the site said it was.
 #[utoipa::path(get, path = "/api/v1/browser/downloads/{id}/file", tag = "browser", params(("id" = String, Path, description = "The download's id")), responses((status = 200, description = "The file", content_type = "application/octet-stream"), (status = 404, body = Problem)))]
-async fn browser_download_file(State(app): State<App>, Path(id): Path<String>) -> Result<Response> {
+async fn browser_download_file(State(app): State<App>, Path(id): Path<String>, headers: HeaderMap) -> Result<Response> {
     let (d, file) = app.browser.download(&id).ok_or_else(|| Error::NotFound("That download is not kept, or has not finished.".into()))?;
-    let bytes = tokio::fs::read(&file).await.map_err(|e| Error::Other(e.to_string()))?;
     let encoded: String = d.name.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
     let plain_name: String = d.name.chars().map(|c| if c.is_ascii_graphic() && c != '"' && c != '\\' || c == ' ' { c } else { '_' }).collect();
-    Response::builder()
-        .header(header::CONTENT_TYPE, "application/octet-stream")
-        .header(header::CONTENT_DISPOSITION, format!("attachment; filename=\"{plain_name}\"; filename*=UTF-8''{encoded}"))
-        .header("x-content-type-options", "nosniff")
-        .header("content-security-policy", "sandbox; default-src 'none'")
-        .header(header::CACHE_CONTROL, "no-store")
-        .body(axum::body::Body::from(bytes))
-        .map_err(|e| Error::Other(e.to_string()))
+    // A piece at a time: it may be larger than the memory that is free.
+    let mut response = kept_file(&file, "application/octet-stream", &d.name, true, &headers).await?;
+    let named = header::HeaderValue::from_str(&format!("attachment; filename=\"{plain_name}\"; filename*=UTF-8''{encoded}")).map_err(|e| Error::Other(e.to_string()))?;
+    response.headers_mut().insert(header::CONTENT_DISPOSITION, named);
+    response.headers_mut().insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+    Ok(response)
 }
 
 /// Forgets a download and deletes its file; one still coming is stopped.
@@ -6526,6 +6523,30 @@ mod tests {
         let last = text.split("\n\n").find(|block| block.contains("event: server.stopping")).expect("it is said that it stops");
         assert!(last.contains(r#""kind":"restart""#), "and why: {last}");
         assert!(!text.contains("test.after"), "nothing is sent after the stop");
+    }
+
+    /// A download can be larger than the memory that is free: it is given out piece by piece, as asked for, under its name.
+    #[tokio::test]
+    async fn a_download_is_given_a_piece_at_a_time() {
+        let home = std::env::temp_dir().join(format!("demido-api-download-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&home).unwrap();
+        let app = app_whole(&home);
+        let id = app.browser.has_downloaded("Pl\u{e4}ne \"1\".html", b"<script>0123456789</script>");
+        let r = router(app);
+        let ask = |b: axum::http::request::Builder| r.clone().oneshot(b.header("authorization", format!("Bearer {KEY}")).body(Body::empty()).unwrap());
+        let whole = ask(request("GET", &format!("/api/v1/browser/downloads/{id}/file"))).await.unwrap();
+        let h = |name: &str| whole.headers().get(name).and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+        assert_eq!(
+            (whole.status(), h("content-type").as_str(), h("x-content-type-options").as_str(), h("cache-control").as_str()),
+            (StatusCode::OK, "application/octet-stream", "nosniff", "no-store")
+        );
+        assert!(h("content-security-policy").starts_with("sandbox"), "{}", h("content-security-policy"));
+        assert_eq!(h("content-disposition"), "attachment; filename=\"Pl_ne _1_.html\"; filename*=UTF-8''Pl%C3%A4ne%20%221%22.html");
+        assert_eq!(axum::body::to_bytes(whole.into_body(), 1 << 20).await.unwrap().as_ref(), b"<script>0123456789</script>");
+        let part = ask(request("GET", &format!("/api/v1/browser/downloads/{id}/file")).header("range", "bytes=8-11")).await.unwrap();
+        assert_eq!(part.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(axum::body::to_bytes(part.into_body(), 1 << 20).await.unwrap().as_ref(), b"0123");
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[tokio::test]

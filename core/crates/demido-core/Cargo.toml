@@ -13,6 +13,7 @@ base64.workspace = true
 bzip2.workspace = true
 directories.workspace = true
 dom_smoothie.workspace = true
+html5ever.workspace = true
 encoding_rs.workspace = true
 pdf-extract.workspace = true
 flate2.workspace = true

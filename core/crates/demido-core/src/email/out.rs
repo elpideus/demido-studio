@@ -504,7 +504,7 @@ impl Mail {
         })?;
         for (id, due_at, tries) in due {
             let past = now - due_at;
-            if tries == 0 && past > TOO_LATE {
+            if past > TOO_LATE {
                 self.db.with(|c| {
                     c.execute(
                         "UPDATE email_outbox SET state = 'held', problem = 'Demido was not running at its time, more than a day ago, so it was not sent.' WHERE id = ?1 AND state = 'waiting'",

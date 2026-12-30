@@ -410,7 +410,7 @@ async fn imap(stream: TcpStream, box_: Shared) {
                 let (name, to) = (b.told(args.first().map(String::as_str).unwrap_or_default()), args.get(1).map(|n| b.told(n)));
                 let there = b.held_in(&name).is_some();
                 let ok = match verb.as_str() {
-                    "CREATE" if !there => {
+                    "CREATE" if !there && !b.lacks.iter().any(|l| l == "CREATE") => {
                         let role = ["\\Archive", "\\Junk", "\\Trash", "\\Sent", "\\Drafts"].into_iter().find(|r| line.contains(*r));
                         b.folders.push(Folder { name, role, held: Vec::new() });
                         true
@@ -845,6 +845,10 @@ async fn pop3(stream: TcpStream, box_: Shared) {
                 let b = box_.lock().unwrap();
                 signed_in = user == b.user && arg == b.password;
                 if signed_in { b"+OK signed in\r\n".to_vec() } else { b"-ERR [AUTH] invalid credentials\r\n".to_vec() }
+            }
+            "QUIT" if box_.lock().unwrap().lacks.iter().any(|l| l == "QUIT") => {
+                let _ = write.write_all(b"-ERR some deleted messages not removed\r\n").await;
+                return;
             }
             "QUIT" => {
                 box_.lock().unwrap().inbox.retain(|h| !gone.contains(&h.uid));
