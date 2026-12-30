@@ -42,7 +42,7 @@ const begin = async () => {
   await act(async () => { await startCall('a', 'x') }); await settle()
 }
 const voice = () => FakeSocket.made.slice(before).filter((s) => s.url.endsWith('/calls/c1/voice'))
-const toasts = () => useToasts.getState().toasts.map((t) => t.text)
+const toasts = () => useToasts.getState().toasts.filter((t) => !t.leaving).map((t) => t.text)
 const muted = () => core.asked.filter((a) => a.method === 'PUT' && a.path.endsWith('/mute')).map((a) => a.body)
 
 describe('a call', () => {
@@ -68,6 +68,7 @@ describe('a call', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Turn on the microphone' })); await settle()
     expect(screen.queryByText(/cannot hear you/)).toBeNull()
     expect(screen.getByRole('button', { name: 'Mute' })).toBeTruthy()
+    expect(toasts()).toEqual([])
     expect(muted()).toEqual([])
     expect(voice()).toHaveLength(1)
     expect(asked).toHaveLength(2)
@@ -99,6 +100,55 @@ describe('a call', () => {
     await act(async () => give({ getTracks: () => [ear] })); await settle()
     expect(ear.stopped).toBe(1)
     expect(toasts()).toEqual([])
+  })
+})
+
+describe('a call another window has', () => {
+  const told = (more: Partial<Call>) => act(() => FakeSocket.made.forEach((s) => s.tells('linked.call', 'a', { ...call(more) })))
+  it('is taken here when the person asks, and given up when another takes it', async () => {
+    render(<TooltipProvider><ViewsOver /><CallLayer /></TooltipProvider>); await settle()
+    told({ window: true }); await settle()
+    expect(screen.getByRole('dialog', { name: 'Call with Charles' }).textContent).toContain('in another window')
+    expect(voice()).toHaveLength(0)
+    told({ window: false }); await settle()
+    expect(screen.getByRole('dialog', { name: 'Call with Charles' }).textContent).toContain('its window was closed')
+    fireEvent.click(screen.getByRole('button', { name: 'Continue here' })); await settle()
+    expect(voice()).toHaveLength(1)
+    expect(asked).toHaveLength(1)
+    expect(JSON.parse(sessionStorage.getItem('demido.calls')!)).toEqual(['a/c1'])
+    // Another window took it: this one's microphone is let go, and it does not take it back.
+    act(() => voice()[0].onmessage?.({ data: '{"type":"taken"}' })); await settle()
+    expect(ear.stopped).toBe(1)
+    act(() => voice()[0].breaks()); await settle(1100)
+    expect(voice()).toHaveLength(1)
+    expect(screen.getByRole('button', { name: 'Continue here' })).toBeTruthy()
+    expect(JSON.parse(sessionStorage.getItem('demido.calls')!)).toEqual([])
+  })
+
+  it('goes on after its connection breaks, and asks before the page is closed', async () => {
+    await begin()
+    const leaves = () => { const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return !e.defaultPrevented }
+    expect(leaves()).toBe(false)
+    act(() => voice()[0].breaks()); await settle(1100)
+    expect(voice()).toHaveLength(2)
+    expect(asked).toHaveLength(1)
+    told({ state: 'ended' }); await settle()
+    expect(leaves()).toBe(true)
+  })
+
+  it('goes on by itself after the page is loaded again', async () => {
+    core.reply('GET', /^\/linked\/calls$/, () => [call({ muted: true }), call({ id: 'c2', service: 'telegram', name: 'Dora' })])
+    core.reply('POST', /\/hangup$/, () => ({}))
+    sessionStorage.setItem('demido.calls', '["a/c1","a/c2"]')
+    vi.resetModules()
+    const again = await import('@/features/messages/calls')
+    const { useToasts: newToasts } = await import('@/data/toasts')
+    const ui = await import('@/ui')
+    render(<ui.TooltipProvider><again.CallLayer /></ui.TooltipProvider>); await settle()
+    expect(voice()).toHaveLength(1)
+    // A Telegram call's key was in the page: it is hung up, and that is said.
+    expect(core.asked.filter((a) => a.path.endsWith('/hangup')).map((a) => a.path)).toEqual(['/linked/a/calls/c2/hangup'])
+    expect(newToasts.getState().toasts.map((t) => t.text)).toEqual(['The call with Dora ended, because this page was loaded again.'])
   })
 })
 

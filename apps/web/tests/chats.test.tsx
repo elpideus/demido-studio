@@ -228,6 +228,14 @@ describe('the microphone', () => {
       expect(screen.queryByRole('button', { name: 'Send the voice message' })).toBeNull()
     })
 
+    it('and it is thrown away, the next words go into the message box', async () => {
+      const away = screen.getByRole('button', { name: 'Throw the recording away' })
+      away.focus(); fireEvent.click(away); await settle(30)
+      expect((document.activeElement as HTMLElement).tagName).toBe('TEXTAREA')
+      expect(letGo).toHaveBeenCalledOnce()
+      expect(sends('a')).toHaveLength(0)
+    })
+
     it('and goes away before there is any sound, that is said', async () => {
       act(() => now.ends('')); await settle(5)
       expect(screen.queryByRole('button', { name: 'Send the voice message' })).toBeNull()

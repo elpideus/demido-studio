@@ -28,11 +28,12 @@ export const isFailure = (t: Toast) => t.glyph === 'task-failed' || t.glyph === 
 const going = new Map<string, { timer: ReturnType<typeof setTimeout> | null; left: number; since: number }>()
 let held = false
 
-export function toast(text: string, action?: Toast['action'], glyph?: string, icon?: LucideIcon, title?: string) {
+/** Gives its id, for `dismissToast` once what it says is no longer so. */
+export function toast(text: string, action?: Toast['action'], glyph?: string, icon?: LucideIcon, title?: string): string {
   const t: Toast = { id: `toast-${made++}`, title, text, action, glyph, icon }
   if (isFailure(t)) {
     set({ toasts: [...get().toasts.filter((x) => !(isFailure(x) && x.text === text && x.title === title)), t] })
-    return
+    return t.id
   }
   const others = get().toasts
   // Of those that go by themselves, the newest three are enough at once.
@@ -42,6 +43,7 @@ export function toast(text: string, action?: Toast['action'], glyph?: string, ic
   announce(title ? `${title}: ${text}` : text)
   going.set(t.id, { timer: null, left: action ? 9000 : 4200, since: 0 })
   if (!held) run(t.id)
+  return t.id
 }
 function run(toastId: string) {
   const g = going.get(toastId)

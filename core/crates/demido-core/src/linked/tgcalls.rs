@@ -290,13 +290,14 @@ impl Linked {
     }
 
     /// The window that runs a Telegram call: its signaling out to Telegram (each message one packet, already
-    /// encrypted with the call's key), the other side's in, until the call ends or the window goes.
+    /// encrypted with the call's key), the other side's in, until the call ends or the window goes (`call_left`).
     pub async fn call_signaling(self: Arc<Self>, mut socket: WebSocket, id: String, call: String) {
         let held = {
             let mut calls = self.calls_held();
             calls.get_mut(&(id.clone(), call.clone())).filter(|g| g.call.telegram.is_some()).map(|g| (g.signals.subscribe(), std::mem::take(&mut g.early), g.call.telegram.clone().unwrap_or_default()))
         };
-        let Some((mut signals, early, t)) = held else {
+        let carrying = held.as_ref().and_then(|_| self.call_taken(&id, &call));
+        let (Some((mut signals, early, t)), Some(mut carrying)) = (held, carrying) else {
             let _ = socket.send(Message::Text(json!({ "type": "ended" }).to_string().into())).await;
             return;
         };
@@ -328,6 +329,10 @@ impl Linked {
                     Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
                     _ => {}
                 },
+                why = carrying.over() => {
+                    let _ = socket.send(why).await;
+                    break;
+                }
                 heard = signals.recv() => match heard {
                     Ok(data) => {
                         if socket.send(Message::Binary(data.into())).await.is_err() {

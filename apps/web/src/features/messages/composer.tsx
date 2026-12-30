@@ -90,6 +90,11 @@ export function Composer({ svc, chat, place, editing, saving, hint, keyboard, wo
   // A chat that is opened, a message that is answered or changed: the next thing is to write.
   const at = `${wordsOf(place)} ${editing?.id ?? ''} ${replyTo?.id ?? ''}`
   useEffect(() => { box.current?.focus({ preventScroll: true }) }, [at])
+  // So it is after a recording was sent or thrown away, unless the person is somewhere else by then.
+  useEffect(() => {
+    const page = box.current?.ownerDocument
+    if (page && !recorder.recording && page.activeElement === page.body) box.current!.focus({ preventScroll: true })
+  }, [recorder.recording])
 
   const put = (words: string) => {
     const el = box.current

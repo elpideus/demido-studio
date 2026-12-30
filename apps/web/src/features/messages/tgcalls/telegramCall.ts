@@ -8,7 +8,7 @@
    answers and candidates) goes encrypted with it, over the core's WebSocket and Telegram; the call itself is WebRTC,
    through Telegram's TURN servers, or straight between the two when Telegram allows it. */
 import { coreGet, coreSend } from '@/data/core'
-import { toast } from '@/data/toasts'
+import { dismissToast, toast } from '@/data/toasts'
 import { throughSpeaker } from '@/data/voice'
 import type { P2pMessage } from './lib/calls/p2p/messages'
 import { P2pCall, type P2pCallState, type P2pCallStreams } from './lib/calls/p2p/p2pCall'
@@ -73,6 +73,7 @@ export class TelegramCall {
   private said: { connection?: string; camera?: string } = {}
   private audio = new Audio()
   private why: string | undefined
+  private notice: string | null = null
   emojis?: string
   streams: P2pCallStreams = {}
   /** Something to show changed: the emojis, a picture, the connection. */
@@ -159,11 +160,23 @@ export class TelegramCall {
       setTimer,
       onPacket: (packet) => this.sendPacket(packet),
     })
+    this.connect()
+    await this.p2p.start()
+    this.heard()
+    this.onShow?.()
+    if (!this.outgoing && this.video && !this.ended) await this.p2p.setVideoSource('camera').catch(() => undefined)
+  }
+
+  /** Again when it breaks and the call goes on: the core keeps a call a few seconds for the window that runs it. */
+  private connect() {
+    if (this.ended) return
     const socket = new WebSocket(socketUrl(`${this.base}/signaling`))
     socket.binaryType = 'arraybuffer'
+    let over = false
     socket.onopen = () => { this.early.splice(0).forEach((p) => socket.send(p)) }
+    socket.onclose = () => { if (!over && !this.ended) window.setTimeout(() => this.connect(), 1000) }
     socket.onmessage = (m) => {
-      if (typeof m.data === 'string') return
+      if (typeof m.data === 'string') { over = true; return }
       const packet = new Uint8Array(m.data as ArrayBuffer)
       // In order, one after another: the channel decrypts each before the next.
       this.received = this.received.then(async () => {
@@ -172,10 +185,6 @@ export class TelegramCall {
       }).catch(() => {})
     }
     this.socket = socket
-    await this.p2p.start()
-    this.heard()
-    this.onShow?.()
-    if (!this.outgoing && this.video && !this.ended) await this.p2p.setVideoSource('camera').catch(() => undefined)
   }
 
   private sendPacket(packet: Uint8Array<ArrayBuffer>) {
@@ -218,8 +227,10 @@ export class TelegramCall {
   /** Said once each time it changes. */
   private heard() {
     const why = this.p2p?.getNoMicrophone()
-    if (why && why !== this.why) toast(`The other side cannot hear you: the microphone is not open. ${why}`, undefined, 'task-failed')
+    if (why === this.why) return
     this.why = why
+    if (this.notice) dismissToast(this.notice)
+    this.notice = why ? toast(`The other side cannot hear you: the microphone is not open. ${why}`, undefined, 'task-failed') : null
   }
 
   async setCamera(on: boolean) {

@@ -12,7 +12,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Maximize2, Mic, MicOff, Minimize2, Phone, PhoneOff, Video, VideoOff } from 'lucide-react'
 import { coreGet, coreSend, onCoreEvent, onMissed } from '@/data/core'
-import { toast } from '@/data/toasts'
+import { dismissToast, toast } from '@/data/toasts'
 import { openMicrophone, throughSpeaker } from '@/data/voice'
 import { Button, Icon, Tip } from '@/ui'
 import { length } from '@/ui/format'
@@ -24,6 +24,8 @@ import './calls.css'
 export interface Call {
   account: string; service?: string; telegram?: TelegramState | null; id: string; chat: string; name: string; state: 'ringing' | 'calling' | 'connecting' | 'connected' | 'ended'; incoming: boolean; video: boolean; at: number
   connected_at: number | null; muted: boolean; camera: boolean; their_camera: 'off' | 'on' | 'paused' | 'asked' | 'declined'; problem: string | null; why: string | null
+  /** A window carries its sound now; not said by a core older than this. */
+  window?: boolean
 }
 
 const enc = encodeURIComponent
@@ -31,8 +33,17 @@ const base = (account: string, call: string) => `/linked/${enc(account)}/calls/$
 const socketUrl = (path: string) => `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/v1${path}`
 const RATE = 16000
 
-/** The calls this window carries the sound and pictures of, by `account/call`. */
+/** The calls this window carries the sound and pictures of, by `account/call`. Known again after the page is loaded again:
+    the call went on meanwhile, and its sound goes on with it. */
 const carried = new Set<string>()
+const KEPT = 'demido.calls'
+const before = new Set<string>()
+try { for (const key of JSON.parse(sessionStorage.getItem(KEPT) ?? '[]') as string[]) before.add(key) } catch { /* nothing kept, or not allowed here */ }
+const keep = () => { try { sessionStorage.setItem(KEPT, JSON.stringify([...carried])) } catch { /* not allowed here */ } }
+const carry = (key: string) => { carried.add(key); keep() }
+const release = (key: string) => { carried.delete(key); keep() }
+// Closing the page ends a call in it: the browser asks first.
+if (typeof window !== 'undefined') window.addEventListener('beforeunload', (e) => { if (carried.size) e.preventDefault() })
 const keyOf = (c: { account: string; id: string }) => `${c.account}/${c.id}`
 const wanting = new Set<(c: Call) => void>()
 /** A camera opened before its call was known here (a video call starting, or answered with video). */
@@ -237,7 +248,7 @@ export async function startCall(account: string, chat: string, video = false, se
   if (service === 'telegram') {
     try {
       const { call, engine } = await TelegramCall.place<Call>(account, chat, video)
-      carried.add(keyOf(call))
+      carry(keyOf(call))
       telegramCalls.set(keyOf(call), engine)
       wanting.forEach((w) => w(call))
     } catch (e) {
@@ -249,7 +260,7 @@ export async function startCall(account: string, chat: string, video = false, se
   if (video && !stream) return
   try {
     const c = await coreSend<Call>('POST', `/linked/${enc(account)}/chats/${enc(chat)}/call${video ? '?video=true' : ''}`)
-    carried.add(keyOf(c))
+    carry(keyOf(c))
     if (stream) opened.set(keyOf(c), stream)
     wanting.forEach((w) => w(c))
   } catch (e) {
@@ -267,22 +278,35 @@ class Sound {
   private next = 0
   private ended = false
   private opening = false
+  private notice: string | null = null
   muted = false
   /** The microphone is not open, and was wanted: the other side hears nothing. */
   silent = false
 
-  /** `told`: whether the microphone is open has changed. */
-  constructor(private call: Call, private told: () => void) {}
+  /** `told`: whether the microphone is open has changed. `taken`: another window carries the call from now on. */
+  constructor(private call: Call, private told: () => void, private taken: () => void) {}
 
   /** The other side first: they are heard while the browser still asks about the microphone. */
   start() {
     this.play = new AudioContext()
     void throughSpeaker(this.play)
+    this.connect()
+    return this.listen()
+  }
+
+  /** Again when it breaks and the call goes on: the core keeps a call a few seconds for the window that carries it. */
+  private connect() {
+    if (this.ended) return
     const socket = new WebSocket(socketUrl(`${base(this.call.account, this.call.id)}/voice`))
     socket.binaryType = 'arraybuffer'
     this.socket = socket
-    socket.onmessage = (m) => { if (typeof m.data !== 'string') this.hear(m.data as ArrayBuffer) }
-    return this.listen()
+    let over = false
+    socket.onmessage = (m) => {
+      if (typeof m.data !== 'string') return this.hear(m.data as ArrayBuffer)
+      over = true
+      if (m.data.includes('"taken"')) this.taken()
+    }
+    socket.onclose = () => { if (!over && !this.ended) window.setTimeout(() => this.connect(), 1000) }
   }
 
   /** Opens the microphone; again when it could not be, or went away, and the person presses its button. */
@@ -293,7 +317,7 @@ class Sound {
       const stream = await openMicrophone(() => this.ended)
       if (!stream) return
       this.stream = stream
-      for (const track of stream.getTracks()) track.addEventListener('ended', () => { this.deaf(); toast(`The microphone went away. ${this.call.name} cannot hear you.`, undefined, 'task-failed') })
+      for (const track of stream.getTracks()) track.addEventListener('ended', () => this.deaf(`The microphone went away. ${this.call.name} cannot hear you.`))
       const capture = this.capture = new AudioContext()
       await capture.audioWorklet.addModule('/voice-capture.js')
       if (this.ended || this.capture !== capture) return
@@ -302,21 +326,29 @@ class Sound {
       worklet.port.onmessage = (e: MessageEvent<{ pcm: ArrayBuffer }>) => {
         if (!this.muted && this.socket?.readyState === WebSocket.OPEN) this.socket.send(e.data.pcm)
       }
+      this.heard()
       this.silent = false
       this.told()
     } catch (e) {
       if (this.ended) return
-      this.deaf()
-      toast(`The microphone could not be opened, so ${this.call.name} cannot hear you. ${(e as Error).message}`, undefined, 'task-failed')
+      this.deaf(`The microphone could not be opened, so ${this.call.name} cannot hear you. ${(e as Error).message}`)
     } finally {
       this.opening = false
     }
   }
 
-  private deaf() {
+  private deaf(why: string) {
     this.shut()
+    this.heard()
+    this.notice = toast(why, undefined, 'task-failed')
     this.silent = true
     this.told()
+  }
+
+  /** What was said about the microphone is no longer so. */
+  private heard() {
+    if (this.notice) dismissToast(this.notice)
+    this.notice = null
   }
 
   private shut() {
@@ -345,6 +377,7 @@ class Sound {
   stop() {
     this.ended = true
     this.shut()
+    this.heard()
     this.socket?.close()
     void this.play?.close().catch(() => {})
     this.socket = null; this.play = null
@@ -446,23 +479,26 @@ export function CallLayer() {
   const anyCall = calls.length > 0
   useEffect(() => { if (anyCall) void videoAble().then(setAble) }, [anyCall])
   useEffect(() => {
-    void coreGet<Call[]>('/linked/calls').then(setCalls, () => {})
+    /** This window no longer carries a call: it ended, or another has it. */
+    const give = (key: string) => {
+      sounds.current.get(key)?.stop()
+      sounds.current.delete(key)
+      pictures.current.get(key)?.stop()
+      pictures.current.delete(key)
+      opened.get(key)?.getTracks().forEach((t) => t.stop())
+      opened.delete(key)
+      telegramCalls.get(key)?.stop()
+      telegramCalls.delete(key)
+      release(key)
+      picturesChanged((n) => n + 1)
+    }
     const take = (c: Call) => {
       const key = keyOf(c)
       setCalls((all) => (c.state === 'ended' ? all.filter((x) => keyOf(x) !== key) : [...all.filter((x) => keyOf(x) !== key), c]))
       if (c.state === 'ended') {
-        sounds.current.get(key)?.stop()
-        sounds.current.delete(key)
-        pictures.current.get(key)?.stop()
-        pictures.current.delete(key)
-        opened.get(key)?.getTracks().forEach((t) => t.stop())
-        opened.delete(key)
-        telegramCalls.get(key)?.stop()
-        telegramCalls.delete(key)
-        carried.delete(key)
+        give(key)
         setEnded({ call: c, at: Date.now() })
         window.setTimeout(() => setEnded((e) => (e && keyOf(e.call) === key ? null : e)), 2500)
-        picturesChanged((n) => n + 1)
         return
       }
       if (!carried.has(key)) return
@@ -479,7 +515,7 @@ export function CallLayer() {
         return
       }
       if (c.state !== 'ringing' && !sounds.current.has(key)) {
-        const sound = new Sound(c, () => picturesChanged((n) => n + 1))
+        const sound = new Sound(c, () => picturesChanged((n) => n + 1), () => give(key))
         sound.muted = c.muted
         sounds.current.set(key, sound)
         void sound.start()
@@ -500,6 +536,18 @@ export function CallLayer() {
         p.unsend()
       }
     }
+    void coreGet<Call[]>('/linked/calls').then((all) => {
+      setCalls(all)
+      for (const c of all) {
+        const key = keyOf(c)
+        if (!before.delete(key) || carried.has(key) || c.state === 'ringing') continue
+        if (c.service !== 'telegram') { carry(key); take(c); continue }
+        // The key of a Telegram call was in the page, and nowhere else (G49): it cannot go on.
+        void coreSend('POST', `${base(c.account, c.id)}/hangup`).catch(() => {})
+        toast(`The call with ${c.name} ended, because this page was loaded again.`, undefined, 'task-failed')
+      }
+      before.clear()
+    }, () => {})
     wanting.add(take)
     const off = onCoreEvent('linked.call', (e) => { if (typeof e.data.id === 'string' && typeof e.data.state === 'string') take(e.data as unknown as Call) })
     // A call's steps are told and not kept: one that ended while the news was away would stay on the screen, its
@@ -533,13 +581,13 @@ export function CallLayer() {
   const shown = (x: Call) => setCalls((all) => all.map((y) => (keyOf(y) === keyOf(x) ? x : y)))
   const act = async (what: 'answer' | 'decline' | 'hangup', video = false) => {
     if (what === 'answer' && c.service === 'telegram') {
-      carried.add(key)
+      carry(key)
       try {
         const engine = await TelegramCall.answer(c.account, c.id, c.telegram ?? {}, video)
         telegramCalls.set(key, engine)
         engine.onShow = () => picturesChanged((n) => n + 1)
       } catch (e) {
-        carried.delete(key)
+        release(key)
         toast(`Not answered. ${(e as Error).message}`, undefined, 'task-failed')
       }
       return
@@ -548,11 +596,11 @@ export function CallLayer() {
       // A camera opened first, so a video answer never goes out without one.
       const stream = video ? await openCamera() : null
       if (stream) opened.set(key, stream)
-      carried.add(key)
+      carry(key)
       video = !!stream
     }
     void coreSend('POST', `${base(c.account, c.id)}/${what}${video ? '?video=true' : ''}`).catch((e: Error) => {
-      if (what === 'answer') { carried.delete(key); opened.get(key)?.getTracks().forEach((t) => t.stop()); opened.delete(key) }
+      if (what === 'answer') { release(key); opened.get(key)?.getTracks().forEach((t) => t.stop()); opened.delete(key) }
       toast(`Not done. ${e.message}`, undefined, 'task-failed')
     })
   }
@@ -602,7 +650,7 @@ export function CallLayer() {
           <strong>{c.name}</strong>
           <span>
             {said}
-            {!here && c.state !== 'ringing' ? ' · in another window' : ''}
+            {here || c.state === 'ringing' ? '' : c.window === false ? ' · its window was closed' : ' · in another window'}
             {c.their_camera === 'declined' && !c.camera ? ' · video declined' : ''}
             {c.problem ? ` · ${c.problem}` : ''}
           </span>
@@ -634,6 +682,7 @@ export function CallLayer() {
                 <Button size="sm" variant="ghost" iconOnly pressed={c.muted || silent} aria-label={silent ? 'Turn on the microphone' : c.muted ? 'Unmute' : 'Mute'} onClick={mute}><Icon icon={c.muted || silent ? MicOff : Mic} size="sm" /></Button>
               </Tip>
             )}
+            {!here && going && c.service !== 'telegram' && <Button size="sm" onClick={() => { carry(key); wanting.forEach((w) => w(c)) }}>Continue here</Button>}
             {here && going && (
               <Tip label={!canSend ? 'This browser cannot send video' : c.camera ? 'Turn off camera' : c.video || engine ? 'Turn on camera' : 'Ask to turn this into a video call'}>
                 <Button size="sm" variant="ghost" iconOnly pressed={c.camera} disabled={busy || (!canSend && !c.camera)} aria-label={c.camera ? 'Turn off camera' : 'Turn on camera'} onClick={() => void camera(!c.camera)}><Icon icon={c.camera ? Video : VideoOff} size="sm" /></Button>

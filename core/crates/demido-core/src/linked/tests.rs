@@ -1105,6 +1105,33 @@ async fn whatsapp_calls_ring_are_answered_carry_both_voices_and_leave_a_line_in_
     let line = linked.one(&id, charles, "call-c-out").unwrap();
     assert!(line.text.starts_with("Voice call · ") && line.mine, "{}", line.text);
 
+    // One window carries a call. Another takes it, and the first is told; one that goes away and comes back keeps it; once
+    // none has it, it is hung up.
+    linked.call(&id, charles, false, &calls::CallKey::default()).await.unwrap();
+    until(|| linked.calls_now().into_iter().find(|c| c.state == "connected")).await;
+    let carried = || linked.calls_now().first().map(|c| c.window);
+    let hung_up = || s.asked.lock().unwrap().iter().filter(|v| v["do"] == "call_hangup").count();
+    let (before, a_moment) = (hung_up(), Duration::from_millis(60));
+    assert_eq!(carried(), Some(false));
+    let mut first = linked.call_taken(&id, "c-out").unwrap();
+    assert_eq!(carried(), Some(true));
+    let second = linked.call_taken(&id, "c-out").unwrap();
+    let told = tokio::time::timeout(Duration::from_secs(5), first.over()).await.unwrap();
+    assert!(told.to_text().unwrap().contains("taken"));
+    linked.call_left(&id, "c-out", first.turn, a_moment).await;
+    assert_eq!((carried(), hung_up()), (Some(true), before), "the one that gave it up ends nothing");
+    let ((), mut last) = tokio::join!(linked.call_left(&id, "c-out", second.turn, a_moment), async {
+        tokio::time::sleep(a_moment / 3).await;
+        assert_eq!(carried(), Some(false));
+        linked.call_taken(&id, "c-out").unwrap()
+    });
+    assert_eq!((carried(), hung_up()), (Some(true), before), "it came back in time");
+    linked.call_left(&id, "c-out", last.turn, a_moment).await;
+    assert!(linked.calls_now().is_empty(), "nobody has it any more");
+    assert_eq!(hung_up(), before + 1);
+    assert!(tokio::time::timeout(Duration::from_secs(5), last.over()).await.unwrap().to_text().unwrap().contains("ended"));
+    assert!(linked.call_taken(&id, "c-out").is_none());
+
     // Charles calls; it rings, by his chat and name; answered and hung up.
     linked.ask(&id, json!({ "do": "stand_in_ring", "call": "c-in" }), Duration::from_secs(5)).await.unwrap();
     let ringing = until(|| linked.calls_now().into_iter().find(|c| c.id == "c-in")).await;

@@ -8,12 +8,13 @@
 //! The window encodes the person's camera and decodes the other side's (WebCodecs); the core carries each picture
 //! between them over a second WebSocket, as it carries the voices.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::extract::ws::{Message, WebSocket};
 use serde::Serialize;
 use serde_json::{Value, json};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 use utoipa::ToSchema;
 
 pub use super::tgcalls::CallKey;
@@ -22,6 +23,10 @@ use crate::{Error, Result, now_ms};
 
 /// The bytes of one frame toward WhatsApp: 960 samples of 16-bit PCM, 60 ms at 16 kHz.
 pub const FRAME_BYTES: usize = 960 * 2;
+
+/// How long a call goes on with no window carrying it: enough for a page that is loaded again, or for another window to
+/// take it, and no longer, since the other side hears nothing meanwhile.
+const ALONE: Duration = Duration::from_secs(12);
 
 /// A call ringing or going, as the window shows it.
 #[derive(Clone, Debug, Serialize, ToSchema)]
@@ -48,6 +53,8 @@ pub struct Call {
     pub their_camera: String,
     /// What went wrong while the call went on, if something did: its connection failing.
     pub problem: Option<String>,
+    /// A window carries its sound now. False while none has it yet, and after the one that had it went away.
+    pub window: bool,
     /// Why it ended: declined, hung up, missed, taken on another device.
     pub why: Option<String>,
     /// A Telegram call's own state (G49): what Telegram says of it (`tg::phone_call_json`: its access hash, the key
@@ -74,6 +81,7 @@ impl Call {
             camera: false,
             their_camera: if video && incoming { "on".into() } else { "off".into() },
             problem: None,
+            window: false,
             why: None,
             telegram: None,
         }
@@ -90,11 +98,41 @@ pub(crate) struct Going {
     pub signals: broadcast::Sender<Vec<u8>>,
     /// Signaling that came before that window listened: given to it first, in order.
     pub early: Vec<Vec<u8>>,
+    /// How often a window has taken it. The one that took it last carries it; one before sees this move on, and stops.
+    pub turn: watch::Sender<u64>,
+}
+
+/// One window carrying one call, for as long as this is kept: however its socket ends, a sign-in taken away included, the
+/// call hears that the window is gone.
+pub(super) struct Carrying {
+    linked: Arc<Linked>,
+    id: String,
+    call: String,
+    pub turn: u64,
+    /// Moves on when another window takes the call; closed when the call is over.
+    pub moved: watch::Receiver<u64>,
+}
+
+impl Drop for Carrying {
+    fn drop(&mut self) {
+        let (linked, id, call, turn) = (self.linked.clone(), std::mem::take(&mut self.id), std::mem::take(&mut self.call), self.turn);
+        if let Ok(now) = tokio::runtime::Handle::try_current() {
+            now.spawn(async move { linked.call_left(&id, &call, turn, ALONE).await });
+        }
+    }
+}
+
+impl Carrying {
+    /// Waits until this window no longer carries the call, and says why, for the window: `taken` by another, or `ended`.
+    pub async fn over(&mut self) -> Message {
+        let why = if self.moved.changed().await.is_ok() { "taken" } else { "ended" };
+        Message::Text(json!({ "type": why }).to_string().into())
+    }
 }
 
 impl Going {
     pub(super) fn new(call: Call) -> Going {
-        Going { call, voice: broadcast::channel(64).0, pictures: broadcast::channel(32).0, signals: broadcast::channel(256).0, early: Vec::new() }
+        Going { call, voice: broadcast::channel(64).0, pictures: broadcast::channel(32).0, signals: broadcast::channel(256).0, early: Vec::new(), turn: watch::channel(0).0 }
     }
 }
 
@@ -239,13 +277,51 @@ impl Linked {
 
     /// The person hangs up, or stops calling.
     pub async fn hang_up(&self, id: &str, call: &str) -> Result<()> {
+        self.end_call(id, call, "you hung up").await
+    }
+
+    async fn end_call(&self, id: &str, call: &str, why: &str) -> Result<()> {
         if self.call_of(id, call)?.service == "telegram" {
-            return self.tg_end(id, call, "hangup", "you hung up").await;
+            return self.tg_end(id, call, "hangup", why).await;
         }
         let went = self.ask(id, json!({ "do": "call_hangup", "call": call }), Duration::from_secs(30)).await;
-        // Ended here whatever WhatsApp answered: the person asked for it.
-        self.call_said(id, call, Said::State { state: "ended".into(), why: Some("you hung up".into()) })?;
+        // Ended here whatever WhatsApp answered: the person asked for it, or nobody is there any more.
+        self.call_said(id, call, Said::State { state: "ended".into(), why: Some(why.into()) })?;
         went.map(|_| ())
+    }
+
+    /// A window takes a call: it carries it from now on, and the one that did before gives it up. None: there is no such
+    /// call any more.
+    pub(super) fn call_taken(self: &Arc<Self>, id: &str, call: &str) -> Option<Carrying> {
+        let mut held = self.calls_held();
+        let going = held.get_mut(&(id.to_string(), call.to_string()))?;
+        going.turn.send_modify(|n| *n += 1);
+        let moved = going.turn.subscribe();
+        let turn = *moved.borrow();
+        going.call.window = true;
+        let now = going.call.clone();
+        drop(held);
+        self.told(id, &now);
+        Some(Carrying { linked: self.clone(), id: id.into(), call: call.into(), turn, moved })
+    }
+
+    /// The window that carried a call is gone. A page that was loaded again comes back to it in a moment, and another
+    /// window may take it; when none has by `wait`, it is hung up: nobody is left talking to an empty room.
+    pub(super) async fn call_left(&self, id: &str, call: &str, turn: u64, wait: Duration) {
+        let key = (id.to_string(), call.to_string());
+        let left = {
+            let mut held = self.calls_held();
+            held.get_mut(&key).filter(|g| *g.turn.borrow() == turn).map(|g| {
+                g.call.window = false;
+                g.call.clone()
+            })
+        };
+        let Some(left) = left else { return };
+        self.told(id, &left);
+        tokio::time::sleep(wait).await;
+        if self.calls_held().get(&key).is_some_and(|g| *g.turn.borrow() == turn) {
+            let _ = self.end_call(id, call, "its window was closed").await;
+        }
     }
 
     /// The person's microphone muted in a call, or not.
@@ -397,9 +473,11 @@ impl Linked {
     }
 
     /// The window that carries a call: the person's microphone in (16 kHz mono 16-bit PCM, any length a
-    /// message), the other side's voice out (60 ms a message), until the call ends or the window goes.
-    pub async fn call_voice(&self, mut socket: WebSocket, id: String, call: String) {
-        let Some(mut voice) = self.calls_held().get(&(id.clone(), call.clone())).map(|g| g.voice.subscribe()) else {
+    /// message), the other side's voice out (60 ms a message), until the call ends, another window takes it, or the
+    /// window goes (`call_left`).
+    pub async fn call_voice(self: Arc<Self>, mut socket: WebSocket, id: String, call: String) {
+        let voice = self.calls_held().get(&(id.clone(), call.clone())).map(|g| g.voice.subscribe());
+        let (Some(mut voice), Some(mut carrying)) = (voice, self.call_taken(&id, &call)) else {
             let _ = socket.send(Message::Text(json!({ "type": "ended" }).to_string().into())).await;
             return;
         };
@@ -419,6 +497,10 @@ impl Linked {
                     Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
                     _ => {}
                 },
+                why = carrying.over() => {
+                    let _ = socket.send(why).await;
+                    break;
+                }
                 heard = voice.recv() => match heard {
                     Ok(pcm) => {
                         if socket.send(Message::Binary(pcm.into())).await.is_err() {
