@@ -268,7 +268,8 @@ function Window({ win, front, area }: { win: Win; front: boolean; area: React.Re
     bar.addEventListener('lostpointercapture', up)
   }
 
-  /** Resizing from an edge or a corner: live, no smaller than the smallest window. */
+  /** Resizing from an edge or a corner: live, no smaller than the smallest window, and no further than the desktop goes: the
+      pointer can leave Demido's window, and an edge out there could not be taken hold of again. */
   const startResize = (edge: Edge) => (e: ReactPointerEvent<HTMLElement>) => {
     if (e.button !== 0 || win.pinned) return
     e.stopPropagation()
@@ -279,14 +280,16 @@ function Window({ win, front, area }: { win: Win; front: boolean; area: React.Re
     const start = { px: e.clientX, py: e.clientY, x: win.x, y: win.y, w: win.w, h: win.h }
     let r: Rect = { x: win.x, y: win.y, w: win.w, h: win.h }
     const el = box.current!
+    const desk = area.current!.getBoundingClientRect()
+    const most = { x: Math.min(0, win.x), w: Math.max(desk.width - win.x, win.w), h: Math.max(desk.height - win.y, win.h) }
     setMoving('resize')
     const move = (ev: PointerEvent) => {
       const dx = ev.clientX - start.px, dy = ev.clientY - start.py
       r = { x: start.x, y: start.y, w: start.w, h: start.h }
-      if (edge.includes('e')) r.w = Math.max(MIN.w, start.w + dx)
-      if (edge.includes('s')) r.h = Math.max(MIN.h, start.h + dy)
-      if (edge.includes('w')) { r.w = Math.max(MIN.w, start.w - dx); r.x = start.x + start.w - r.w }
-      if (edge.includes('n')) { r.h = Math.max(MIN.h, start.h - dy); r.y = Math.max(0, start.y + start.h - r.h) }
+      if (edge.includes('e')) r.w = Math.max(MIN.w, Math.min(most.w, start.w + dx))
+      if (edge.includes('s')) r.h = Math.max(MIN.h, Math.min(most.h, start.h + dy))
+      if (edge.includes('w')) { r.w = Math.max(MIN.w, Math.min(start.x + start.w - most.x, start.w - dx)); r.x = start.x + start.w - r.w }
+      if (edge.includes('n')) { r.h = Math.max(MIN.h, Math.min(start.y + start.h, start.h - dy)); r.y = start.y + start.h - r.h }
       el.style.translate = `${r.x}px ${r.y}px`
       el.style.width = `${r.w}px`
       el.style.height = `${r.h}px`

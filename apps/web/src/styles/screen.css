@@ -25,6 +25,8 @@
   .scr:has(> .scr__side):has(> .scr__mid) { grid-template-columns: auto auto minmax(0, 1fr); }
   .scr__mid, .scr__main, .scr__details { border-inline-start: var(--d-stroke-hairline) solid var(--d-color-border-hairline); }
   .scr > .scr__col:first-child { border-inline-start: 0; }
+  /* A list is pressed, not read: selecting text beside it takes none of it along. */
+  .scr__side, .scr__mid { -webkit-user-select: none; user-select: none; }
   /* What is open stands a shade before the lists beside it. */
   .scr__main, .scr__details { background: var(--d-color-bg-surface); }
 

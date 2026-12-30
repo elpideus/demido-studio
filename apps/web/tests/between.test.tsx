@@ -400,3 +400,35 @@ describe('the dock', () => {
     css.remove()
   })
 })
+
+describe('the edges of a window', () => {
+  /** Takes hold of an edge, goes there and lets go. */
+  async function pull(edge: string, by: { x: number; y: number }) {
+    const handle = document.querySelector<HTMLElement>(`.win[data-front] .win__edge[data-edge="${edge}"]`)!
+    handle.setPointerCapture = () => {}
+    const at = (type: string, x: number, y: number) => act(() => void handle.dispatchEvent(Object.assign(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y }), { pointerId: 1 })))
+    at('pointerdown', 500, 400); at('pointermove', 500 + by.x, 400 + by.y); at('pointerup', 500 + by.x, 400 + by.y)
+    await settle(20)
+    const { x, y, w, h } = front()!
+    return { x, y, w, h }
+  }
+
+  it('follow the pointer as far as the desktop goes, and never to where they could not be taken hold of again', async () => {
+    await desktop('dock')
+    const area = document.querySelector<HTMLElement>('.desk__area')!
+    area.getBoundingClientRect = () => ({ left: 64, top: 8, width: 1528, height: 884, right: 1592, bottom: 892, x: 64, y: 8 }) as DOMRect
+    const id = front()!.id
+    act(() => useDesk.setState((s) => ({ wins: s.wins.map((w) => (w.id === id ? { ...w, x: 100, y: 50, w: 900, h: 600, snap: null } : w)) })))
+    expect(await pull('se', { x: 40, y: 30 })).toEqual({ x: 100, y: 50, w: 940, h: 630 })
+    // The pointer has left Demido's window: at the right and below, then at the left and above.
+    expect(await pull('se', { x: 3000, y: 2000 })).toEqual({ x: 100, y: 50, w: 1428, h: 834 })
+    expect(await pull('nw', { x: -3000, y: -2000 })).toEqual({ x: 0, y: 0, w: 1528, h: 884 })
+    // Too small, from the left: the other side stays where it is.
+    const least = await pull('w', { x: 5000, y: 0 })
+    expect([least.x + least.w, least.w < 500]).toEqual([1528, true])
+    // One that lies half outside may be made smaller, and not larger.
+    act(() => useDesk.setState((s) => ({ wins: s.wins.map((w) => (w.id === id ? { ...w, x: 1000, y: 50, w: 900, h: 600 } : w)) })))
+    expect((await pull('e', { x: 200, y: 0 })).w).toBe(900)
+    expect((await pull('e', { x: -100, y: 0 })).w).toBe(800)
+  })
+})
