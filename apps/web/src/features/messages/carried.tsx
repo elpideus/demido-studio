@@ -7,7 +7,7 @@ import { Check, Copy, FileText, ImageIcon, MapPin, Pause, Play, UserRound } from
 import { toast } from '@/data/toasts'
 import { Button, Icon } from '@/ui'
 import { copyText } from '@/ui/clipboard'
-import { length, shortSize } from '@/ui/format'
+import { length, plural, shortSize } from '@/ui/format'
 import { Document } from './document'
 import './carried.css'
 
@@ -298,7 +298,7 @@ export function Carried({ line, account, service, local, onOpen, onVote }: { lin
       return (
         <Document name={m.name ?? 'Document'} at={src || undefined} save={local === undefined ? fileUrl(account, line.chat, line.id, true) : local || undefined}>
           {shown || tiny ? <img className="wa__doc-thumb" src={shown ?? tiny} alt="" /> : <span className="wa__doc-icon"><Icon icon={FileText} /></span>}
-          <span className="wa__doc-text"><strong>{m.name ?? 'Document'}</strong><span className="d-type-caption d-text-tertiary">{[m.pages ? `${m.pages} pages` : '', m.size ? shortSize(m.size) : '', (m.mime ?? '').split('/').pop()?.toUpperCase()].filter(Boolean).join(' · ')}</span></span>
+          <span className="wa__doc-text"><strong>{m.name ?? 'Document'}</strong><span className="d-type-caption d-text-tertiary">{[m.pages ? plural(m.pages, 'page') : '', m.size ? shortSize(m.size) : '', (m.mime ?? '').split('/').pop()?.toUpperCase()].filter(Boolean).join(' · ')}</span></span>
         </Document>
       )
     case 'location':

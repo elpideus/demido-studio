@@ -369,7 +369,7 @@ function KeepAsFile({ m }: { m: CoreMessage }) {
 /** Asks before saying a message again when later messages would go with it. */
 function AgainConfirm({ count, onYes, onNo }: { count: number; onYes: () => void; onNo: () => void }) {
   return (
-    <Dialog open onOpenChange={(o) => !o && onNo()} title="Send it again from here?" text={`The ${count} messages after it go. Files the model changed stay as they are.`}
+    <Dialog open onOpenChange={(o) => !o && onNo()} title="Send it again from here?" text={`${count === 1 ? 'The message after it goes' : `The ${count} messages after it go`}. Files the model changed stay as they are.`}
       actions={<><Button onClick={onNo}>Cancel</Button><Button variant="primary" onClick={onYes}>Send again</Button></>} />
   )
 }

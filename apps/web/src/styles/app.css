@@ -374,9 +374,20 @@
     z-index: var(--d-z-dialog);
     max-height: calc(100dvh - 2 * var(--d-space-32));
     overflow-y: auto;
-    translate: -50% -50%;
+    /* In the middle, or where it was moved to by its title. */
+    translate: calc(-50% + var(--moved-x, 0px)) calc(-50% + var(--moved-y, 0px));
     transition: opacity var(--d-duration-base) var(--d-ease-out), scale var(--d-duration-moderate) var(--d-ease-out);
   }
+  /* The whole of its top moves it, not only the words. */
+  .app-dialog:not(.app-dialog--full) > .d-dialog__title {
+    margin: calc(-1 * var(--d-space-20)) calc(-1 * var(--d-space-20)) 0;
+    padding: var(--d-space-20) var(--d-space-20) 0;
+    cursor: default;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: none;
+  }
+  .app-dialog:not(.app-dialog--full) > .d-dialog__title[data-moving] { cursor: grabbing; }
   .app-dialog--wide {
     width: min(40rem, calc(100vw - 2 * var(--d-space-16)));
   }
@@ -1342,7 +1353,7 @@ span.chat__ring { -webkit-mask: none; mask: none; background: none; }
     font-size: var(--d-type-caption-size);
     line-height: var(--d-type-caption-leading);
     -webkit-box-orient: vertical;
-    -webkit-line-clamp: 3;
+    -webkit-line-clamp: 6;
   }
   .look__acts { display: flex; flex-wrap: wrap; gap: var(--d-space-8); }
   @media (prefers-reduced-motion: reduce) { .look__mini { transition: none; } }

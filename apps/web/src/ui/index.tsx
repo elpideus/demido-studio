@@ -1,6 +1,6 @@
 /* Thin React wrappers around the brand components (brand/css/components). They add no styles of their own:
    the look lives in the brand kit, so the kit page and the app cannot drift apart. */
-import { Children, createContext, type ButtonHTMLAttributes, type CSSProperties, type ReactNode, useCallback, useContext, useEffect, useId, useInsertionEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
+import { Children, createContext, type ButtonHTMLAttributes, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, useContext, useEffect, useId, useInsertionEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
 import { Dialog as BaseDialog } from '@base-ui/react/dialog'
 import { Menu as BaseMenu } from '@base-ui/react/menu'
 import { ContextMenu as BaseContextMenu } from '@base-ui/react/context-menu'
@@ -271,10 +271,60 @@ export function selectedWithin(el: Element | null): string {
 // ───────────── dialog ─────────────
 /** A question or a form over the window. What stands in it is the same gap apart, a `form`'s own things too: nothing in it
     needs a margin. Closed, it gives the keyboard back to what opened it. */
+/** Moves a dialog by its title, as a window is moved by its bar: what it lies over can be seen while it is answered. Its
+    title always stays within reach, also when the window it is in is made smaller. A double press puts it back. */
+function useMoves(box: RefObject<HTMLElement | null>) {
+  const heard = useRef<(() => void) | null>(null)
+  useEffect(() => () => heard.current?.(), [])
+  const at = () => ({ x: parseFloat(box.current?.style.getPropertyValue('--moved-x') ?? '') || 0, y: parseFloat(box.current?.style.getPropertyValue('--moved-y') ?? '') || 0 })
+  const put = (x: number, y: number) => {
+    const el = box.current
+    if (!el) return
+    const page = el.ownerDocument.documentElement
+    // From the middle, where the styles put it: as far as leaves a piece of its title on the page.
+    const side = Math.max(0, (page.clientWidth + el.offsetWidth) / 2 - 96)
+    const up = Math.max(0, (page.clientHeight - el.offsetHeight) / 2)
+    const down = Math.max(0, (page.clientHeight + el.offsetHeight) / 2 - 56)
+    el.style.setProperty('--moved-x', `${Math.min(side, Math.max(-side, x))}px`)
+    el.style.setProperty('--moved-y', `${Math.min(down, Math.max(-up, y))}px`)
+  }
+  const press = (e: ReactPointerEvent<HTMLElement>) => {
+    if (e.button !== 0) return
+    const bar = e.currentTarget
+    const start = { x: e.clientX, y: e.clientY }
+    const from = at()
+    let moving = false
+    bar.setPointerCapture(e.pointerId)
+    const move = (ev: PointerEvent) => {
+      const by = { x: ev.clientX - start.x, y: ev.clientY - start.y }
+      if (!moving && Math.hypot(by.x, by.y) < 4) return
+      moving = true
+      bar.setAttribute('data-moving', '')
+      put(from.x + by.x, from.y + by.y)
+    }
+    const ends = ['pointerup', 'pointercancel', 'lostpointercapture'] as const
+    const end = () => {
+      bar.removeAttribute('data-moving')
+      bar.removeEventListener('pointermove', move)
+      for (const over of ends) bar.removeEventListener(over, end)
+    }
+    bar.addEventListener('pointermove', move)
+    for (const over of ends) bar.addEventListener(over, end)
+    if (heard.current) return
+    const view = bar.ownerDocument.defaultView!
+    const smaller = () => { const now = at(); if (now.x || now.y) put(now.x, now.y) }
+    view.addEventListener('resize', smaller)
+    heard.current = () => view.removeEventListener('resize', smaller)
+  }
+  // The keyboard stays in the box it is in: moving a dialog is not leaving what is typed.
+  return { onPointerDown: press, onMouseDown: (e: ReactMouseEvent) => e.preventDefault(), onDoubleClick: () => put(0, 0) }
+}
+
 export function Dialog({ open, onOpenChange, title, text, children, actions, wide, full }: { open: boolean; onOpenChange: (open: boolean) => void; title: string; text?: ReactNode; children?: ReactNode; actions?: ReactNode; wide?: boolean; full?: boolean }) {
   const layer = useLayer()
   const from = useOpener(open)
   const box = useRef<HTMLElement | null>(null)
+  const moves = useMoves(box)
   const back = () => {
     const now = box.current?.ownerDocument.activeElement
     // Closing it put the keyboard somewhere on purpose, or opened another dialog: it stays there.
@@ -285,7 +335,7 @@ export function Dialog({ open, onOpenChange, title, text, children, actions, wid
       <BaseDialog.Portal container={layer}>
         <BaseDialog.Backdrop className="app-scrim" />
         <BaseDialog.Popup ref={(el: HTMLDivElement | null) => { if (!el) return; box.current = el; if (from.current) openedFrom.set(el, from.current) }} finalFocus={back} className={cx('d-dialog app-dialog', wide && 'app-dialog--wide', full && 'app-dialog--full')}>
-          <BaseDialog.Title className="d-dialog__title">{title}</BaseDialog.Title>
+          <BaseDialog.Title className="d-dialog__title" {...(full ? {} : moves)}>{title}</BaseDialog.Title>
           {text && <BaseDialog.Description className="d-dialog__text">{text}</BaseDialog.Description>}
           {Children.toArray(children).length > 0 && <div className="d-dialog__body">{children}</div>}
           {actions && <div className="d-dialog__actions">{actions}</div>}

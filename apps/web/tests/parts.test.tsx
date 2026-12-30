@@ -80,6 +80,34 @@ describe('a dialog', () => {
     rerender(<TooltipProvider><Dialog open onOpenChange={() => {}} title="Nothing">{false}</Dialog></TooltipProvider>)
     expect(document.querySelector('.d-dialog__body')).toBeNull()
   })
+  it('is moved by its title, never out of reach, and put back by a double press', async () => {
+    const { rerender } = show(<Dialog open onOpenChange={() => {}} title="Move me">{false}</Dialog>)
+    const box = screen.getByRole('dialog'), title = screen.getByText('Move me')
+    const page = document.documentElement
+    vi.spyOn(page, 'clientWidth', 'get').mockReturnValue(1000); vi.spyOn(page, 'clientHeight', 'get').mockReturnValue(800)
+    vi.spyOn(box, 'offsetWidth', 'get').mockReturnValue(400); vi.spyOn(box, 'offsetHeight', 'get').mockReturnValue(300)
+    title.setPointerCapture = () => {}
+    const at = () => [box.style.getPropertyValue('--moved-x'), box.style.getPropertyValue('--moved-y')]
+    const drag = (x: number, y: number) => {
+      fireEvent.pointerDown(title, { button: 0, pointerId: 1, clientX: 500, clientY: 260 })
+      fireEvent.pointerMove(title, { pointerId: 1, clientX: 500 + x, clientY: 260 + y })
+      fireEvent.pointerUp(title, { pointerId: 1 })
+    }
+    // A press on it leaves the keyboard where it is.
+    expect(fireEvent.mouseDown(title, { button: 0 })).toBe(false)
+    drag(2, 1); expect(at()).toEqual(['', ''])
+    drag(120, 40); expect(at()).toEqual(['120px', '40px'])
+    // On from where it is, and let go: the pointer moves on alone.
+    drag(-20, 10); expect(at()).toEqual(['100px', '50px'])
+    fireEvent.pointerMove(title, { pointerId: 1, clientX: 0, clientY: 0 }); expect(at()).toEqual(['100px', '50px'])
+    drag(5000, 5000); expect(at()).toEqual(['604px', '494px'])
+    drag(-9000, -9000); expect(at()).toEqual(['-604px', '-250px'])
+    vi.spyOn(page, 'clientWidth', 'get').mockReturnValue(600); fireEvent(window, new Event('resize')); expect(at()).toEqual(['-404px', '-250px'])
+    fireEvent.doubleClick(title); expect(at()).toEqual(['0px', '0px'])
+    // One as large as the page has nowhere to go.
+    rerender(<TooltipProvider><Dialog full open onOpenChange={() => {}} title="Move me">{false}</Dialog></TooltipProvider>)
+    drag(50, 50); expect(at()).toEqual(['0px', '0px'])
+  })
 })
 
 describe('one of a few', () => {
