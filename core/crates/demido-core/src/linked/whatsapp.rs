@@ -313,6 +313,8 @@ pub struct StandIn {
     pub rich: bool,
     /// Charles calls a few seconds after linking (the window's trial of calls, G42).
     pub ring: bool,
+    /// The next account is of another number: one that is linked already is not linked twice.
+    pub another: std::sync::atomic::AtomicBool,
     /// How many times the helper was started.
     pub tried: std::sync::atomic::AtomicUsize,
     /// What becomes of the next messages sent, one after another; those after them go at once.
@@ -334,11 +336,12 @@ async fn stand_in(s: std::sync::Arc<StandIn>, phone: Option<String>, side: tokio
         None => json!({ "event": "qr", "code": "2@stand-in,qr" }),
     };
     let rich = s.rich;
+    let number = if s.another.load(std::sync::atomic::Ordering::SeqCst) { "15550002" } else { "15550001" };
     // Linked already, it has nothing to show the person.
     let again = s.tried.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0;
     for v in [
         if again { json!({ "event": "connected" }) } else { first },
-        json!({ "event": "linked", "id": "15550001@s.whatsapp.net", "name": "Ada", "phone": "+15550001" }),
+        json!({ "event": "linked", "id": format!("{number}@s.whatsapp.net"), "name": "Ada", "phone": format!("+{number}") }),
         json!({ "event": "chat", "id": "15550002@s.whatsapp.net", "name": "Charles", "kind": "direct" }),
         json!({ "event": "message", "chat": "15550002@s.whatsapp.net", "chat_name": "Charles", "kind": "direct", "id": "m1", "from_id": "15550002@s.whatsapp.net", "from_name": "Charles", "mine": false, "text": "Tea at four?", "at": 2_000 }),
         // History, as the phone sends it at linking: a chat with no name of its own and WhatsApp's unread count,

@@ -220,7 +220,7 @@ async fn a_message_that_may_have_arrived_is_said_so_and_a_second_try_does_not_se
     // A no is a no: certain, and not mistaken for the other.
     s.fates.lock().unwrap().push_back(Fate::No("CHAT_WRITE_FORBIDDEN"));
     let no = t.linked.send_full(&id, "100", words("May I?", "k2")).await.unwrap_err();
-    assert!(matches!(&no, Error::Net(why) if why.contains("CHAT_WRITE_FORBIDDEN")), "{no:?}");
+    assert!(matches!(&no, Error::Net(why) if why == "You may not write in this chat."), "{no:?}");
 
     // WhatsApp's helper stops while a message goes; then Charles's phone says it arrived.
     let id = t.whatsapp().await;
@@ -935,7 +935,9 @@ async fn a_file_that_arrived_after_all_is_not_asked_for_again() {
 async fn one_accounts_slow_message_holds_up_no_other_accounts_schedule() {
     let s = Arc::new(whatsapp::StandIn::default());
     let t = there("demido-faults-schedules", |l| l.whatsapp = whatsapp::Way::StandIn(s.clone()));
-    let (first, second) = (t.whatsapp().await, t.whatsapp().await);
+    let first = t.whatsapp().await;
+    s.another.store(true, std::sync::atomic::Ordering::SeqCst);
+    let second = t.whatsapp().await;
     let due = async |id: &str, text: &str| {
         let one = t.linked.schedule(id, CHARLES, now_ms() + 3_600_000, more::Outgoing { text: text.into(), ..more::Outgoing::default() }).await.unwrap();
         t.linked.db.with(|c| c.execute("UPDATE linked_scheduled SET at = ?2 WHERE id = ?1", rusqlite::params![one.id, now_ms() - 1000])).unwrap();

@@ -158,7 +158,7 @@ async fn a_discord_account_is_linked_by_its_token_its_chats_and_messages_kept_an
     let account = linked.link(ask(" \"person-token\" ", true)).await.unwrap();
     assert_eq!((account.name.as_str(), account.handle.as_str(), account.state.as_str()), ("Ada", "ada", "linked"));
     assert_eq!(w.vault.get(&format!("linked.{}", account.id)).unwrap().as_deref(), Some("person-token"), "kept in the vault, as given");
-    assert!(linked.link(ask("person-token", true)).await.unwrap_err().to_string().contains("linked already"));
+    assert!(linked.link(ask("person-token", true)).await.unwrap_err().to_string().contains("in Demido already"));
 
     // READY's chats, both shapes, and the new message, kept with one unread.
     let chats = until(|| linked.chats(&account.id).ok().filter(|c| c.iter().any(|c| c.unread > 0))).await;
