@@ -45,7 +45,8 @@ impl Chat {
         if session.schedule_id.is_some() {
             return None;
         }
-        Some((self.desk()?, window))
+        // Its browser may have been signed out since, while this waited to be said or is being answered (F40).
+        self.desk().filter(|desk| !desk.signed_out(&window)).map(|desk| (desk, window))
     }
 
     /// Whether the answer being written in a session is to someone at a window of Demido: then it has the desktop's tools.

@@ -250,6 +250,86 @@ async fn what_waits_is_said_from_the_window_it_was_sent_from() {
     w.end().await;
 }
 
+/// Has an answer being written for a second or more, to nobody at a window. Its model has chosen its tools by then.
+async fn a_long_answer(w: &World, session: &str) {
+    w.stand.word_every_ms.store(30, Ordering::Relaxed);
+    w.stand.replies.lock().unwrap().push_back("Once upon a time there was a ship. ".repeat(8));
+    say(w, session, "Tell me a story", None);
+    let begins = async {
+        while w.chat.unfinished(session).is_none_or(|now| now.text.is_empty()) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), begins).await.expect("it is being written");
+}
+
+/// F40, I42: what a browser sent before it was signed out is still said, and moves no window: neither its own, nor the one
+/// that is used now. The same for what is being answered already.
+#[tokio::test]
+async fn what_a_browser_sent_before_it_was_signed_out_moves_no_window() {
+    const THEIRS: &str = "window-of-a-lost-laptop";
+    let mut w = world("desk-signed-out");
+    let desk = with_desk(&mut w);
+    let asked = a_window(&w, &desk, does_it);
+    let signed_in = Arc::new(std::sync::Mutex::new(vec!["theirs".to_string(), "mine".to_string()]));
+    let known = signed_in.clone();
+    desk.asks_who_is_signed_in(move |sessions| sessions.iter().any(|s| known.lock().unwrap().contains(s)));
+    // The window that answers is mine. The other one was closed before its browser was signed out.
+    desk.is_in(WINDOW, &["mine".to_string()]);
+    desk.is_in(THEIRS, &["theirs".to_string()]);
+    let session = w.chat.start(None, Some("small")).await.unwrap();
+    decides(&w, "arrange_windows", json!({ "windows": ["mail: left"] }));
+    say(&w, &session.id, "Mail to the left", Some(THEIRS));
+    w.answered(&session.id).await;
+    assert_eq!(asked.lock().unwrap().len(), 1, "closed, and signed in: the window used last is asked");
+
+    // It waits behind an answer, and by the time it is said its browser is signed out.
+    a_long_answer(&w, &session.id).await;
+    w.chat.queue_from(&session.id, "Close my mail", false, &[], Some(THEIRS)).unwrap();
+    signed_in.lock().unwrap().retain(|s| s != "theirs");
+    decides(&w, "arrange_windows", json!({ "windows": ["mail: close"] }));
+    w.stand.word_every_ms.store(0, Ordering::Relaxed);
+    let said = async {
+        loop {
+            let all = w.sessions.messages(&session.id).unwrap();
+            if all.iter().any(|m| m.content == "Close my mail") && all.last().is_some_and(|m| m.role == "assistant" && m.state != "answering") {
+                break all;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let all = tokio::time::timeout(Duration::from_secs(20), said).await.expect("it is said all the same");
+    assert!(all.last().unwrap().steps.iter().all(|s| s.state != "done"), "{:?}", all.last().unwrap().steps);
+    assert_eq!(asked.lock().unwrap().len(), 1, "the window used last is another browser's");
+    w.end().await;
+}
+
+/// The same after Demido was started again: what waits is kept, from which window it came is not, so it moves none.
+#[tokio::test]
+async fn what_waited_over_a_restart_moves_no_window() {
+    let mut w = world("desk-restart");
+    let desk = with_desk(&mut w);
+    let asked = a_window(&w, &desk, does_it);
+    let session = w.chat.start(None, Some("small")).await.unwrap();
+    a_long_answer(&w, &session.id).await;
+    let waits = w.chat.queue_from(&session.id, "Close my mail", false, &[], Some(WINDOW)).unwrap();
+    w.chat.close(Duration::from_secs(5)).await;
+    assert_eq!(w.chat.queued(&session.id).unwrap().len(), 1);
+    w.sessions.close_unfinished().unwrap();
+
+    // Another Demido on the same data, with the same window open on it.
+    w.stand.word_every_ms.store(0, Ordering::Relaxed);
+    let desk = with_desk(&mut w);
+    let asked_since = a_window(&w, &desk, does_it);
+    w.stand.asked.lock().unwrap().clear();
+    decides(&w, "arrange_windows", json!({ "windows": ["mail: close"] }));
+    w.chat.send_now(&session.id, &waits.id).unwrap();
+    let answer = w.answered(&session.id).await;
+    assert!(answer.steps.iter().all(|s| s.state != "done") && !told_of_them(&w), "{:?}", answer.steps);
+    assert!(asked.lock().unwrap().is_empty() && asked_since.lock().unwrap().is_empty());
+    w.end().await;
+}
+
 /// Claude Code and OpenCode have them by the same rule, on the server Demido gives them for one turn.
 #[tokio::test]
 async fn a_program_has_them_only_in_an_answer_to_someone_at_a_window() {

@@ -191,7 +191,8 @@ pub struct Chat {
     /// The windows of Demido that are open (DECISIONS I42): what a model arranges for the person who asked from one.
     desk: Option<Arc<crate::desk::Desk>>,
     /// From which window what waits to be sent was sent, by its id: kept in memory only, so that what is said after a
-    /// restart was said from none.
+    /// restart was said from none. It is still said when that window's browser was signed out, but moves no window then
+    /// (`Desk::signed_out`).
     queued_at: Mutex<HashMap<String, String>>,
     /// Changes to the window (DECISIONS I21): a model finds, reads and changes its parts when the person asks. Set by
     /// the server.

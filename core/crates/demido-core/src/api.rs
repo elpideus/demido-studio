@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::Instant;
 
+use axum::body::HttpBody;
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::{self, Next};
@@ -319,8 +320,12 @@ impl IntoResponse for Error {
             Error::Json(_) => (StatusCode::BAD_REQUEST, "bad_json"),
             Error::Db(_) | Error::Io(_) | Error::Other(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
         };
-        if status.is_server_error() {
-            tracing::error!("{self}");
+        // Said to whoever asked, in words. Where another computer did not answer, those name it: a page read, a mail
+        // server, a server of the person's own. The log only says that one did not (F45).
+        match status {
+            StatusCode::INTERNAL_SERVER_ERROR => tracing::error!("{self}"),
+            _ if status.is_server_error() => tracing::warn!("Another computer did not answer, or refused ({code})."),
+            _ => {}
         }
         if let Error::TooFast { wait, .. } = &self {
             let seconds = wait.as_secs_f64().ceil() as u64;
@@ -354,17 +359,44 @@ impl LetIn {
         // A session also ends by its age, which nobody says.
         const LOOKED_AT_LEAST_EVERY: std::time::Duration = std::time::Duration::from_secs(3600);
         let mut changes = app.auth.changes();
-        loop {
-            let still = match &self {
-                LetIn::Key => true,
-                LetIn::Device(id) => app.signin.is_paired(id),
-                LetIn::Browser(prints) => app.auth.any_in(prints),
-            };
-            if !still {
-                return;
-            }
+        while self.still(&app) {
             let _ = tokio::time::timeout(LOOKED_AT_LEAST_EVERY, changes.changed()).await;
         }
+    }
+
+    /// Whether it still is.
+    fn still(&self, app: &App) -> bool {
+        match self {
+            LetIn::Key => true,
+            LetIn::Device(id) => app.signin.is_paired(id),
+            LetIn::Browser(prints) => app.auth.any_in(prints),
+        }
+    }
+
+    /// An answer that is still coming once it is handed over (a download, the event stream, a file on its way from a
+    /// service) ends when whoever asked for it is let in no more (F40). Here for all of them, so that none is forgotten.
+    fn hears(self, app: App, answer: Response) -> Response {
+        // What is there whole is on its way already.
+        if matches!(self, LetIn::Key) || answer.body().size_hint().exact().is_some() {
+            return answer;
+        }
+        // News may end at any time. Of anything else a part must not pass for the whole: it breaks off.
+        let news = answer.headers().get(header::CONTENT_TYPE).is_some_and(|t| t.as_bytes().starts_with(b"text/event-stream"));
+        let (head, body) = answer.into_parts();
+        let (mut rest, mut gone, mut over) = (body.into_data_stream(), Box::pin(self.gone(app)), false);
+        let body = futures_util::stream::poll_fn(move |cx| {
+            use std::task::Poll;
+            if over {
+                return Poll::Ready(None);
+            }
+            // Asked before each piece: a file is read as fast as it is taken, and there is always a next one.
+            if gone.as_mut().poll(cx).is_ready() {
+                over = true;
+                return Poll::Ready((!news).then(|| Err(axum::Error::new("signed out"))));
+            }
+            futures_util::StreamExt::poll_next_unpin(&mut rest, cx)
+        });
+        Response::from_parts(head, axum::body::Body::from_stream(body))
     }
 
     /// The window of Demido that opened a WebSocket. A page gives one no headers of its own, so the window names itself in its
@@ -411,6 +443,10 @@ fn window_name(said: &str) -> Option<String> {
     ((8..=64).contains(&said.len()) && said.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')).then(|| said.to_string())
 }
 
+fn not_let_in() -> Response {
+    problem(StatusCode::UNAUTHORIZED, "no_key", "This needs the key. Programs on this computer read it from Demido's data folder; a browser gets in with `demido open`.")
+}
+
 async fn guard(State(app): State<App>, mut req: Request, next: Next) -> Response {
     // Of a browser's cookies, only the sessions made at the address it is at go on: all that is asked of them after
     // (how fresh a sign-in is, which browser stays signed in) is asked of those.
@@ -436,6 +472,8 @@ async fn guard(State(app): State<App>, mut req: Request, next: Next) -> Response
         matches!(path, "/api/v1/sign-in" | "/api/v1/sign-in/passkey/start" | "/api/v1/sign-in/passkey/finish" | "/api/v1/sign-in/password") || (path == "/api/v1/pair" && req.method() == Method::POST);
     let needs_key = path.starts_with("/api/") && path != "/api/v1/health" && path != "/api/v1/openapi.json" && !signing_in;
     let mut at_window = None;
+    let mut let_in = None;
+    let changes = !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
     if needs_key {
         // The key, or a paired device's token (F26), or a browser's session.
         let device = || text(header::AUTHORIZATION).and_then(|h| h.strip_prefix("Bearer ")).and_then(|t| app.signin.device(t.trim()));
@@ -446,27 +484,40 @@ async fn guard(State(app): State<App>, mut req: Request, next: Next) -> Response
         } else if signed_in {
             LetIn::Browser(app.auth.prints(text(header::COOKIE)))
         } else {
-            return problem(StatusCode::UNAUTHORIZED, "no_key", "This needs the key. Programs on this computer read it from Demido's data folder; a browser gets in with `demido open`.");
+            return not_let_in();
         };
         // A browser sends cookies along with requests that other sites trigger. A change must come from our own pages. So
         // must a WebSocket: it is asked for with a GET, and any page may open one here and read all that comes. A page
         // of another program on this computer brings our cookie too: to a browser, another port is the same site.
-        let changes = !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
         let socket = headers.contains_key(header::UPGRADE);
-        if matches!(who, LetIn::Browser(_)) && (changes || socket) {
+        if let LetIn::Browser(sessions) = &who
+            && (changes || socket)
+        {
             let own = text(header::ORIGIN).and_then(|o| o.split("://").nth(1)).is_some_and(|o| o.eq_ignore_ascii_case(host));
             if !own {
                 let what = if changes { "change" } else { "connection" };
                 return problem(StatusCode::FORBIDDEN, "wrong_origin", format!("This {what} did not come from Demido's own pages, so it was refused."));
             }
             at_window = headers.get(WINDOW_HEADER).and_then(|v| v.to_str().ok()).and_then(window_name);
+            if let Some(window) = &at_window {
+                app.desk.is_in(window, sessions);
+            }
         }
+        let_in = Some(who.clone());
         req.extensions_mut().insert(who);
     }
     if let Some(window) = at_window {
         req.extensions_mut().insert(AtWindow(window));
     }
     let mut res = next.run(req).await;
+    if let Some(who) = let_in {
+        // Signed out while the answer was being found: what was asked for is not given any more. What was to be done is
+        // done, and says so, as signing out itself does.
+        if !changes && !who.still(&app) {
+            return not_let_in();
+        }
+        res = who.hears(app, res);
+    }
     // What the API says is true now and may not be a second later. A browser must not keep it.
     // (Keeping answers is done on purpose, in the core and in the UI's own store, never by accident in between.)
     if api && !res.headers().contains_key(header::CACHE_CONTROL) {
@@ -4775,10 +4826,9 @@ async fn events_list(State(app): State<App>, Query(q): Query<EventsQuery>) -> Re
 /// `events.here` comes at once and every 15 seconds: the connection is alive. The same news over a WebSocket, which a
 /// browser does not count among its six connections to one address: `/events/socket`.
 #[utoipa::path(get, path = "/api/v1/events/stream", tag = "events", responses((status = 200, description = "A stream of events. Each one's id is its number in the log. `events.missed` (no id) says that some were not sent.", content_type = "text/event-stream")))]
-async fn events_stream(State(app): State<App>, Extension(who): Extension<LetIn>, headers: HeaderMap) -> Sse<impl Stream<Item = std::result::Result<SseEvent, Infallible>>> {
+async fn events_stream(State(app): State<App>, headers: HeaderMap) -> Sse<impl Stream<Item = std::result::Result<SseEvent, Infallible>>> {
     let seen = headers.get("last-event-id").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<i64>().ok());
-    let news = futures_util::StreamExt::take_until(news::news(&app.events, seen, news::BEAT), who.gone(app));
-    Sse::new(news.map(|e| {
+    Sse::new(news::news(&app.events, seen, news::BEAT).map(|e| {
         let line = SseEvent::default().event(e.kind.clone()).data(serde_json::to_string(&e).unwrap_or_default());
         // Number 0 is news that is told and not kept. It has no place in the log, so it carries no id.
         Ok(if e.seq > 0 { line.id(e.seq.to_string()) } else { line })
@@ -5328,7 +5378,8 @@ async fn voice_talk(State(app): State<App>, Extension(who): Extension<LetIn>, Qu
         opened.voice = Some(voice);
     }
     opened.window = who.window_named(opened.window.as_deref());
-    if let Some(window) = &opened.window {
+    if let (Some(window), LetIn::Browser(sessions)) = (&opened.window, &who) {
+        app.desk.is_in(window, sessions);
         app.desk.used(window);
     }
     let (voice, chat, sessions, events) = (app.voice.clone(), app.chat.clone(), app.sessions.clone(), app.events.clone());
@@ -5516,6 +5567,9 @@ async fn openapi() -> Json<utoipa::openapi::OpenApi> {
 }
 
 pub fn router(app: App) -> Router {
+    // A window of a browser that was signed out is no window any more (F40, I42).
+    let auth = app.auth.clone();
+    app.desk.asks_who_is_signed_in(move |sessions| auth.any_in(sessions));
     let api = Router::new()
         .route("/health", get(health))
         .route("/openapi.json", get(openapi))
@@ -6120,8 +6174,9 @@ async fn serve_from_here(opts: Options) -> Result<()> {
     if forgotten > 0 {
         tracing::info!("Forgot {forgotten} log entries older than {keep} days.");
     }
-    if let Some(url) = &remote_url {
-        tracing::info!("Also listening beyond this computer, over HTTPS only: {url}. Sign in from another device with a link from `demido open --remote`.");
+    if remote_url.is_some() {
+        // Not at which address: that may be a name of the person's own.
+        tracing::info!("Also listening beyond this computer, over HTTPS only. Sign in from another device with a link from `demido open --remote`.");
     }
 
     let (stopping, mut stopped) = tokio::sync::watch::channel(false);
@@ -6228,7 +6283,7 @@ async fn serve_from_here(opts: Options) -> Result<()> {
         tokio::task::spawn_blocking(move || {
             for place in vaults.places().list().unwrap_or_default().into_iter().filter(|p| p.keep_in_step.is_some()) {
                 if let Err(e) = vaults.step(&place, None, None) {
-                    tracing::warn!("The vault \"{}\" could not be kept in step: {e}", place.name);
+                    tracing::warn!("The vault {} could not be kept in step: {e}", place.id);
                 }
             }
         });
@@ -6369,6 +6424,13 @@ mod tests {
 
     /// The same, with its sessions: for what only a model makes, such as an artifact.
     fn app_with_sessions(home: &std::path::Path) -> (Router, Arc<Auth>, Arc<EventLog>, Arc<Sessions>) {
+        let app = app_whole(home);
+        let (auth, events, sessions) = (app.auth.clone(), app.events.clone(), app.sessions.clone());
+        (router(app), auth, events, sessions)
+    }
+
+    /// All of it, before it is a server.
+    fn app_whole(home: &std::path::Path) -> App {
         let db = Arc::new(Db::memory().unwrap());
         let events = Arc::new(EventLog::new(db.clone()));
         let settings = Arc::new(Settings::load(db.clone(), events.clone()).unwrap());
@@ -6382,7 +6444,7 @@ mod tests {
         let chat = Arc::new(Chat::new(sessions.clone(), engine.clone(), events.clone(), settings.clone()).with_providers(providers.clone()).with_themes(themes.clone()).with_desk(desk.clone()));
         let schedules = Arc::new(crate::schedules::Schedules::new(db.clone()));
         let scheduler = Arc::new(crate::schedules::Scheduler::new(schedules, sessions.clone(), chat.clone(), events.clone()));
-        let app = App {
+        App {
             start: Arc::default(),
             settings: settings.clone(),
             events: events.clone(),
@@ -6421,9 +6483,7 @@ mod tests {
             deleted_in: home.join("deleted"),
             stop: Arc::default(),
             home: home.to_path_buf(),
-        };
-        let sessions = app.sessions.clone();
-        (router(app), auth, events, sessions)
+        }
     }
 
     fn request(method: &str, path: &str) -> axum::http::request::Builder {
@@ -7214,6 +7274,94 @@ mod tests {
         let device = format!("Bearer {}", paired["token"].as_str().unwrap());
         let (status, said) = send(&r, request("POST", "/api/v1/session/link").header("authorization", &device).body(Body::empty()).unwrap()).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "or a lost laptop would let itself in as a browser, for thirty days: {said}");
+    }
+
+    /// F40: signed out is out at once, for a download as for the news: what is still coming breaks off, and does not pass
+    /// for the whole file. Whoever has the key is given all of it.
+    #[tokio::test]
+    async fn a_download_breaks_off_when_its_browser_is_signed_out() {
+        const SIZE: usize = 3_000_000;
+        let home = crate::testing::TempDir::new("demido-api-download");
+        let (r, auth, _, sessions) = app_with_sessions(&home);
+        let folder = home.join("work");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("film.mp4"), vec![7u8; SIZE]).unwrap();
+        let session = sessions.create(Some("Films"), "small").unwrap();
+        sessions.set_folder(&session.id, Some(&folder.display().to_string())).unwrap();
+        let film = async |who: &str, what: &str| {
+            let res = r.clone().oneshot(request("GET", &format!("/api/v1/sessions/{}/files/content?path=film.mp4", session.id)).header(who, what).body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!((res.status(), res.headers()[header::CONTENT_LENGTH].to_str().unwrap()), (StatusCode::OK, SIZE.to_string().as_str()));
+            res.into_body().into_data_stream()
+        };
+        let cookie = format!("{COOKIE}={}", auth.a_session());
+        let (mut theirs, mut by_key) = (film("cookie", &cookie).await, film("authorization", &format!("Bearer {KEY}")).await);
+        assert!(theirs.next().await.unwrap().is_ok() && by_key.next().await.unwrap().is_ok());
+        assert!(auth.sign_out(&auth.browsers(Some(&cookie))[0].id).is_some());
+        assert!(theirs.next().await.expect("not as if it had come to its end").is_err());
+        assert!(theirs.next().await.is_none());
+        let mut rest = 0;
+        while let Some(piece) = by_key.next().await {
+            rest += piece.unwrap().len();
+        }
+        assert!(rest > SIZE / 2, "{rest}");
+    }
+
+    /// The same where the answer is still being found: a file fetched from a service, say. What was to be done is done, and
+    /// says so.
+    #[tokio::test]
+    async fn what_is_found_after_its_browser_was_signed_out_is_not_given() {
+        let home = crate::testing::TempDir::new("demido-api-slow");
+        let app = app_whole(&home);
+        let auth = app.auth.clone();
+        let out = {
+            let auth = auth.clone();
+            // Signed out while this is being answered.
+            move || async move {
+                for browser in auth.browsers(None) {
+                    auth.sign_out(&browser.id);
+                }
+                "a letter"
+            }
+        };
+        let r = Router::new().route("/api/v1/slow", get(out.clone()).post(out)).layer(middleware::from_fn_with_state(app, guard));
+        for (method, status) in [("GET", StatusCode::UNAUTHORIZED), ("POST", StatusCode::OK)] {
+            let cookie = format!("{COOKIE}={}", auth.a_session());
+            let ask = request(method, "/api/v1/slow").header("cookie", cookie).header("origin", "http://127.0.0.1:7341").body(Body::empty()).unwrap();
+            let res = r.clone().oneshot(ask).await.unwrap();
+            assert_eq!(res.status(), status);
+            let said = axum::body::to_bytes(res.into_body(), 1 << 20).await.unwrap();
+            assert_eq!(said == "a letter", status == StatusCode::OK, "{said:?}");
+        }
+    }
+
+    /// F40, I42: a window of a browser that was signed out is none any more, open or closed, and what was asked from it is
+    /// asked of no other.
+    #[tokio::test]
+    async fn a_window_of_a_browser_that_was_signed_out_is_asked_nothing_and_nor_is_another_in_its_place() {
+        let home = crate::testing::TempDir::new("demido-api-windows");
+        let app = app_whole(&home);
+        let (auth, desk) = (app.auth.clone(), app.desk.clone());
+        let r = router(app);
+        let window = async |method: &str, name: &str, cookie: &str| {
+            let ask = request(method, "/api/v1/desk/window").header("x-demido-window", name).header("cookie", cookie).header("origin", "http://127.0.0.1:7341");
+            assert_eq!(send(&r, ask.body(Body::empty()).unwrap()).await.0, StatusCode::NO_CONTENT);
+        };
+        let (mine, theirs) = (format!("{COOKIE}={}", auth.a_session()), format!("{COOKIE}={}", auth.a_session()));
+        window("PUT", "their-open-one", &theirs).await;
+        window("PUT", "their-closed-one", &theirs).await;
+        window("DELETE", "their-closed-one", &theirs).await;
+        let out = |cookie: &str| auth.sign_out(&auth.browsers(Some(cookie))[0].id).unwrap();
+        let ask = async |from: &str| tokio::time::timeout(std::time::Duration::from_millis(100), desk.ask(from, &crate::desk::Do::See)).await;
+        window("PUT", "the-one-of-mine", &mine).await;
+        assert!(desk.any() && ask("their-closed-one").await.is_err(), "signed in, a closed one's place is taken: that one is waited for");
+        out(&theirs);
+        for from in ["their-open-one", "their-closed-one"] {
+            let said = ask(from).await.expect("nobody is waited for").unwrap_err();
+            assert!(said.contains("no window of Demido is open"), "{from}: {said}");
+        }
+        window("PUT", "the-one-of-mine", &mine).await;
+        out(&mine);
+        assert!(!desk.any());
     }
 
     /// F40: a browser that was signed out is out. What it made to let another in, a link or a code to pair with, would let

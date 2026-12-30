@@ -11,12 +11,13 @@
 //!   Settings' categories, the sessions, the windows open. What it does not find, it does not open (`plain_name` refuses an
 //!   address before that, so that a model is told why).
 //! - Only a turn that came from a window has these tools (`chat::desk`), and only a browser that is signed in, at Demido's
-//!   own page, is a window (`api::guard`): not a bot, a schedule, or a program with the key.
+//!   own page, is a window (`api::guard`): not a bot, a schedule, or a program with the key. Signed out since, it is none
+//!   any more, and no other takes its place for what was said there.
 //! - A window that holds something not sent or saved is not closed, and there is no way here to press, type or answer.
 //! - What windows are called can be a person, a mail or a page: who may read that is decided in `title_for`.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -195,10 +196,19 @@ pub struct Done {
     pub answer: Answer,
 }
 
+/// The most windows whose browser is remembered.
+const REMEMBERED: usize = 1_000;
+
+/// Says whether a browser is signed in, by the fingerprints of its sessions.
+type SignedIn = Box<dyn Fn(&[String]) -> bool + Send + Sync>;
+
 #[derive(Default)]
 struct Inside {
     /// The windows of Demido that are open, by the name each gave itself as it was loaded, and when it was used last.
     windows: HashMap<String, Instant>,
+    /// Which browser each window is in, by its sessions, and when it said so last. Kept when the window is closed: what
+    /// was sent from it may still wait to be said.
+    browsers: HashMap<String, (Vec<String>, Instant)>,
     /// What was asked and is not answered: of which window, and the way back.
     asked: HashMap<String, (String, oneshot::Sender<Answer>)>,
 }
@@ -208,11 +218,17 @@ pub struct Desk {
     events: Arc<EventLog>,
     waits: Duration,
     inside: Mutex<Inside>,
+    signed_in: OnceLock<SignedIn>,
 }
 
 impl Desk {
     pub fn new(events: Arc<EventLog>) -> Self {
-        Self { events, waits: WAITS, inside: Mutex::default() }
+        Self { events, waits: WAITS, inside: Mutex::default(), signed_in: OnceLock::new() }
+    }
+
+    /// Who knows which browsers are signed in: the server.
+    pub fn asks_who_is_signed_in(&self, signed_in: impl Fn(&[String]) -> bool + Send + Sync + 'static) {
+        let _ = self.signed_in.set(Box::new(signed_in));
     }
 
     /// The same, with less patience: for a test of a window that does not answer.
@@ -224,6 +240,27 @@ impl Desk {
 
     fn inside(&self) -> MutexGuard<'_, Inside> {
         self.inside.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// This window is in the browser with these sessions.
+    pub fn is_in(&self, window: &str, sessions: &[String]) {
+        let mut inside = self.inside();
+        inside.browsers.insert(window.to_string(), (sessions.to_vec(), Instant::now()));
+        if inside.browsers.len() > REMEMBERED
+            && let Some(oldest) = inside.browsers.iter().min_by_key(|(_, (_, said))| *said).map(|(window, _)| window.clone())
+        {
+            inside.browsers.remove(&oldest);
+        }
+    }
+
+    /// Whether the browser this window is in was signed out since: whoever sits there now is not asked, and what the
+    /// person said there is not done in a window elsewhere either.
+    pub fn signed_out(&self, window: &str) -> bool {
+        self.left(&self.inside(), window)
+    }
+
+    fn left(&self, inside: &Inside, window: &str) -> bool {
+        inside.browsers.get(window).is_some_and(|(sessions, _)| self.signed_in.get().is_some_and(|signed_in| !signed_in(sessions)))
     }
 
     /// The person uses this window now.
@@ -238,15 +275,20 @@ impl Desk {
 
     /// Whether a window of Demido is open.
     pub fn any(&self) -> bool {
-        !self.inside().windows.is_empty()
+        let inside = self.inside();
+        inside.windows.keys().any(|window| !self.left(&inside, window))
     }
 
-    /// Asks the window the person asked from, else the one they used last, and waits for its answer.
+    /// Asks the window the person asked from, else the one they used last, and waits for its answer. Nobody is asked for a
+    /// browser that was signed out since.
     pub async fn ask(&self, from: &str, what: &Do) -> std::result::Result<Done, String> {
         let id = uuid::Uuid::now_v7().simple().to_string();
         let (window, mut hears) = {
             let mut inside = self.inside();
-            let last = || inside.windows.iter().max_by_key(|(_, used)| **used).map(|(window, _)| window.clone());
+            if self.left(&inside, from) {
+                return Err(NO_WINDOW.into());
+            }
+            let last = || inside.windows.iter().filter(|(window, _)| !self.left(&inside, window)).max_by_key(|(_, used)| **used).map(|(window, _)| window.clone());
             let Some(window) = inside.windows.contains_key(from).then(|| from.to_string()).or_else(last) else { return Err(NO_WINDOW.into()) };
             let (tells, hears) = oneshot::channel();
             inside.asked.insert(id.clone(), (window.clone(), tells));
@@ -286,7 +328,11 @@ impl Desk {
 
     /// Puts back what an earlier `ask` changed, in the window it changed it in: no other knows how it was.
     pub async fn undo(&self, window: &str, what: &str) -> Result<()> {
-        if !self.inside().windows.contains_key(window) {
+        let here = {
+            let inside = self.inside();
+            inside.windows.contains_key(window) && !self.left(&inside, window)
+        };
+        if !here {
             return Err(Error::Invalid("The window of Demido this was done in was closed or loaded again since, so the windows stay as they are now.".into()));
         }
         let done = self.ask(window, &Do::Undo { what: what.to_string() }).await.map_err(|why| Error::Invalid(format!("Not undone: {why}.")))?;
