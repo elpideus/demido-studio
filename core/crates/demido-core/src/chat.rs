@@ -74,8 +74,9 @@ mod window;
 use live::{Phase, Place};
 
 /// What every model is told first, in every session. The answer style of the brief (4.14): the answer
-/// first, short, like a manual. Kept short itself, and it never changes within a session.
-pub const INSTRUCTIONS: &str = "Answer first. Then numbered steps, only if steps are needed. One idea per sentence. Exact values with units. No filler, no praise. Do not repeat the question.";
+/// first, short, like a manual. What the person asks for goes before it: asked for one sentence, a small model gave
+/// steps too, because this spoke of them. Kept short itself, and it never changes within a session.
+pub const INSTRUCTIONS: &str = "Answer first. Then numbered steps, only if steps are needed. One idea per sentence. Exact values with units. No filler, no praise. Do not repeat the question. If the person says how to answer, do that instead.";
 
 /// What the model is told when it writes the account that will stand for the older part of a conversation.
 ///

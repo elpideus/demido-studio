@@ -39,7 +39,7 @@ mod trial;
 /// It is always the same minute of the same Saturday, whatever the real clock says.
 const CLOCK: tools::Clock = |_| tools::Moment { day: "Saturday, 21 November 2026".into(), time: "14:05".into(), date: (2026, 11, 21) };
 /// What every model is told first, on that Saturday.
-const TOLD: &str = "Today's date: Saturday, 21 November 2026.\n\nAnswer first. Then numbered steps, only if steps are needed. One idea per sentence. Exact values with units. No filler, no praise. Do not repeat the question.";
+const TOLD: &str = "Today's date: Saturday, 21 November 2026.\n\nAnswer first. Then numbered steps, only if steps are needed. One idea per sentence. Exact values with units. No filler, no praise. Do not repeat the question. If the person says how to answer, do that instead.";
 
 struct World {
     chat: Arc<Chat>,
