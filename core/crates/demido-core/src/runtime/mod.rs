@@ -225,6 +225,17 @@ struct State {
     looked_on_disk: bool,
 }
 
+/// Why nothing of Demido can reach the internet: this is the first of its clients to be made, and Demido does not start
+/// without it. A small system, a container most often, may have no list of whom to trust.
+fn no_client(why: &str) -> Error {
+    tracing::error!("no client for the internet could be made: {why}");
+    Error::Other(if why.to_lowercase().contains("certificate") {
+        "Demido does not start: this computer has no list of the certificates it trusts, so no server on the internet could be told from a false one. Install your system's (the package is called ca-certificates on most), then start Demido again.".into()
+    } else {
+        format!("Demido does not start: the part of it that reaches the internet could not be made ({why}).")
+    })
+}
+
 pub struct Runtimes {
     dir: PathBuf,
     source: Source,
@@ -242,7 +253,7 @@ impl Runtimes {
             // Between two pieces of an answer, not for the whole download.
             .read_timeout(Duration::from_secs(60))
             .build()
-            .map_err(|e| Error::Other(format!("The part of Demido that downloads could not start: {e}")))?;
+            .map_err(|e| no_client(&root_cause(&e)))?;
         Ok(Self { dir: home.join("runtimes").join(RUNTIME), source, http, events, state: Mutex::default() })
     }
 

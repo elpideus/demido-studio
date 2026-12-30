@@ -385,3 +385,10 @@ fn devices_are_read_as_the_program_lists_them() {
     assert!(devices_in("Available devices:\n").is_empty());
     assert!(devices_in("version: 1.0.0\nbuilt with gcc\n").is_empty());
 }
+
+#[test]
+fn a_computer_without_certificates_is_told_what_to_install() {
+    let said = no_client("unexpected error: No CA certificates were loaded from the system").to_string();
+    assert!(said.contains("ca-certificates") && !said.contains("unexpected error"), "{said}");
+    assert!(no_client("out of memory").to_string().contains("(out of memory)"), "anything else is said as it is");
+}
