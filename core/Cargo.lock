@@ -9058,7 +9058,6 @@ dependencies = [
  "ordered-stream",
  "serde",
  "serde_repr",
- "tokio",
  "uds_windows",
  "uuid",
  "windows-sys 0.101.0",

@@ -148,7 +148,7 @@ fn is_no_place_for_models(dir: &Path) -> Option<&'static str> {
         ["/usr", "/etc", "/bin", "/sbin", "/lib", "/lib64", "/boot", "/proc", "/sys", "/dev", "/run/systemd", "/System", "/Library", "/Applications"].iter().any(|s| dir.starts_with(s));
     #[cfg(not(unix))]
     let of_the_system =
-        ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData"].iter().filter_map(|v| std::env::var_os(v)).filter_map(|p| std::fs::canonicalize(p).ok()).any(|s| dir.starts_with(s));
+        ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData"].iter().filter_map(std::env::var_os).filter_map(|p| std::fs::canonicalize(p).ok()).any(|s| dir.starts_with(s));
     of_the_system.then_some("It belongs to the system.")
 }
 
