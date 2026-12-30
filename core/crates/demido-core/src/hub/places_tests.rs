@@ -496,24 +496,32 @@ async fn a_newer_version_is_said_and_takes_the_models_place_only_when_it_is_whol
 
 #[tokio::test]
 async fn a_newer_version_leaves_what_the_person_added_to_the_models_folder() {
-    let w = world().await;
-    let address = w.put("/m.gguf", a_model("M", 100));
-    let started = w.hub.start_address(&address, false, MACHINE).await.unwrap();
-    w.hub.wait_for(&started.id, SOON).await.unwrap();
-    // A vision part was lent to it: it is a folder of both.
-    std::fs::create_dir(w.models.join("lent")).unwrap();
-    std::fs::rename(w.models.join("m.gguf"), w.models.join("lent/m.gguf")).unwrap();
-    std::fs::rename(w.models.join("lent"), w.models.join("m")).unwrap();
-    std::fs::write(w.models.join("m/mmproj-m.gguf"), b"sees").unwrap();
-    long_ago(&w, "m");
-    let new = a_model("M", 300);
-    w.put("/m.gguf", new.clone());
-    let mine = [Downloaded { model: "m".into(), folder: w.models.clone(), noted_as: "m".into() }];
-    let hub = w.again();
-    assert!(hub.look_for_newer(&mine, true, MACHINE).await.unwrap());
-    let started = hub.take_newer(&mine[0], MACHINE).await.unwrap();
-    let done = hub.wait_for(&started.id, SOON).await.unwrap();
-    assert_eq!(done.state, "done", "{:?}", done.problem);
-    assert_eq!(std::fs::read(w.models.join("m/m.gguf")).unwrap(), new);
-    assert_eq!(std::fs::read(w.models.join("m/mmproj-m.gguf")).unwrap(), b"sees");
+    // The second time Demido ended before, when the old one had left and the new one was not in its place yet.
+    for ended in [false, true] {
+        let w = world().await;
+        let address = w.put("/m.gguf", a_model("M", 100));
+        let started = w.hub.start_address(&address, false, MACHINE).await.unwrap();
+        w.hub.wait_for(&started.id, SOON).await.unwrap();
+        // A vision part was lent to it: it is a folder of both.
+        std::fs::create_dir(w.models.join("lent")).unwrap();
+        std::fs::rename(w.models.join("m.gguf"), w.models.join("lent/m.gguf")).unwrap();
+        std::fs::rename(w.models.join("lent"), w.models.join("m")).unwrap();
+        std::fs::write(w.models.join("m/mmproj-m.gguf"), b"sees").unwrap();
+        long_ago(&w, "m");
+        let new = a_model("M", 300);
+        w.put("/m.gguf", new.clone());
+        let mine = [Downloaded { model: "m".into(), folder: w.models.clone(), noted_as: "m".into() }];
+        let hub = w.again();
+        assert!(hub.look_for_newer(&mine, true, MACHINE).await.unwrap());
+        if ended {
+            std::fs::create_dir_all(w.models.join(".incoming/m.before")).unwrap();
+            std::fs::rename(w.models.join("m"), w.models.join(".incoming/m.before/m")).unwrap();
+        }
+        let started = hub.take_newer(&mine[0], MACHINE).await.unwrap();
+        let done = hub.wait_for(&started.id, SOON).await.unwrap();
+        assert_eq!(done.state, "done", "{:?}", done.problem);
+        assert_eq!(std::fs::read(w.models.join("m/m.gguf")).unwrap(), new);
+        assert_eq!(std::fs::read(w.models.join("m/mmproj-m.gguf")).unwrap(), b"sees");
+        assert!(!w.models.join(".incoming/m.before").exists());
+    }
 }

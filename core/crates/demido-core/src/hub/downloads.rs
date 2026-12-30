@@ -917,9 +917,16 @@ impl Hub {
         let shape = entry.shape;
         let done = crate::aside::aside(move || {
             let aside = into.join(INCOMING).join(format!("{local_id}.before"));
+            let folder = into.join(&local_id);
+            // Demido ended when the old one had left and the new one was not in its place yet: it is put back first.
+            for left in std::fs::read_dir(&aside).into_iter().flatten().flatten() {
+                let home = into.join(left.file_name());
+                if !folder.exists() && !home.exists() {
+                    std::fs::rename(left.path(), home)?;
+                }
+            }
             let _ = std::fs::remove_dir_all(&aside);
             std::fs::create_dir_all(&aside)?;
-            let folder = into.join(&local_id);
             if folder.is_dir() || shape == Shape::Folder {
                 let file = into.join(format!("{local_id}.gguf"));
                 let old = if folder.is_dir() { folder.clone() } else { file };
