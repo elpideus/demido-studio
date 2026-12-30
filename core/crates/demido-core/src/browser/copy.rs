@@ -33,8 +33,9 @@ pub fn platform() -> Option<&'static str> {
         ("linux", "aarch64") => Some("linux-arm64"),
         ("macos", "aarch64") => Some("mac-arm64"),
         ("macos", "x86_64") => Some("mac-x64"),
-        // The debugging pipe given as handles (Z2). Chrome for Testing builds no headless shell for Windows on Arm.
-        ("windows", "x86_64") => Some("win64"),
+        // The debugging pipe given as handles (Z2). Chrome for Testing makes none for Windows on Arm, which runs programs
+        // made for Intel and AMD as they are.
+        ("windows", "x86_64" | "aarch64") => Some("win64"),
         _ => None,
     }
 }

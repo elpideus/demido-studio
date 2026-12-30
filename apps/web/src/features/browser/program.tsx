@@ -61,7 +61,7 @@ export function Program({ onBack, onSession }: { onBack?: () => void; onSession:
       <Inside>
         {error && <Signal level="caution" actions={<Button size="sm" onClick={() => void read()}>Try again</Button>}>The browser could not be read. {error}</Signal>}
         {!status && !error && <Skeleton rows={5} />}
-        {status && !status.offered && <Empty icon={Globe} title="No browser for this system" text="It runs on Linux, on macOS, and on 64-bit Windows with an Intel or AMD processor." />}
+        {status && !status.offered && <Empty icon={Globe} title="No browser for this system" text="It runs on 64-bit Linux, macOS and Windows." />}
         {status?.offered && !kept && !going && !asked && (
           <Empty icon={Globe} title="The browser is not here yet" text="Demido opens web pages in a browser of its own, and you can use it too. Nothing is installed on your system, and your other browsers stay as they are."
             action={<Button variant="primary" onClick={() => void download()}><Icon icon={Download} size="sm" />Download{latest?.size ? ` (${shortSize(latest.size)})` : ''}</Button>} />
