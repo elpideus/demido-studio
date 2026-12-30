@@ -31,6 +31,7 @@ mod locked;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -135,8 +136,12 @@ pub struct Vault {
     keyring: Keyring,
     /// The keyring, when there was none as Demido started and one answered later (a desktop still signing in).
     later: std::sync::OnceLock<Keyring>,
-    /// How to look for the keyring again; `None` where keys are kept in the file on purpose.
+    /// How to look for the keyring; `None` where keys are kept in the file on purpose.
     look: Option<fn() -> Keyring>,
+    /// A look the keyring has not answered yet: whoever looks next waits for this one, and starts no other beside it.
+    looking: Mutex<Option<std::sync::mpsc::Receiver<Keyring>>>,
+    /// How long one look is waited for.
+    patience: Duration,
     /// One reading at a time, away from the server's threads (`read`), and what the keyring last said no with.
     turn: tokio::sync::Mutex<Option<(std::time::Instant, String)>>,
     /// Values already read while Demido runs, by name, with the moment the key was added (a key replaced
@@ -184,6 +189,10 @@ fn systemd_possible() -> bool {
         .is_some_and(|v| v >= 256)
 }
 
+/// How long the keyring may take to answer that it is there. Demido opens without it after that, and looks again when a key
+/// that is in it is asked for: a keyring that says nothing must not keep Demido from opening (U55).
+const ANSWERS_WITHIN: Duration = Duration::from_secs(5);
+
 const LOCKED_WORDS: &str = "The vault is locked: unlock it with its passphrase (in Demido's window, under Providers, or `demido keys unlock`), and what waits for a key goes on.";
 
 /// Runs `f` on a thread of its own. The keyrings' libraries may start their own async runtime, which must
@@ -206,24 +215,25 @@ impl Drop for Vault {
     }
 }
 
+/// This system's keyring. Called on a thread of its own (`Vault::look_for_it`), which may wait.
 fn platform_keyring() -> Keyring {
     #[cfg(target_os = "linux")]
     {
-        match apart(zbus_secret_service_keyring_store::Store::new) {
+        match zbus_secret_service_keyring_store::Store::new() {
             Ok(store) => Keyring::Usable(store, "the Secret Service, your desktop's keyring (KWallet or GNOME Keyring)"),
             Err(e) => Keyring::None(crate::refused::logged("this session has no Secret Service", &e)),
         }
     }
     #[cfg(target_os = "macos")]
     {
-        match apart(apple_native_keyring_store::keychain::Store::new) {
+        match apple_native_keyring_store::keychain::Store::new() {
             Ok(store) => Keyring::Usable(store, "the macOS Keychain"),
             Err(e) => Keyring::None(crate::refused::logged("the Keychain could not be opened", &e)),
         }
     }
     #[cfg(windows)]
     {
-        match apart(windows_native_keyring_store::Store::new) {
+        match windows_native_keyring_store::Store::new() {
             Ok(store) => Keyring::Usable(store, "the Windows Credential Manager"),
             Err(e) => Keyring::None(crate::refused::logged("the Credential Manager could not be opened", &e)),
         }
@@ -255,17 +265,13 @@ impl Vault {
     /// unless `DEMIDO_VAULT=file` says to keep keys in the file (a server, or a trial that must not touch
     /// the person's keyring). Tests never touch a keyring.
     pub fn open(home: &Path) -> Self {
-        let keyring = if cfg!(test) {
-            Keyring::None("tests keep keys in the file".into())
-        } else if std::env::var("DEMIDO_VAULT").is_ok_and(|v| v.trim() == "file") {
-            Keyring::None("DEMIDO_VAULT=file says to keep keys in the file".into())
-        } else {
-            platform_keyring()
-        };
-        let mut vault = Self::with(home, keyring);
-        // Demido can start with the computer, before the desktop's keyring answers: it is looked for again then.
-        if !cfg!(test) && !std::env::var("DEMIDO_VAULT").is_ok_and(|v| v.trim() == "file") {
+        let mut vault = Self::with(home, Keyring::None("tests keep keys in the file".into()));
+        if std::env::var("DEMIDO_VAULT").is_ok_and(|v| v.trim() == "file") {
+            vault.keyring = Keyring::None("DEMIDO_VAULT=file says to keep keys in the file".into());
+        } else if !cfg!(test) {
+            // Demido can start with the computer, before the desktop's keyring answers: it is looked for again then.
             vault.look = Some(platform_keyring);
+            vault.keyring = vault.look_for_it();
         }
         // Started by systemd with the vault's credential (U42): unlocked by itself.
         if let Some(dir) = std::env::var_os("CREDENTIALS_DIRECTORY") {
@@ -287,6 +293,8 @@ impl Vault {
             keyring,
             later: std::sync::OnceLock::new(),
             look: None,
+            looking: Mutex::default(),
+            patience: ANSWERS_WITHIN,
             turn: tokio::sync::Mutex::default(),
             read: Mutex::default(),
             writing: Mutex::default(),
@@ -301,10 +309,32 @@ impl Vault {
         self.later.get().unwrap_or(&self.keyring)
     }
 
+    /// Looks for the keyring, for as long as that is waited for. One that has not answered by then is still listened to.
+    fn look_for_it(&self) -> Keyring {
+        let Some(look) = self.look else { return Keyring::None("keys are kept in the file".into()) };
+        let mut looking = self.looking.lock().unwrap_or_else(|e| e.into_inner());
+        let said = looking.take().unwrap_or_else(|| {
+            // Handed from one thread to the other, never left lying between them: found when nobody waits any more, the
+            // keyring is let go of on its own thread, as `drop` does.
+            let (say, said) = std::sync::mpsc::sync_channel(0);
+            std::thread::spawn(move || say.send(look()).is_ok());
+            said
+        });
+        match said.recv_timeout(self.patience) {
+            Ok(found) => found,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                tracing::warn!("The system's keyring has not answered for {} seconds: Demido goes on without it, and looks again when a key in it is needed", self.patience.as_secs());
+                *looking = Some(said);
+                Keyring::None("the system's keyring did not answer".into())
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Keyring::None("the system's keyring could not be asked".into()),
+        }
+    }
+
     /// Looks for the keyring again where there was none.
     fn look_again(&self) {
-        if let (Keyring::None(_), Some(look)) = (self.keyring(), self.look)
-            && let found @ Keyring::Usable(..) = look()
+        if let (Keyring::None(_), Some(_)) = (self.keyring(), self.look)
+            && let found @ Keyring::Usable(..) = self.look_for_it()
             && let Err(Keyring::Usable(store, words)) = self.later.set(found)
         {
             // Another thread found it first: this one is let go of, apart, as `drop` does.
@@ -1122,6 +1152,36 @@ pub(crate) mod tests {
         *LATE.lock().unwrap() = Some(store);
         assert_eq!(vault.read("bot.b1").await.unwrap().as_deref(), Some("123456:telegram-bot-token-1"));
         assert_eq!(vault.view().new_keys_go_to, "keyring", "new keys go there too from now on");
+    }
+
+    /// It once waited for ever (2026-12-30): with a desktop's bus and no keyring on it, Demido did not open.
+    #[tokio::test]
+    async fn a_keyring_that_does_not_answer_holds_nothing_up_and_is_used_once_it_does() {
+        static LATE: Mutex<Option<Arc<Refusing>>> = Mutex::new(None);
+        static LOOKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = home();
+        let (_, store) = refusing(&dir, 0);
+        let mut vault = Vault::with(&dir, Keyring::None("not looked for yet".into()));
+        vault.patience = Duration::from_millis(50);
+        vault.look = Some(|| {
+            LOOKS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            loop {
+                if let Some(store) = LATE.lock().unwrap().clone() {
+                    return Keyring::Usable(store, "the test's keyring");
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let began = std::time::Instant::now();
+        vault.keyring = vault.look_for_it();
+        assert!(began.elapsed() < Duration::from_secs(5), "{:?}", began.elapsed());
+        assert!(vault.view().where_words.contains("did not answer"), "{}", vault.view().where_words);
+        let vault = Arc::new(vault);
+        assert!(matches!(vault.read("bot.b1").await, Err(Error::Keyring(_))));
+        assert_eq!(vault.put("bot.b9", "123456:telegram-bot-token-9").unwrap().kept_in, "file", "a key added meanwhile is kept all the same");
+        *LATE.lock().unwrap() = Some(store);
+        assert_eq!(vault.read("bot.b1").await.unwrap().as_deref(), Some("123456:telegram-bot-token-1"));
+        assert_eq!(LOOKS.load(std::sync::atomic::Ordering::SeqCst), 1, "it is asked once, not again beside a look that still waits");
     }
 
     #[tokio::test]

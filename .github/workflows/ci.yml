@@ -129,10 +129,12 @@ jobs:
         # it here that a person would have to switch off too (DECISIONS F53).
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq bubblewrap
+          sudo apt-get install -y -qq bubblewrap gnome-keyring dbus-daemon
           bwrap --version
           sysctl kernel.apparmor_restrict_unprivileged_userns || true
           echo "DEMIDO_EXPECT_SANDBOX=1" >> "$GITHUB_ENV"
+          # And a desktop's keyring, which a test of Demido's starts for itself, on a bus of its own (DECISIONS U55).
+          echo "DEMIDO_TRY_KEYRING=1" >> "$GITHUB_ENV"
       - name: A sandbox, so that the sandbox is tested (macOS)
         if: runner.os == 'macOS'
         # Seatbelt is part of macOS: there is nothing to install. Its absence is a failure here.
