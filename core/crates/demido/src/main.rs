@@ -757,12 +757,32 @@ enum ToolsCommand {
     },
     /// Remove an installed tool.
     Remove { name: String },
-    /// MCP servers: programs, run shut in the sandbox for each call, their tools listed once when added.
+    /// Switch a tool, a server or a skill off without removing it: a model is not told of it, and cannot use it. Without a
+    /// name: what is off now.
+    Off {
+        /// The name a model asks for it by (`web_search`, `mcp_notes_add`), or `server:<name>`, `skill:<name>`.
+        what: Option<String>,
+        /// Only in this session, by its id.
+        #[arg(long)]
+        session: Option<String>,
+    },
+    /// Switch one on again.
+    On {
+        what: String,
+        #[arg(long)]
+        session: Option<String>,
+    },
+    /// Find MCP servers in the official MCP registry. What is said of them was written by whoever put them there.
+    Find {
+        /// Words in their names.
+        words: Vec<String>,
+    },
+    /// MCP servers: programs, run shut in the sandbox for each call, and servers at an address.
     Mcp {
         #[command(subcommand)]
         command: Option<McpCommand>,
     },
-    /// Skills (a `SKILL.md`): guidance for the model, nothing of theirs run.
+    /// Skills: guidance for the model, with files it reads when it needs them, and programs it asks to run.
     Skills {
         #[command(subcommand)]
         command: Option<SkillsCommand>,
@@ -798,15 +818,31 @@ enum SandboxCommand {
 enum McpCommand {
     /// The servers added, with their tools. The same as `demido tools mcp`.
     List,
-    /// Add a server: started once in the sandbox, in Demido's folder `mcp/<name>`, and asked for its tools.
+    /// Add a server, and ask it for what it has. One that is a program is started in the sandbox, in Demido's folder
+    /// `mcp/<name>`.
     Add {
         /// Small letters, digits and `_`.
         name: String,
-        /// The command that starts it, as one argument (quote it).
-        command: String,
+        /// Its address (`https://…`), or the command that starts it, as one argument (quote it).
+        server: String,
+        /// The address is on this computer or your own network.
+        #[arg(long)]
+        near: bool,
+        /// The folder of yours it is in, when it starts from its own files (`node build/index.js`). It starts there and
+        /// may read it, and changes nothing in it.
+        #[arg(long)]
+        folder: Option<PathBuf>,
+        /// A header it wants with every request, by its name, such as `Authorization`. What goes in it is asked for, and
+        /// kept in the vault.
+        #[arg(long)]
+        header: Vec<String>,
     },
-    /// Remove a server.
+    /// Remove a server, with its sign-in and its keys.
     Remove { name: String },
+    /// Ask a server again what it has. What changed waits for your yes.
+    Look { name: String },
+    /// Yes to what a server changed, as `demido tools mcp` shows it.
+    Agree { name: String },
     /// Call one of a server's tools by hand, shut in as a model's call is: to try a server out.
     Try {
         name: String,
@@ -815,14 +851,41 @@ enum McpCommand {
         #[arg(default_value = "{}")]
         arguments: String,
     },
+    /// Read something a server has to read.
+    Read { name: String, uri: String },
+    /// Get one of a server's prompts.
+    Prompt {
+        name: String,
+        prompt: String,
+        /// Its blanks, as a JSON object.
+        #[arg(default_value = "{}")]
+        arguments: String,
+    },
+    /// Sign in to a server: gives the page to open in your browser. Needs Demido running.
+    SignIn {
+        name: String,
+        /// Demido's own id at the service, where you had to make one there by hand.
+        #[arg(long)]
+        client: Option<String>,
+        /// The address your browser ended at, if it could not open it: finishes the sign-in.
+        #[arg(long)]
+        answer: Option<String>,
+    },
+    /// Sign out of a server. It stays.
+    SignOut { name: String },
 }
 
 #[derive(Subcommand)]
 enum SkillsCommand {
     /// The skills brought in. The same as `demido tools skills`.
     List,
-    /// Bring in a skill from its `SKILL.md` (or the folder that holds it).
-    Add { path: PathBuf },
+    /// Bring in a skill: its folder, a zip, or its `SKILL.md`. Shows what is in it and what Demido finds in it, and brings
+    /// it in only with --yes.
+    Add {
+        path: PathBuf,
+        #[arg(long)]
+        yes: bool,
+    },
     /// Remove a skill.
     Remove { name: String },
 }
@@ -2357,94 +2420,379 @@ async fn tools_command(paths: &Paths, command: ToolsCommand) -> Result<()> {
             }
             println!("Removed: {name}.");
         }
-        ToolsCommand::Mcp { command } => match command.unwrap_or(McpCommand::List) {
-            McpCommand::List => {
-                let all = match (&server, &core) {
-                    (Some(s), _) => s.get("/api/v1/tools/mcp")?,
-                    (None, Some(c)) => serde_json::to_value(c.packages.servers()?)?,
-                    _ => unreachable!(),
-                };
-                let all = all.as_array().cloned().unwrap_or_default();
-                if all.is_empty() {
-                    println!("No MCP server is added. Add one with: demido tools mcp add <name> \"<command>\"");
-                }
-                for s in all {
-                    println!("{}: {}", s["name"].as_str().unwrap_or("?"), s["command"].as_str().unwrap_or("?"));
-                    for t in s["tools"].as_array().into_iter().flatten() {
-                        println!("  {}  {}", t["name"].as_str().unwrap_or("?"), t["description"].as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" "));
-                    }
-                }
+        ToolsCommand::Off { what: None, session } => tools_off_shown(&server, &core, session.as_deref())?,
+        ToolsCommand::Off { what: Some(what), session } => tools_switch(&server, &core, &what, true, session.as_deref())?,
+        ToolsCommand::On { what, session } => tools_switch(&server, &core, &what, false, session.as_deref())?,
+        ToolsCommand::Find { words } => {
+            let words = words.join(" ");
+            let page = match (&server, &core) {
+                (Some(s), _) => s.get(&format!("/api/v1/tools/registry?search={}", encoded(&words)))?,
+                (None, Some(c)) => serde_json::to_value(c.packages.registry.search(&words, None, c.chat.web()).await?)?,
+                _ => unreachable!(),
+            };
+            let all = page["servers"].as_array().cloned().unwrap_or_default();
+            println!("From the official MCP registry. What is said of a server was written by whoever put it there; nobody checked it.");
+            if all.is_empty() {
+                println!("No server there has that in its name.");
             }
-            McpCommand::Add { name, command } => {
-                let added = match (&server, &core) {
-                    (Some(s), _) => s.send("POST", "/api/v1/tools/mcp", Some(&json!({ "name": name, "command": command })))?,
-                    (None, Some(c)) => serde_json::to_value(c.packages.add_server(&name, &command, &c.chat.sandbox()).await?)?,
-                    _ => unreachable!(),
-                };
-                let tools: Vec<&str> = added["tools"].as_array().into_iter().flatten().filter_map(|t| t["name"].as_str()).collect();
-                println!(
-                    "Added: {}, with {} tools ({}). Each use is asked about as a command a model runs is (at Balanced, every time).",
-                    added["name"].as_str().unwrap_or("?"),
-                    tools.len(),
-                    tools.join(", ")
-                );
-            }
-            McpCommand::Remove { name } => {
-                match (&server, &core) {
-                    (Some(s), _) => {
-                        s.send("DELETE", &format!("/api/v1/tools/mcp/{name}"), None)?;
-                    }
-                    (None, Some(c)) => c.packages.remove_server(&name)?,
-                    _ => unreachable!(),
-                }
-                println!("Removed: {name}.");
-            }
-            McpCommand::Try { name, tool, arguments } => {
-                let args: Value = serde_json::from_str(&arguments).map_err(|e| anyhow::anyhow!("The arguments are not a JSON object: {e}"))?;
-                // On this computer, as this user: the server's own folder, in the sandbox.
-                let c = match &core {
-                    Some(c) => c,
-                    None => &Core::open(paths)?,
-                };
-                println!("{}", c.packages.try_server(&name, &tool, args, &c.chat.sandbox()).await?);
-            }
-        },
-        ToolsCommand::Skills { command } => match command.unwrap_or(SkillsCommand::List) {
-            SkillsCommand::List => {
-                let all = match (&server, &core) {
-                    (Some(s), _) => s.get("/api/v1/tools/skills")?,
-                    (None, Some(c)) => serde_json::to_value(c.packages.skills()?)?,
-                    _ => unreachable!(),
-                };
-                let all = all.as_array().cloned().unwrap_or_default();
-                if all.is_empty() {
-                    println!("No skill is brought in. Bring one in with: demido tools skills add <SKILL.md>");
-                }
-                for s in all {
-                    println!("{}  {}", s["name"].as_str().unwrap_or("?"), s["description"].as_str().unwrap_or(""));
+            for s in &all {
+                println!("\n{}  {}\n  {}", text(&s["name"]), text(&s["version"]), text(&s["description"]));
+                for a in s["addresses"].as_array().into_iter().flatten() {
+                    println!("  demido tools mcp add <name> {}", text(&a["url"]));
                 }
             }
-            SkillsCommand::Add { path } => {
-                let file = if path.is_dir() { path.join("SKILL.md") } else { path };
-                let text = std::fs::read_to_string(&file).map_err(|e| anyhow::anyhow!("{} cannot be read: {e}", file.display()))?;
-                let added = match (&server, &core) {
-                    (Some(s), _) => s.send("POST", "/api/v1/tools/skills", Some(&json!({ "text": text })))?,
-                    (None, Some(c)) => serde_json::to_value(c.packages.add_skill(&text)?)?,
-                    _ => unreachable!(),
-                };
-                println!("Brought in: {}. Only its text is given to a model; its scripts are not run.", added["name"].as_str().unwrap_or("?"));
+        }
+        ToolsCommand::Mcp { command } => mcp_command(paths, &server, &core, command.unwrap_or(McpCommand::List)).await?,
+        ToolsCommand::Skills { command } => skills_command(&server, &core, command.unwrap_or(SkillsCommand::List))?,
+    }
+    Ok(())
+}
+
+/// Text of somebody else's for the terminal: one line, and nothing in it that a terminal would obey.
+fn text(v: &Value) -> String {
+    v.as_str().unwrap_or_default().split_whitespace().map(|w| w.chars().filter(|c| !c.is_control()).collect::<String>()).collect::<Vec<_>>().join(" ")
+}
+
+/// The same over several lines.
+fn lines(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control() || *c == '\n' || *c == '\t').collect()
+}
+
+fn encoded(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+/// `web_search` is a tool; `server:notes` and `skill:haiku` say what they are.
+fn switch_of(what: &str) -> String {
+    if what.contains(':') { what.to_string() } else { format!("tool:{what}") }
+}
+
+fn tools_off_shown(server: &Option<Server>, core: &Option<Core>, session: Option<&str>) -> Result<()> {
+    let (everywhere, here): (Vec<String>, Vec<String>) = match (server, core) {
+        (Some(s), _) => {
+            let off = s.get(&session.map_or_else(|| "/api/v1/tools/off".to_string(), |id| format!("/api/v1/tools/off?session={}", encoded(id))))?;
+            (serde_json::from_value(off["everywhere"].clone())?, serde_json::from_value(off["session"].clone())?)
+        }
+        (None, Some(c)) => (c.packages.off().into_iter().collect(), session.map(|s| c.sessions.tools_off(s)).transpose()?.unwrap_or_default().into_iter().collect()),
+        _ => unreachable!(),
+    };
+    if everywhere.is_empty() && here.is_empty() {
+        println!("Nothing is switched off.");
+    }
+    for what in everywhere {
+        println!("{what}  off everywhere");
+    }
+    for what in here {
+        println!("{what}  off in this session");
+    }
+    Ok(())
+}
+
+fn tools_switch(server: &Option<Server>, core: &Option<Core>, what: &str, off: bool, session: Option<&str>) -> Result<()> {
+    let what = switch_of(what);
+    match (server, core, session) {
+        (Some(s), _, _) => {
+            s.send("PUT", "/api/v1/tools/off", Some(&json!({ "what": [what], "off": off, "session": session })))?;
+        }
+        (None, Some(c), Some(id)) => {
+            if off {
+                c.packages.is_there(&what)?;
             }
-            SkillsCommand::Remove { name } => {
-                match (&server, &core) {
-                    (Some(s), _) => {
-                        s.send("DELETE", &format!("/api/v1/tools/skills/{name}"), None)?;
-                    }
-                    (None, Some(c)) => c.packages.remove_skill(&name)?,
-                    _ => unreachable!(),
+            c.sessions.set_tool_off(id, &what, off)?;
+        }
+        (None, Some(c), None) => drop(c.packages.switch(&what, off)?),
+        _ => unreachable!(),
+    }
+    println!("{}: {what}{}.", if off { "Off" } else { "On" }, if session.is_some() { ", in that session" } else { "" });
+    Ok(())
+}
+
+fn server_shown(s: &Value) {
+    let of = |k: &str| s[k].as_array().cloned().unwrap_or_default();
+    let place = s["address"].as_str().or(s["command"].as_str()).unwrap_or("?");
+    println!("{}: {place}", text(&s["name"]));
+    if s["wants"] == "sign_in" {
+        println!("  It wants you to sign in: demido tools mcp sign-in {}", text(&s["name"]));
+    }
+    if let Some(folder) = s["folder"].as_str() {
+        println!("  Starts in, and may read: {folder}");
+    }
+    for t in of("tools") {
+        println!("  {}  {}{}", text(&t["name"]), text(&t["description"]), if t["held"] == true { "  (changed: not used before you say yes)" } else { "" });
+    }
+    for r in of("resources") {
+        println!("  to read: {}  {}", text(&r["uri"]), text(&r["description"]));
+    }
+    for p in of("prompts") {
+        let blanks: Vec<String> = p["arguments"].as_array().into_iter().flatten().map(|a| text(&a["name"])).collect();
+        println!("  prompt: {}{}  {}", text(&p["name"]), if blanks.is_empty() { String::new() } else { format!(" ({})", blanks.join(", ")) }, text(&p["description"]));
+    }
+    for l in of("left_out") {
+        println!("  left out: {}: {}", text(&l["name"]), text(&l["why"]));
+    }
+    if let Some(changed) = s["changed"].as_object() {
+        println!("  It changed since you said yes. What it says now:");
+        for t in changed["tools"].as_array().into_iter().flatten() {
+            println!("    {}  {}", text(&t["name"]), text(&t["description"]));
+        }
+        if let Some(words) = changed.get("instructions").and_then(Value::as_str) {
+            println!("    about using it: {}", lines(words));
+        }
+        println!("  If that is right: demido tools mcp agree {}", text(&s["name"]));
+    }
+}
+
+async fn mcp_command(paths: &Paths, server: &Option<Server>, core: &Option<Core>, command: McpCommand) -> Result<()> {
+    use demido_core::packages::{How, servers};
+    // What a server needs time for: it may be starting, or far away.
+    let patience = Duration::from_secs(150);
+    let object = |s: &str| -> Result<Value> {
+        serde_json::from_str::<Value>(s).ok().filter(Value::is_object).ok_or_else(|| anyhow::anyhow!("The arguments are not a JSON object, such as '{{\"text\": \"hello\"}}'."))
+    };
+    match command {
+        McpCommand::List => {
+            let all = match (server, core) {
+                (Some(s), _) => s.get("/api/v1/tools/mcp")?,
+                (None, Some(c)) => serde_json::to_value(c.packages.servers()?)?,
+                _ => unreachable!(),
+            };
+            let all = all.as_array().cloned().unwrap_or_default();
+            if all.is_empty() {
+                println!("No MCP server is added. Add one with: demido tools mcp add <name> <address>, or <name> \"<command>\"");
+            }
+            all.iter().for_each(server_shown);
+        }
+        McpCommand::Add { name, server: at, near, folder, header } => {
+            let mut headers = Vec::new();
+            for h in header {
+                let value = read_hidden(&format!("What goes in {h} (kept in the vault): "))?;
+                headers.push(json!({ "name": h, "value": value }));
+            }
+            let is_address = at.starts_with("https://") || at.starts_with("http://");
+            // As it is written from where the person stands: the core stands elsewhere.
+            let folder = folder.map(std::path::absolute).transpose()?;
+            let given = json!({ "name": name, "command": (!is_address).then_some(&at), "address": is_address.then_some(&at), "near": near, "folder": folder, "headers": headers });
+            let added = match (server, core) {
+                (Some(s), _) => s.send_patiently("POST", "/api/v1/tools/mcp", Some(&given), patience)?,
+                (None, Some(c)) => serde_json::to_value(c.packages.add_server(serde_json::from_value(given)?, &c.chat.sandbox()).await?)?,
+                _ => unreachable!(),
+            };
+            println!("Added. A model asks you before each use of it, at Balanced.");
+            server_shown(&added);
+        }
+        McpCommand::Remove { name } => {
+            let gone = match (server, core) {
+                (Some(s), _) => s.send_patiently("DELETE", &format!("/api/v1/tools/mcp/{name}"), None, patience)?,
+                (None, Some(c)) => serde_json::to_value(c.packages.remove_server(&name).await?)?,
+                _ => unreachable!(),
+            };
+            println!("Removed: {name}.");
+            match gone["taken_back"].as_bool() {
+                Some(true) => println!("Its sign-in was taken back at {}.", text(&gone["service"])),
+                Some(false) => println!("Its sign-in is forgotten here. {} did not take it back: you can end it there.", text(&gone["service"])),
+                None => {}
+            }
+        }
+        McpCommand::Look { name } => {
+            let now = match (server, core) {
+                (Some(s), _) => s.send_patiently("POST", &format!("/api/v1/tools/mcp/{name}/look"), None, patience)?,
+                (None, Some(c)) => serde_json::to_value(c.packages.read_again(&name, &c.chat.sandbox()).await?)?,
+                _ => unreachable!(),
+            };
+            server_shown(&now);
+        }
+        McpCommand::Agree { name } => {
+            let all = match (server, core) {
+                (Some(s), _) => s.get("/api/v1/tools/mcp")?,
+                (None, Some(c)) => serde_json::to_value(c.packages.servers()?)?,
+                _ => unreachable!(),
+            };
+            let there = all.as_array().into_iter().flatten().find(|s| s["name"] == name.as_str()).ok_or_else(|| anyhow::anyhow!("There is no MCP server called \"{name}\"."))?;
+            let Some(seen_at) = there["changed"]["seen_at"].as_i64() else {
+                println!("Nothing of it waits for your yes.");
+                return Ok(());
+            };
+            match (server, core) {
+                (Some(s), _) => drop(s.send("POST", &format!("/api/v1/tools/mcp/{name}/agree"), Some(&json!({ "seen_at": seen_at })))?),
+                (None, Some(c)) => drop(c.packages.agree(&name, seen_at)?),
+                _ => unreachable!(),
+            }
+            println!("Models may use {name} as it is now.");
+        }
+        McpCommand::Try { .. } | McpCommand::Read { .. } | McpCommand::Prompt { .. } => {
+            let (name, ask, given) = match command {
+                McpCommand::Try { name, tool, arguments } => {
+                    let args = object(&arguments)?;
+                    let given = json!({ "tool": tool, "args": args });
+                    (name, servers::Ask::Tool { name: tool, args }, given)
                 }
-                println!("Removed: {name}.");
+                McpCommand::Read { name, uri } => {
+                    let given = json!({ "uri": uri });
+                    (name, servers::Ask::Read { uri }, given)
+                }
+                McpCommand::Prompt { name, prompt, arguments } => {
+                    let args = object(&arguments)?;
+                    let given = json!({ "prompt": prompt, "args": args });
+                    (name, servers::Ask::Prompt { name: prompt, args }, given)
+                }
+                _ => unreachable!(),
+            };
+            let answer = match (server, core) {
+                (Some(s), _) => {
+                    let mut given = given;
+                    given["call"] = json!(format!("cli-{}", std::process::id()));
+                    s.send_patiently("POST", &format!("/api/v1/tools/mcp/{name}/use"), Some(&given), Duration::from_secs(620))?
+                }
+                (None, Some(c)) => {
+                    let by = servers::By { who: "window", folder: None, how: How { person: true, ..How::default() }, answers: None, state: None };
+                    serde_json::to_value(c.packages.ask_server(&name, &ask, &by, &c.chat.sandbox()).await?)?
+                }
+                _ => unreachable!(),
+            };
+            if let Some(q) = answer["asks"]["questions"].as_array().and_then(|q| q.first()) {
+                bail!("The server asks something first: \"{}\" Answer it in Demido's window, in Tools.", text(&q["message"]));
             }
-        },
+            let said: Vec<String> = answer["parts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|p| p["text"].as_str().map_or_else(|| format!("({}, {}: see it in Demido's window)", text(&p["kind"]), text(&p["mime_type"])), lines))
+                .collect();
+            println!("{}", said.join("\n"));
+            if answer["failed"] == true {
+                bail!("The server says that this failed.");
+            }
+        }
+        McpCommand::SignIn { name, client, answer } => {
+            let Some(s) = server else { bail!("Start Demido first: your browser comes back to it when you have signed in. {}", paths.home().display()) };
+            if let Some(address) = answer {
+                let now = s.send_patiently("POST", "/api/v1/tools/sign-in/answer", Some(&json!({ "address": address })), patience)?;
+                println!("Signed in.");
+                server_shown(&now);
+                return Ok(());
+            }
+            let client = client
+                .map(|id| -> Result<Value> {
+                    let secret = read_hidden("Its secret (nothing, if it has none): ")?;
+                    Ok(json!({ "id": id, "secret": if secret.is_empty() { None } else { Some(secret) } }))
+                })
+                .transpose()?;
+            let begun = s.send_patiently("POST", &format!("/api/v1/tools/mcp/{name}/sign-in"), Some(&json!({ "client": client })), patience)?;
+            println!("Open this in your browser. The page you sign in on is {}:\n\n{}\n", text(&begun["service"]), text(&begun["address"]));
+            println!("The browser says when it is done. If it cannot open the last page, copy that page's address:\n  demido tools mcp sign-in {name} --answer \"<address>\"");
+        }
+        McpCommand::SignOut { name } => {
+            match (server, core) {
+                (Some(s), _) => drop(s.send_patiently("DELETE", &format!("/api/v1/tools/mcp/{name}/sign-in"), None, patience)?),
+                (None, Some(c)) => drop(c.packages.sign_out(&name).await?),
+                _ => unreachable!(),
+            }
+            println!("Signed out of {name}.");
+        }
+    }
+    Ok(())
+}
+
+/// A folder's files as a skill is given: the folder's name first, so that it is known by it.
+fn skill_from_disk(path: &std::path::Path) -> Result<Value> {
+    use base64::Engine as _;
+    let b64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+    let read = |p: &std::path::Path| std::fs::read(p).map_err(|e| anyhow::anyhow!("{} cannot be read: {e}", p.display()));
+    if !path.is_dir() {
+        let alone = path.file_name().is_some_and(|n| n.eq_ignore_ascii_case("SKILL.md"));
+        return Ok(if alone { json!({ "text": String::from_utf8_lossy(&read(path)?) }) } else { json!({ "archive": b64(&read(path)?) }) });
+    }
+    let above = path.canonicalize()?;
+    let root = above.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "skill".into());
+    let (mut files, mut folders, mut size) = (Vec::new(), vec![above.clone()], 0u64);
+    while let Some(dir) = folders.pop() {
+        for e in std::fs::read_dir(&dir)? {
+            let e = e?;
+            let kind = e.file_type()?;
+            let name = e.file_name();
+            // A link may lead anywhere on this computer. What git and package managers keep is not the skill's.
+            if kind.is_symlink() || [".git", "node_modules", "__pycache__", ".venv"].iter().any(|n| name == *n) {
+                continue;
+            }
+            if kind.is_dir() {
+                folders.push(e.path());
+                continue;
+            }
+            size += e.metadata()?.len();
+            if files.len() >= 1_000 || size > 25_000_000 {
+                bail!("There is too much in {} for a skill.", path.display());
+            }
+            let inside = e.path().strip_prefix(&above)?.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/");
+            files.push(json!({ "path": format!("{root}/{inside}"), "data": b64(&read(&e.path())?) }));
+        }
+    }
+    Ok(json!({ "files": files }))
+}
+
+fn skills_command(server: &Option<Server>, core: &Option<Core>, command: SkillsCommand) -> Result<()> {
+    match command {
+        SkillsCommand::List => {
+            let all = match (server, core) {
+                (Some(s), _) => s.get("/api/v1/tools/skills")?,
+                (None, Some(c)) => serde_json::to_value(c.packages.skills()?)?,
+                _ => unreachable!(),
+            };
+            let all = all.as_array().cloned().unwrap_or_default();
+            if all.is_empty() {
+                println!("No skill is brought in. Bring one in with: demido tools skills add <folder>");
+            }
+            for s in all {
+                println!("{}  {}", text(&s["name"]), text(&s["description"]));
+                for f in s["files"].as_array().into_iter().flatten() {
+                    println!("  {}", text(&f["path"]));
+                }
+            }
+        }
+        SkillsCommand::Add { path, yes } => {
+            let given = skill_from_disk(&path)?;
+            let checked = match (server, core) {
+                (Some(s), _) => s.send_patiently("POST", "/api/v1/tools/skills/check", Some(&given), Duration::from_secs(60))?,
+                (None, Some(c)) => serde_json::to_value(c.packages.check_skills(&serde_json::from_value(given.clone())?)?)?,
+                _ => unreachable!(),
+            };
+            for c in checked["skills"].as_array().into_iter().flatten() {
+                let s = &c["skill"];
+                println!("{}  {}{}", text(&s["name"]), text(&s["description"]), if c["replaces"] == true { "\n  Takes the place of the one you have." } else { "" });
+                for f in s["files"].as_array().into_iter().flatten() {
+                    println!("  {}", text(&f["path"]));
+                }
+                for f in c["found"].as_array().into_iter().flatten() {
+                    println!("  Look at this: {}", text(&f["what"]));
+                }
+                for l in s["left_out"].as_array().into_iter().flatten() {
+                    println!("  left out: {}: {}", text(&l["name"]), text(&l["why"]));
+                }
+            }
+            for l in checked["left_out"].as_array().into_iter().flatten() {
+                println!("Cannot be brought in: {}: {}", text(&l["name"]), text(&l["why"]));
+            }
+            if !yes {
+                println!("Not brought in. If that is right: demido tools skills add {} --yes", path.display());
+                return Ok(());
+            }
+            let added = match (server, core) {
+                (Some(s), _) => s.send_patiently("POST", "/api/v1/tools/skills", Some(&given), Duration::from_secs(60))?,
+                (None, Some(c)) => serde_json::to_value(c.packages.add_skills(&serde_json::from_value(given)?)?)?,
+                _ => unreachable!(),
+            };
+            let names: Vec<String> = added.as_array().into_iter().flatten().map(|s| text(&s["name"])).collect();
+            println!("Brought in: {}. A program of a skill runs only in the sandbox, and only when you say yes.", names.join(", "));
+        }
+        SkillsCommand::Remove { name } => {
+            match (server, core) {
+                (Some(s), _) => {
+                    s.send("DELETE", &format!("/api/v1/tools/skills/{}", encoded(&name)), None)?;
+                }
+                (None, Some(c)) => c.packages.remove_skill(&name)?,
+                _ => unreachable!(),
+            }
+            println!("Removed: {name}.");
+        }
     }
     Ok(())
 }

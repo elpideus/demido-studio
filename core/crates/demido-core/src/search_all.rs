@@ -735,27 +735,29 @@ impl Everything {
     }
 
     fn in_tools(&self, q: &Query, most: usize) -> Result<Part> {
-        let mut all: Vec<(&str, String, String, String)> = Vec::new();
+        let mut all: Vec<(&str, String, String, String, String)> = Vec::new();
         for t in self.packages.all() {
-            all.push(("installed", t.manifest.name, t.manifest.about, t.manifest.publisher));
+            all.push(("installed", t.manifest.name.replace('_', " "), t.manifest.name, t.manifest.about, t.manifest.publisher));
         }
         for s in self.packages.servers()? {
-            let tools = s.tools.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", ");
-            all.push(("servers", s.name, tools, String::new()));
+            let tools = s.tools.iter().map(|t| t.title.as_deref().unwrap_or(&t.name)).collect::<Vec<_>>().join(", ");
+            // Its prompts, what it has to read, and the name the person gave it are looked through too.
+            let more = s.prompts.iter().map(|p| p.title.as_deref().unwrap_or(&p.name)).chain(s.resources.iter().map(|r| r.title.as_deref().unwrap_or(&r.name))).chain([s.name.as_str()]);
+            let more = more.collect::<Vec<_>>().join(" ").replace('_', " ");
+            all.push(("servers", s.called().replace('_', " "), s.name, tools, more));
         }
         for s in self.packages.skills()? {
-            all.push(("skills", s.name, s.description, String::new()));
+            all.push(("skills", s.name.replace('_', " "), s.name, s.description, String::new()));
         }
-        let called = |name: &str| name.replace('_', " ");
-        let hit = |(among, name, about, _): (&str, String, String, String)| Hit {
+        let hit = |(among, title, name, about, _): (&str, String, String, String, String)| Hit {
             kind: "tool".into(),
             key: format!("tool:{among}:{name}"),
-            title: called(&name),
+            title,
             text: Some(about).filter(|a| !a.is_empty()),
             open: Open { among: Some(among.into()), id: Some(name), ..Open::default() },
             ..Hit::default()
         };
-        Ok(Part::of(named(q, all, |(_, name, about, by)| (called(name), format!("{name} {about} {by}")), hit), most))
+        Ok(Part::of(named(q, all, |(_, title, name, about, by)| (title.clone(), format!("{name} {about} {by}")), hit), most))
     }
 
     fn in_apps(&self, q: &Query, most: usize) -> Result<Part> {
@@ -767,7 +769,7 @@ impl Everything {
             open: Open { id: Some(a.id), ..Open::default() },
             ..Hit::default()
         };
-        Ok(Part::of(named(q, self.apps.list(), |a| (a.name.clone(), a.description.clone()), hit), most))
+        Ok(Part::of(named(q, self.apps.list(), |a| (a.name.clone(), format!("{} {}", a.own_name.as_deref().unwrap_or_default(), a.description)), hit), most))
     }
 
     /// The person's bookmarks, and the pages they were on that are none: by what they are called, and their addresses.

@@ -221,8 +221,8 @@ fn assistant(text: impl Into<String>) -> Value {
 /// What a step gave, as the model is told it.
 fn told(step: &Step) -> String {
     match step.state.as_str() {
-        "refused" => format!("The tool was not run: {}.", step.result),
-        "failed" => format!("The tool could not do it: {}.", step.result),
+        "refused" => format!("The tool was not run: {}.", step.result.trim_end_matches('.')),
+        "failed" => format!("The tool could not do it: {}.", step.result.trim_end_matches('.')),
         _ => step.result.clone(),
     }
 }
@@ -496,6 +496,10 @@ impl Chat {
         let mut of_a_step = |step: &Step, so_far: &mut SoFar| {
             if let Some(page) = &step.page {
                 on_a_server = local(&page.address);
+            }
+            // What a server or a skill said stays said, though it was removed since; and why it failed is its own words too.
+            if step.outside && matches!(step.state.as_str(), "done" | "failed") {
+                so_far.read_the_internet = true;
             }
             if tools::named(&step.tool).is_none() && !installed(&step.tool) {
                 so_far.read_the_internet |= a_program_may_have_read(step);
@@ -1139,6 +1143,7 @@ impl Chat {
                         a_server: self.a_server_of(session, address),
                         obeyed,
                         changes_nothing: tool == tools::USE_SIGN_INS && self.sign_ins_need_no_yes(session, given),
+                        goes_ahead: self.packages().is_some_and(|p| p.goes_ahead(&tool)),
                         no_sandbox_because: sandbox.why_not.as_deref(),
                         not_saved: &not_saved,
                     });
@@ -1162,7 +1167,7 @@ impl Chat {
                     steps.push(Step { tool: tool.clone(), args: args.clone(), state: if asks { "waiting" } else { "running" }.into(), model_chose, ..Step::default() });
                     changed(steps);
                     // What goes into a file that other programs obey is shown whole.
-                    let what = obeyed.then(|| permissions::what_whole(&tool, given, |path| self.in_folder(session, path)));
+                    let what = obeyed.then(|| permissions::what_whole(&tool, given, |path| self.in_folder(session, path))).or_else(|| self.external_said(&tool, given));
                     if asks && self.ask_person(session, answer_id, &tool, given, reach, decided.why, decided.once_only, stop, what).await? == Said::No {
                         if let Some((_, place)) = &saved {
                             crate::aside::remove(vec![place.clone()]).await;
@@ -1370,33 +1375,41 @@ impl Chat {
                                     Err(_) => Err("the tool stopped unexpectedly".to_string()),
                                     Ok(ran) => {
                                         let _ = self.events.append("tool.ran", Some(&session.id), json!({ "tool": tool, "ok": ran.gave.is_ok(), "wrote": ran.wrote, "log": ran.log }));
+                                        // How it is used comes with its first answer in a request, a failed one too: that is when it helps.
+                                        let guidance =
+                                            Some(installed.guidance.trim()).filter(|g| !g.is_empty() && !steps.iter().any(|s| s.tool == tool && matches!(s.state.as_str(), "done" | "failed")));
+                                        let with = |text: String| match guidance {
+                                            Some(g) => {
+                                                format!("{}\n\n(How {tool} is used, as kept with it: {})", text.trim_end(), g.chars().take(super::external::MOST_INSTRUCTIONS).collect::<String>())
+                                            }
+                                            None => text,
+                                        };
                                         // What a tool gives back was written by someone else's code: text from outside.
-                                        ran.gave.map(|text| tools::Done { gave: tools::clean(&self.hide(&text)), changed: None }).map_err(|why| tools::clean(&why))
+                                        ran.gave.map(|text| tools::Done { gave: tools::clean(&self.hide(&with(text))), changed: None }).map_err(|why| tools::clean(&with(why)))
                                     }
                                 }
                             }
                         }
                     } else if let Some((from, _)) = self.packages().and_then(|p| p.external(&tool)) {
-                        match from {
-                            // A skill: its text, for the model to follow (C16). Nothing is run.
-                            crate::packages::External::Skill(skill) => Ok(tools::Done {
-                                gave: tools::clean(&format!("The skill \"{}\", written by someone else, for you to follow where it fits the request:\n\n{}", skill.name, skill.text)),
-                                changed: None,
-                            }),
-                            // An MCP server: a program, started shut in for this call (C14).
-                            crate::packages::External::Server { server, tool: called } => {
-                                let folder =
-                                    session.folder.clone().map(std::path::PathBuf::from).unwrap_or_else(|| crate::packages::external::own_folder(self.packages().expect("there").home(), &server.name));
-                                let _ = std::fs::create_dir_all(&folder);
-                                let sandbox = self.sandbox().clone();
-                                match crate::packages::external::ask(&sandbox, &folder, &server.command, server.era, "tools/call", json!({ "name": called, "arguments": args })).await {
-                                    Ok((result, _)) => crate::packages::external::result_text(&result)
-                                        .map(|text| tools::Done { gave: tools::clean(&self.hide(&text)), changed: None })
-                                        .map_err(|why| tools::clean(&why)),
-                                    Err(e) => Err(e.to_string()),
+                        // A server's tool or a skill (`external`): whatever it gives, a fault too, is text from outside.
+                        outside = true;
+                        let of = self.server_of(&tool);
+                        let first = of.is_some() && !steps.iter().any(|s| s.state == "done" && self.server_of(&s.tool) == of);
+                        let (tell, mut told) = tokio::sync::mpsc::unbounded_channel();
+                        let used = self.use_external(session, &from, given, first, stop, tell);
+                        tokio::pin!(used);
+                        let used = loop {
+                            tokio::select! {
+                                done = &mut used => break done,
+                                // How far it says it has come, where its answer will be.
+                                Some(so_far) = told.recv() => {
+                                    steps.last_mut().expect("just pushed").result = tools::clean(&self.hide(&so_far));
+                                    changed(steps);
                                 }
                             }
-                        }
+                        };
+                        kept_output = used.output;
+                        used.outcome
                     } else if tools::of_the_notes(&tool) {
                         // The person's notes, in the vault that is the models' (I11).
                         self.note_tool(&tool, args.as_object().expect("made as one"), steps)
@@ -1817,6 +1830,7 @@ impl Chat {
                     step.artifact = gave_artifact;
                     step.picture = picture;
                     step.page = page;
+                    step.outside = outside;
                     if let Some((id, place)) = &saved {
                         step.change = Some(self.sessions.add_folder_change(&session.id, answer_id, id, &place.to_string_lossy())?.id);
                         // What the program changed, made and removed, compared with the folder saved before it ran.
@@ -1837,7 +1851,6 @@ impl Chat {
                                 step.result = format!("{} {ENDS_EARLY}", step.result.trim_end());
                             }
                             step.undo = undo_with;
-                            step.outside = outside;
                             // What a changed file held before is kept, so that the change can be undone.
                             if let Some(made) = done.changed {
                                 // What it changed, made now: later changes to the file are theirs, not this one's.

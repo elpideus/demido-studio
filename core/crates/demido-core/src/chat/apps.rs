@@ -166,7 +166,7 @@ impl Chat {
             found.versions,
             app["icon"].as_str().unwrap_or_default(),
             if found.needs.is_empty() { "nothing".to_string() } else { found.needs.join(", ") },
-            if found.description.is_empty() { String::new() } else { format!(". It says of itself: {}", found.description) },
+            if found.description.is_empty() { String::new() } else { format!(". It says of itself: {}", found.description.trim_end_matches('.')) },
             app["page"].as_str().unwrap_or_default()
         ))
     }

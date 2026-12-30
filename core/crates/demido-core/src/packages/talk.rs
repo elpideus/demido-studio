@@ -1,0 +1,521 @@
+//! How Demido talks to an MCP server, whichever way it is reached: what is said with every request, which protocol the
+//! server speaks, and the way over a program's own input and output. The way over HTTP is in `http`.
+//!
+//! The specification followed is **MCP 2026-07-28**, the newest: every request carries its version and what the client
+//! can do, there is no handshake and no session. Servers of **2025-11-25** and before are spoken to in their own way
+//! (`initialize` first). Which of the two a server speaks is found once and kept, as the specification allows.
+
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use utoipa::ToSchema;
+
+use crate::{Error, Result};
+
+/// The modern version Demido speaks, and the legacy one it falls back to.
+pub(super) const MODERN: &str = "2026-07-28";
+pub(super) const LEGACY: &str = "2025-11-25";
+/// The versions with a handshake that Demido understands: what they differ in, it does not use.
+pub(super) const OLDER: [&str; 4] = [LEGACY, "2025-06-18", "2025-03-26", "2024-11-05"];
+
+/// How long a server may say nothing at all before it is given up. Word of its progress starts this again.
+pub(super) const QUIET_AT_MOST: Duration = Duration::from_secs(60);
+/// How long one request may take in all, however much a server says of its progress.
+pub(super) const TAKES_AT_MOST: Duration = Duration::from_secs(10 * 60);
+/// How much of what a server says is read: a picture is the largest thing there is in an answer.
+pub(super) const MOST_ANSWER: usize = 8_000_000;
+/// How long a program is given to answer the probe before it is taken for a legacy one.
+const PROBE_WAIT: Duration = Duration::from_secs(5);
+/// How often it is looked whether the person stopped it.
+const LOOKS_EVERY: Duration = Duration::from_millis(100);
+
+/// The errors only a modern server gives (2026-07-28, "Error codes").
+pub(super) const HEADERS_DIFFER: i64 = -32020;
+pub(super) const NEEDS_MORE_OF_THE_CLIENT: i64 = -32021;
+pub(super) const UNSUPPORTED_VERSION: i64 = -32022;
+pub(super) const NO_SUCH_METHOD: i64 = -32601;
+
+/// The protocol a server speaks: "modern" (2026-07-28 and after) or "legacy" (2025-11-25 and before).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Era {
+    #[default]
+    Unknown,
+    Modern,
+    Legacy,
+}
+
+/// How far a server says it has come with what was asked of it.
+#[derive(Clone, Debug, PartialEq, Serialize, ToSchema)]
+#[schema(as = ServerProgress)]
+pub struct Progress {
+    pub done: f64,
+    pub of: Option<f64>,
+    /// The server's own words.
+    pub said: Option<String>,
+}
+
+impl Progress {
+    pub(super) fn read(params: &Value) -> Option<Self> {
+        let number = |k: &str| params.get(k).and_then(Value::as_f64).filter(|n| n.is_finite());
+        let said = params.get("message").and_then(Value::as_str).map(|m| short(m, 200)).filter(|m| !m.is_empty());
+        Some(Self { done: number("progress")?, of: number("total").filter(|t| *t > 0.0), said })
+    }
+
+    /// In one line: "3 of 10: reading the index".
+    pub fn told(&self) -> String {
+        let n = |n: f64| if n.fract() == 0.0 { format!("{n:.0}") } else { format!("{n:.1}") };
+        let far = match self.of {
+            Some(of) => format!("{} of {}", n(self.done), n(of)),
+            None => n(self.done),
+        };
+        match &self.said {
+            Some(said) => format!("{far}: {said}"),
+            None => far,
+        }
+    }
+}
+
+/// How a request is made: whom to tell of its progress, what stops it, and whether the person is there to answer what
+/// the server asks of them.
+#[derive(Clone, Copy, Default)]
+pub struct How<'a> {
+    pub progress: Option<&'a (dyn Fn(Progress) + Send + Sync)>,
+    pub stop: Option<&'a AtomicBool>,
+    /// The person is at the window and is shown what the server asks (2026-07-28, "Elicitation"). A model's call has
+    /// nobody to show it to, so a server is not told that it may ask.
+    pub person: bool,
+}
+
+/// What came back for a request: its result, or its error object.
+pub(super) type Answered = std::result::Result<Value, Value>;
+
+/// What a server says of itself, and what it has.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Facts {
+    pub title: Option<String>,
+    pub version: Option<String>,
+    pub instructions: Option<String>,
+    pub tools: bool,
+    pub prompts: bool,
+    pub resources: bool,
+    /// The protocol's version it is spoken to in.
+    pub speaks: String,
+}
+
+impl Facts {
+    /// From `server/discover` or `initialize`: they say the same things, the server's name in two places.
+    pub(super) fn read(result: &Value, speaks: &str) -> Self {
+        let info = result.get("serverInfo").or_else(|| result.get("_meta").and_then(|m| m.get("io.modelcontextprotocol/serverInfo")));
+        let text = |v: Option<&Value>, most: usize| v.and_then(Value::as_str).map(|s| short(s, most)).filter(|s| !s.is_empty());
+        let has = |k: &str| result.get("capabilities").and_then(|c| c.get(k)).is_some_and(|v| !v.is_null());
+        Self {
+            title: text(info.and_then(|i| i.get("title")), 80).or_else(|| text(info.and_then(|i| i.get("name")), 80)),
+            version: text(info.and_then(|i| i.get("version")), 40),
+            instructions: result.get("instructions").and_then(Value::as_str).map(|s| s.trim().chars().take(4_000).collect::<String>()).filter(|s| !s.is_empty()),
+            tools: has("tools"),
+            prompts: has("prompts"),
+            resources: has("resources"),
+            speaks: speaks.into(),
+        }
+    }
+}
+
+/// A text of others on one line, cut to so many characters.
+pub(super) fn short(s: &str, most: usize) -> String {
+    let flat = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= most { flat } else { format!("{}…", flat.chars().take(most - 1).collect::<String>()) }
+}
+
+fn client() -> Value {
+    json!({ "name": "DemidoStudio", "title": "Demido Studio", "version": crate::VERSION })
+}
+
+/// The `_meta` every modern request carries.
+pub(super) fn modern_meta(how: &How<'_>, token: i64) -> Value {
+    let can = if how.person { json!({ "elicitation": { "form": {}, "url": {} } }) } else { json!({}) };
+    let mut meta = json!({
+        "io.modelcontextprotocol/protocolVersion": MODERN,
+        "io.modelcontextprotocol/clientInfo": client(),
+        "io.modelcontextprotocol/clientCapabilities": can,
+    });
+    if how.progress.is_some() {
+        meta["progressToken"] = json!(token);
+    }
+    meta
+}
+
+/// A request's parameters as they are sent: with `_meta` for a modern server, and for a legacy one only the token its
+/// progress is told by.
+pub(super) fn with_meta(era: Era, params: Value, how: &How<'_>, token: i64) -> Value {
+    let mut params = if params.is_object() { params } else { json!({}) };
+    if era == Era::Modern {
+        params["_meta"] = modern_meta(how, token);
+    } else if how.progress.is_some() {
+        params["_meta"] = json!({ "progressToken": token });
+    }
+    params
+}
+
+/// What a legacy server is greeted with. It is given nothing of the client's: no folders, no model, no questions.
+pub(super) fn greeting() -> Value {
+    json!({ "protocolVersion": LEGACY, "capabilities": {}, "clientInfo": client() })
+}
+
+/// The version a legacy server chose, if Demido understands it.
+pub(super) fn chosen(result: &Value) -> Result<String> {
+    let version = result.get("protocolVersion").and_then(Value::as_str).unwrap_or_default();
+    if OLDER.contains(&version) {
+        return Ok(version.to_string());
+    }
+    Err(Error::Invalid(format!("This server speaks version \"{}\" of the protocol, and Demido speaks {MODERN}, and {} for older servers.", short(version, 40), OLDER.join(", "))))
+}
+
+/// What a `server/discover` says of the versions: fine, or why not.
+pub(super) fn speaks_modern(found: &Value) -> Result<()> {
+    let versions: Vec<&str> = found.get("supportedVersions").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+    if versions.contains(&MODERN) {
+        return Ok(());
+    }
+    Err(Error::Invalid(format!("This server speaks {} of the protocol, and Demido speaks {MODERN}, and {} for older servers.", short(&versions.join(", "), 80), OLDER.join(", "))))
+}
+
+/// A server's own error, for the person: its words are its own, and marked so.
+pub(super) fn said(e: &Value) -> Error {
+    let code = e.get("code").and_then(Value::as_i64).unwrap_or_default();
+    let words = e.get("message").and_then(Value::as_str).map(|m| short(m, 400)).filter(|m| !m.is_empty());
+    tracing::info!("An MCP server answered with error {code}.");
+    match (code, words) {
+        (NEEDS_MORE_OF_THE_CLIENT, _) => {
+            Error::Invalid("This server has to ask you something before it can do that, and it can ask only when you try the tool yourself: open the server in Tools and run it there.".into())
+        }
+        (NO_SUCH_METHOD, _) => Error::Invalid("This server does not know how to do that. It may have changed: look at it again in Tools.".into()),
+        (_, Some(words)) => Error::Invalid(format!("The server answered: \"{words}\"")),
+        (_, None) => Error::Invalid("The server said that it failed, and not why.".into()),
+    }
+}
+
+/// Whether the person stopped it. Never ends when nothing can stop it.
+pub(super) async fn stopped(stop: Option<&AtomicBool>) {
+    match stop {
+        None => std::future::pending().await,
+        Some(stop) => {
+            while !stop.load(Ordering::Relaxed) {
+                tokio::time::sleep(LOOKS_EVERY).await;
+            }
+        }
+    }
+}
+
+pub(super) const YOU_STOPPED_IT: &str = "You stopped it. What the server had done by then is done.";
+
+/// How long is left of a request's time, from its start and the last word of progress.
+pub(super) struct Clock {
+    began: Instant,
+    heard: Instant,
+}
+
+impl Clock {
+    pub(super) fn start() -> Self {
+        Self { began: Instant::now(), heard: Instant::now() }
+    }
+    pub(super) fn heard(&mut self) {
+        self.heard = Instant::now();
+    }
+    pub(super) fn left(&self) -> Duration {
+        QUIET_AT_MOST.saturating_sub(self.heard.elapsed()).min(TAKES_AT_MOST.saturating_sub(self.began.elapsed()))
+    }
+    pub(super) fn over(&self) -> Error {
+        if self.began.elapsed() >= TAKES_AT_MOST {
+            Error::Net("The server took more than ten minutes, so Demido stopped waiting.".into())
+        } else {
+            Error::Net("The server said nothing for a minute, so Demido stopped waiting.".into())
+        }
+    }
+}
+
+/// What a message from a server is, to a request that waits for its answer.
+pub(super) enum Heard {
+    /// The answer.
+    Answer(Answered),
+    Progress(Progress),
+    /// The server asks something of Demido: its id, and what to answer. A legacy server may ask for folders, a model or
+    /// the person; it is told that there is no such thing here.
+    Asks(Value),
+    Nothing,
+}
+
+pub(super) fn heard(message: &Value, id: i64) -> Heard {
+    if let Some(method) = message.get("method").and_then(Value::as_str) {
+        let params = message.get("params").cloned().unwrap_or_default();
+        return match message.get("id").filter(|i| !i.is_null()) {
+            Some(theirs) if method == "ping" => Heard::Asks(json!({ "jsonrpc": "2.0", "id": theirs, "result": {} })),
+            Some(theirs) => Heard::Asks(json!({ "jsonrpc": "2.0", "id": theirs, "error": { "code": NO_SUCH_METHOD, "message": "Demido answers no requests from a server" } })),
+            None if method == "notifications/progress" && params.get("progressToken").and_then(Value::as_i64) == Some(id) => Progress::read(&params).map_or(Heard::Nothing, Heard::Progress),
+            None => Heard::Nothing,
+        };
+    }
+    if message.get("id").and_then(Value::as_i64) != Some(id) {
+        return Heard::Nothing;
+    }
+    Heard::Answer(match message.get("error") {
+        Some(e) => Err(e.clone()),
+        None => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
+    })
+}
+
+/// A server that is a program: its standard input and output, one JSON-RPC message a line.
+pub(super) struct Program {
+    child: tokio::process::Child,
+    /// What goes when it ends.
+    _scratch: Option<crate::sandbox::Scratch>,
+    stdin: tokio::process::ChildStdin,
+    lines: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    /// The end of what it wrote to its error stream: why it did not start, for the person who added it.
+    last_words: LastWords,
+    read: usize,
+    next: i64,
+    era: Era,
+}
+
+/// The end of a program's error stream, read as it comes so that it never waits for a reader.
+struct LastWords {
+    kept: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    reading: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl LastWords {
+    /// How much of the end is kept.
+    const MOST: usize = 2_000;
+
+    fn of(stream: Option<tokio::process::ChildStderr>) -> Self {
+        let kept = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let reading = stream.map(|mut stream| {
+            let kept = kept.clone();
+            tokio::spawn(async move {
+                let mut some = [0u8; 1024];
+                while let Ok(n @ 1..) = stream.read(&mut some).await {
+                    let mut kept = kept.lock().unwrap_or_else(|e| e.into_inner());
+                    kept.extend_from_slice(&some[..n]);
+                    let over = kept.len().saturating_sub(Self::MOST);
+                    kept.drain(..over);
+                }
+            })
+        });
+        Self { kept, reading }
+    }
+
+    /// What of it says why, now that the program ended.
+    async fn now(&mut self) -> String {
+        if let Some(reading) = self.reading.take() {
+            let _ = tokio::time::timeout(Duration::from_millis(300), reading).await;
+        }
+        let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        why(&String::from_utf8_lossy(&kept))
+    }
+}
+
+/// The last line that names an error, or else the last that says anything: some programs write their own version, or where
+/// in their code they were, after it.
+fn why(said: &str) -> String {
+    let lines = || said.lines().rev().map(str::trim).filter(|l| !l.is_empty());
+    let names_one = |l: &&str| ["error:", "not found", "no such file", "permission denied"].iter().any(|w| l.to_lowercase().contains(w));
+    lines().find(names_one).or_else(|| lines().next()).map(|l| short(l, 200)).unwrap_or_default()
+}
+
+/// What can go wrong as a program is begun with: it ended rather than answer, or anything else.
+enum Failed {
+    /// With what it said last, if anything.
+    Ended(String),
+    Other(Error),
+}
+use Failed::Ended;
+
+impl From<Error> for Failed {
+    fn from(e: Error) -> Self {
+        Failed::Other(e)
+    }
+}
+
+impl From<Failed> for Error {
+    fn from(f: Failed) -> Self {
+        match f {
+            Ended(said) if said.is_empty() => {
+                Error::Invalid("The server ended without answering. Check that its command starts it, with nothing from the internet. If it is in a folder of yours, say which.".into())
+            }
+            // Its words, on one line: they stand in a sentence of Demido's, and are marked as its own.
+            Ended(said) => Error::Invalid(format!("The server ended without answering. The last it said: “{said}”. If it is in a folder of yours, say which.")),
+            Failed::Other(e) => e,
+        }
+    }
+}
+
+impl Program {
+    /// Starts a server shut in, and begins with it in the protocol it speaks. With its era unknown, that is found first
+    /// (`server/discover`; a legacy server answers it with an error or not at all). A server that ends at the probe
+    /// instead of answering it is started again and spoken to as a legacy one: an older server may quit on a request it
+    /// does not know. `facts`: what it says of itself is wanted, so it is asked even when its era is known.
+    /// `its`: the folder of the person's it is in, and starts in.
+    pub(super) async fn begin(sandbox: &crate::sandbox::Sandbox, folder: &Path, its: Option<&Path>, command: &str, era: Era, facts: bool) -> Result<(Self, Era, Facts)> {
+        match Self::begun(sandbox, folder, its, command, era, facts).await {
+            Err(Ended(_)) if era == Era::Unknown => Self::begun(sandbox, folder, its, command, Era::Legacy, facts).await.map_err(Error::from),
+            other => other.map_err(Error::from),
+        }
+    }
+
+    async fn begun(sandbox: &crate::sandbox::Sandbox, folder: &Path, its: Option<&Path>, command: &str, era: Era, facts: bool) -> std::result::Result<(Self, Era, Facts), Failed> {
+        let (mut child, scratch) = sandbox.start_piped(folder, its, command).map_err(Error::Invalid)?;
+        let stdin = child.stdin.take().ok_or_else(|| Error::Other("The server has no input to talk to it by.".into()))?;
+        let lines = BufReader::new(child.stdout.take().ok_or_else(|| Error::Other("The server has no output to hear it by.".into()))?).lines();
+        let last_words = LastWords::of(child.stderr.take());
+        let mut p = Self { child, _scratch: scratch, stdin, lines, last_words, read: 0, next: 0, era };
+        let how = How::default();
+        let mut known = Facts { speaks: MODERN.into(), ..Facts::default() };
+        if era == Era::Unknown || (era == Era::Modern && facts) {
+            let asked = p.request_in(Era::Modern, "server/discover", json!({}), &how);
+            p.era = match tokio::time::timeout(if era == Era::Unknown { PROBE_WAIT } else { QUIET_AT_MOST }, asked).await {
+                Ok(Ok(Ok(found))) => {
+                    speaks_modern(&found)?;
+                    known = Facts::read(&found, MODERN);
+                    Era::Modern
+                }
+                Ok(Ok(Err(e))) if e.get("code").and_then(Value::as_i64) == Some(UNSUPPORTED_VERSION) => return Err(speaks_modern(&e["data"]).err().unwrap_or_else(|| said(&e)).into()),
+                // It ended, or its output closed, rather than answer.
+                Ok(Err(_)) => return Err(Ended(p.last_words.now().await)),
+                Ok(Ok(Err(e))) if era == Era::Modern => return Err(said(&e).into()),
+                // Any other error, or none in time: a legacy server.
+                _ => Era::Legacy,
+            };
+        }
+        if p.era == Era::Legacy {
+            let hello = match p.request_in(Era::Legacy, "initialize", greeting(), &how).await {
+                // Ended, and not in another way: with why, if it said so.
+                Err(e) if p.has_ended().await => {
+                    tracing::info!("An MCP server ended as it was greeted: {e}");
+                    return Err(Ended(p.last_words.now().await));
+                }
+                hello => hello?.map_err(|e| said(&e))?,
+            };
+            known = Facts::read(&hello, &chosen(&hello)?);
+            p.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await?;
+        }
+        let era = p.era;
+        Ok((p, era, known))
+    }
+
+    /// Whether the program is not running any more, a moment left for it to be so.
+    async fn has_ended(&mut self) -> bool {
+        tokio::time::timeout(Duration::from_millis(300), self.child.wait()).await.is_ok()
+    }
+
+    async fn send(&mut self, v: &Value) -> Result<()> {
+        self.stdin.write_all(format!("{v}\n").as_bytes()).await?;
+        self.stdin.flush().await?;
+        Ok(())
+    }
+
+    /// Sends a request and reads until its answer.
+    pub(super) async fn request(&mut self, method: &str, params: Value, how: &How<'_>) -> Result<Answered> {
+        self.request_in(self.era, method, params, how).await
+    }
+
+    async fn request_in(&mut self, era: Era, method: &str, params: Value, how: &How<'_>) -> Result<Answered> {
+        self.next += 1;
+        let id = self.next;
+        self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": with_meta(era, params, how, id) })).await?;
+        let mut clock = Clock::start();
+        loop {
+            let line = tokio::select! {
+                line = self.lines.next_line() => line?,
+                () = tokio::time::sleep(clock.left()) => return Err(clock.over()),
+                () = stopped(how.stop) => {
+                    let _ = self.send(&json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": id, "reason": "The person stopped it." } })).await;
+                    return Err(Error::Stopped(YOU_STOPPED_IT.into()));
+                }
+            };
+            let Some(line) = line else { return Err(Error::Invalid("The server ended without answering.".into())) };
+            self.read += line.len();
+            if self.read > MOST_ANSWER {
+                return Err(Error::Invalid(format!("The server said more than Demido reads ({} MB).", MOST_ANSWER / 1_000_000)));
+            }
+            // A line that is not a message is a program's own talk: left out.
+            let Ok(message) = serde_json::from_str::<Value>(&line) else { continue };
+            match heard(&message, id) {
+                Heard::Answer(answer) => return Ok(answer),
+                Heard::Progress(p) => {
+                    clock.heard();
+                    if let Some(tell) = how.progress {
+                        tell(p);
+                    }
+                }
+                Heard::Asks(answer) => self.send(&answer).await?,
+                Heard::Nothing => {}
+            }
+        }
+    }
+
+    /// Its input closed first, as the specification asks, then ended.
+    pub(super) async fn end(self) {
+        let Self { mut child, stdin, .. } = self;
+        drop(stdin);
+        if tokio::time::timeout(Duration::from_millis(300), child.wait()).await.is_err() {
+            let _ = child.kill().await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_server_says_is_told_apart() {
+        let progress = json!({ "jsonrpc": "2.0", "method": "notifications/progress", "params": { "progressToken": 7, "progress": 3, "total": 10, "message": "reading\nthe index" } });
+        match heard(&progress, 7) {
+            Heard::Progress(p) => assert_eq!(p.told(), "3 of 10: reading the index"),
+            _ => panic!("progress of request 7"),
+        }
+        assert!(matches!(heard(&progress, 8), Heard::Nothing), "of another request");
+        assert!(matches!(heard(&json!({ "id": 7, "result": { "a": 1 } }), 7), Heard::Answer(Ok(_))));
+        assert!(matches!(heard(&json!({ "id": 7, "error": { "code": -1 } }), 7), Heard::Answer(Err(_))));
+        assert!(matches!(heard(&json!({ "id": 6, "result": {} }), 7), Heard::Nothing));
+        // What a server asks of Demido is refused, but for whether it is there.
+        assert!(matches!(heard(&json!({ "id": "r1", "method": "sampling/createMessage" }), 7), Heard::Asks(a) if a["error"]["code"] == NO_SUCH_METHOD && a["id"] == "r1"));
+        assert!(matches!(heard(&json!({ "id": 7, "method": "ping" }), 7), Heard::Asks(a) if a["result"] == json!({})));
+    }
+
+    #[test]
+    fn why_a_program_ended_is_the_line_that_says_so() {
+        assert_eq!(
+            why("node:internal/modules/cjs/loader:1\n  throw err;\n\nError: Cannot find module '/srv/a.js'\n    at f (node:internal:1)\n  code: 'MODULE_NOT_FOUND'\n}\n\nNode.js v24.1.0\n"),
+            "Error: Cannot find module '/srv/a.js'"
+        );
+        assert_eq!(why("Traceback (most recent call last):\n  File \"s.py\"\nModuleNotFoundError: No module named 'mcp'\n"), "ModuleNotFoundError: No module named 'mcp'");
+        assert_eq!((why("ready\nbye\n").as_str(), why(" \n").as_str()), ("bye", ""));
+    }
+
+    #[test]
+    fn a_server_may_ask_the_person_only_when_they_are_there() {
+        let asks = |how: &How<'_>| modern_meta(how, 1)["io.modelcontextprotocol/clientCapabilities"].clone();
+        assert_eq!(asks(&How::default()), json!({}));
+        assert_eq!(asks(&How { person: true, ..How::default() })["elicitation"]["url"], json!({}));
+        assert!(modern_meta(&How::default(), 1).get("progressToken").is_none());
+        assert_eq!(with_meta(Era::Legacy, json!({ "a": 1 }), &How::default(), 1), json!({ "a": 1 }), "a legacy server is told of no progress when nobody listens");
+    }
+
+    #[test]
+    fn what_a_server_is_called_is_read_from_either_place() {
+        let modern = json!({ "supportedVersions": ["2026-07-28"], "capabilities": { "tools": {}, "resources": {} }, "_meta": { "io.modelcontextprotocol/serverInfo": { "name": "notes", "version": "2" } }, "instructions": "  Be kind. " });
+        let f = Facts::read(&modern, MODERN);
+        assert_eq!((f.title.as_deref(), f.version.as_deref(), f.instructions.as_deref(), f.tools, f.prompts, f.resources), (Some("notes"), Some("2"), Some("Be kind."), true, false, true));
+        let legacy = json!({ "protocolVersion": "2025-06-18", "serverInfo": { "name": "n", "title": "Notes" }, "capabilities": { "prompts": {} } });
+        let f = Facts::read(&legacy, &chosen(&legacy).unwrap());
+        assert_eq!((f.title.as_deref(), f.prompts, f.speaks.as_str()), (Some("Notes"), true, "2025-06-18"));
+        assert!(chosen(&json!({ "protocolVersion": "2031-01-01" })).is_err());
+        assert!(speaks_modern(&json!({ "supportedVersions": ["2027-01-01"] })).unwrap_err().to_string().contains("2027-01-01"));
+    }
+}

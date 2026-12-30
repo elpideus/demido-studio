@@ -10,6 +10,7 @@ import { makeShorter, useReal, type CoreMessage, type SessionDetail } from '@/da
 import { watchFolders } from '@/data/session-files'
 import { useArtifacts } from '@/features/files/artifact'
 import { SessionSetField } from '@/features/models/sets'
+import { SessionTools } from '@/features/tools/session-tools'
 import { Button, Glyph, Icon, Menu, type MenuEntry } from '@/ui'
 import { copyText } from '@/ui/clipboard'
 import { count, longTime, memory, plural, shortSize, shortTime } from '@/ui/format'
@@ -127,6 +128,8 @@ function Inside({ detail, onFiles, onFolder, onPage, onTold }: { detail: Session
           <p className="sess-note">{at.level.text}</p>
         </Fold>
       )}
+
+      {at.level && !at.program && <Fold id="session.tools" title="Tools"><SessionTools session={session.id} /></Fold>}
 
       <Fold id="session.files" title="Files" end={files || undefined}>
         <List label="Files of this session">

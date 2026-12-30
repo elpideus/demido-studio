@@ -139,7 +139,7 @@ impl Chat {
 
     /// Undoes one thing an answer changed, from the list (J15): a file, a note or a program's folder through its
     /// change; a schedule deleted; the wallpaper or the theme as they were, when nobody changed them since; an app
-    /// removed or back at its version before; a change to the window turned off. Gives the list as it is after.
+    /// removed or back at its version before, when nothing came of it since; a change to the window turned off. Gives the list as it is after.
     pub async fn undo_made(&self, session_id: &str, message_id: &str, n: usize) -> Result<Vec<Made>> {
         let message = self.sessions.message(message_id)?;
         if message.session_id != session_id {
@@ -185,10 +185,20 @@ impl Chat {
         } else if let Some(id) = undo.get("app").and_then(Value::as_str) {
             let apps = self.apps().ok_or_else(|| Error::Other("Apps cannot be changed from here.".into()))?;
             let version = undo.get("version").and_then(Value::as_u64).unwrap_or(1) as u32;
-            if undo.get("made").and_then(Value::as_bool).unwrap_or(false) {
-                apps.remove(id)?;
-            } else {
-                apps.use_version(id, version.saturating_sub(1).max(1))?;
+            let made = undo.get("made").and_then(Value::as_bool).unwrap_or(false);
+            match apps.summary(id) {
+                // Only over what it did: what came of the app since is not taken along.
+                Ok(now) if now.version > version => {
+                    return Err(Error::Invalid(format!("{} was changed again since, so it is left as it is now. The Apps window has every version of it.", now.name)));
+                }
+                Ok(now) if made && !apps.data_keys(id)?.is_empty() => {
+                    return Err(Error::Invalid(format!("{} keeps things of yours by now, which would go with it. Delete it in the Apps window, if you mean to.", now.name)));
+                }
+                Ok(_) if made => apps.remove(id).map(|_| ())?,
+                Ok(now) if now.version == version => apps.use_version(id, version.saturating_sub(1).max(1)).map(|_| ())?,
+                // At an earlier version already, or deleted: nothing more to undo.
+                Ok(_) | Err(Error::NotFound(_)) => {}
+                Err(e) => return Err(e),
             }
         } else if let Some(n) = undo.get("window").and_then(Value::as_u64) {
             let adapt = self.adapt().ok_or_else(|| Error::Other("The window cannot be changed from here.".into()))?;

@@ -54,6 +54,7 @@ mod ask;
 mod charts;
 mod desk;
 pub mod dictation;
+mod external;
 pub mod live;
 mod look;
 pub mod made;
@@ -898,6 +899,20 @@ impl Chat {
         }
         if let Some(p) = &self.packages {
             all.extend(p.tools_for(has_folder, self.internet()));
+        }
+        // What the person switched off, everywhere or in this session (C27). Where that cannot be read, nothing of others is
+        // offered: something they switched off could be among it.
+        if let Some(p) = &self.packages {
+            match self.sessions.tools_off(&session.id) {
+                Ok(mut off) => {
+                    off.extend(p.off());
+                    all.retain(|t| !p.is_off(t.name, &off));
+                }
+                Err(e) => {
+                    tracing::error!("What is switched off in a session could not be read: {e}");
+                    all.retain(|t| tools::named(t.name).is_some());
+                }
+            }
         }
         // A character may have fewer tools than all that, never more (E11).
         if let Some(kinds) = self.character_of(session).and_then(|c| c.tools) {

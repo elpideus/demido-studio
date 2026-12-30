@@ -74,12 +74,32 @@ describe('the library of apps', () => {
     expect(core.last('POST', /leaf/).path).toBe('/apps/leaf/versions/1')
   })
 
-  it('says in plain words that a file is not an app', async () => {
+  it('says in plain words what a file is, when it is no app', async () => {
+    core.reply('POST', /^\/apps\/check$/, () => new Refusal(422, 'invalid', 'The app has no page: there is nothing in it to show.'))
     await show()
-    const { useToasts } = await import('@/data/toasts')
-    await file('holiday.json', 'nonsense')
-    expect(useToasts.getState().toasts.map((t) => t.text)).toEqual(['“holiday.json” is not an app file.'])
+    const said = async (name: string, text: string) => { await file(name, text); const d = screen.getByRole('dialog'), t = d.textContent!; await press(within(d).getByRole('button', { name: 'Close' })); return t }
+    expect(await said('holiday.json', 'nonsense')).toContain('“holiday.json” could not be added')
+    expect(await said('page.html', '<!doctype html><p>Hi</p>')).toContain('It is a web page, not an app’s file.')
+    expect(await said('half.json', '{ "name": "Half"')).toContain('It is damaged, or only a part of it is there.')
+    expect(await said('zip.json', 'PK\u0003\u0004\u0000\u0000')).toContain('It is not text')
+    expect(await said('empty.json', '')).toContain('It is empty.')
     expect(core.all('POST', /check/)).toHaveLength(0)
+    expect(await said('other.json', '{"name": "Other"}')).toContain('The app has no page: there is nothing in it to show.')
+  })
+
+  it('gives an app another name, and its own back', async () => {
+    core.reply('PATCH', /^\/apps\/tally$/, (b) => { const { name } = b as { name: string }; apps = apps.map((a) => (a.id === 'tally' ? { ...a, name: name || 'Tally', own_name: name ? 'Tally' : null } : a)); return apps[0] })
+    await show(); await choose('Tally')
+    const rename = async (name: string) => { await press(page().getByRole('button', { name: `What to do with “${name}”` })); await press(await screen.findByRole('menuitem', { name: 'Rename…' })) }
+    await rename('Tally')
+    fireEvent.change(screen.getByLabelText(/Your name for it/), { target: { value: '  Counting ' } })
+    await press(screen.getByRole('button', { name: 'Rename' }))
+    expect(core.last('PATCH', /tally$/).body).toEqual({ name: 'Counting' })
+    expect(page().getByRole('heading', { name: 'Counting' })).toBeTruthy()
+    await rename('Counting')
+    await press(screen.getByRole('button', { name: 'Back to “Tally”' }))
+    expect(core.last('PATCH', /tally$/).body).toEqual({ name: '' })
+    expect(page().getByRole('heading', { name: 'Tally' })).toBeTruthy()
   })
 
   it('asks a model to change an app in a session of its own, with the person’s words first', async () => {

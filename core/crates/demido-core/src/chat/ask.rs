@@ -19,7 +19,7 @@ const MOST_SHOWN: usize = 400_000;
 
 /// A thing shown with a question.
 pub struct Thing {
-    /// `file`, `page` or `chart`.
+    /// `file`, `page`, `chart` or `server`: what an MCP server gave.
     pub kind: &'static str,
     pub title: String,
     /// Where it is: a file's path, a page's address, a chart's symbol and interval.

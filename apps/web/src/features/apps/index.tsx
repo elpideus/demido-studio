@@ -6,9 +6,9 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Route, Routes, useNavigate, useParams } from 'react-router'
 import type { LucideIcon } from 'lucide-react'
-import { AppWindow, Bell, Bot, Copy, Database, Download, Eraser, FileUp, Globe, KeyRound, LayoutGrid, MessageSquare, Pin, PinOff, Play, Plus, SearchX, ShieldCheck, Trash2, WandSparkles } from 'lucide-react'
+import { AppWindow, Bell, Bot, Copy, Database, Download, Eraser, FileUp, Globe, KeyRound, LayoutGrid, MessageSquare, PenLine, Pin, PinOff, Play, Plus, SearchX, ShieldCheck, Trash2, WandSparkles } from 'lucide-react'
 import type { Feature } from '@/app/registry'
-import { addApp, appFile, changeApp, checkApp, iconOf, modelForApps, readApps, removeApp, reviewApp, said, toVersion, useApps, versionsOf, watchApps, type AppSummary, type Checked, type Version } from '@/data/apps'
+import { addApp, appFile, changeApp, checkApp, iconOf, modelForApps, readAppFile, readApps, removeApp, reviewApp, said, toVersion, useApps, versionsOf, watchApps, type AppSummary, type Checked, type Version } from '@/data/apps'
 import { coreGet, coreSend } from '@/data/core'
 import { answers } from '@/data/find'
 import { refresh, useRead } from '@/data/read'
@@ -28,7 +28,7 @@ import './apps.css'
 
 /** What is done with an app from more than one place: each says when it did not work. */
 const failed = (what: string) => (e: Error) => toast(`${what} ${e.message}`, undefined, 'task-failed')
-const put = (app: AppSummary, change: { granted?: string[]; in_dock?: boolean }) => changeApp(app.id, change).then(() => readApps(), failed('Not changed.'))
+const put = (app: AppSummary, change: Parameters<typeof changeApp>[1]) => changeApp(app.id, change).then(() => readApps(), failed('Not changed.'))
 const saveAs = (app: AppSummary) => appFile(app.id).then((data) => {
   const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 1)], { type: 'application/json' }))
   Object.assign(document.createElement('a'), { href: url, download: `${app.id}.demido-app.json` }).click()
@@ -101,7 +101,31 @@ function Adding({ checked, onClose, onAdded }: { checked: Checked; onClose: () =
 
 /* ───────── what is asked before something goes ───────── */
 
-type Doing = { what: 'delete' | 'empty' | 'change'; app: AppSummary } | { what: 'make' }
+type Doing = { what: 'delete' | 'empty' | 'change' | 'rename'; app: AppSummary } | { what: 'make' }
+
+/** A name of the person's for an app. It stays when the app is changed; the app's own is there to go back to. */
+function Rename({ app, onClose }: { app: AppSummary; onClose: () => void }) {
+  const [name, setName] = useState(app.name)
+  const [busy, setBusy] = useState(false)
+  const [problem, setProblem] = useState<string | null>(null)
+  const keep = async (to: string) => {
+    setBusy(true); setProblem(null)
+    try { const now = await changeApp(app.id, { name: to }); toast(`It is called ${now.name} now.`, undefined, 'task-done'); await readApps(); onClose() } catch (e) { setProblem((e as Error).message); setBusy(false) }
+  }
+  const mine = name.trim()
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()} title={`Rename ${app.name}`}
+      actions={<>{app.own_name && <Button variant="ghost" disabled={busy} onClick={() => void keep('')}>Back to “{app.own_name}”</Button>}<Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={busy || !mine || mine === app.name} onClick={() => void keep(mine)}>Rename</Button></>}>
+      <label className="d-field"><span className="d-field__label">Your name for it</span><input className="d-input" value={name} maxLength={40} dir="auto" autoFocus onFocus={(e) => e.target.select()} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && mine && mine !== app.name && !busy) { e.preventDefault(); void keep(mine) } }} />
+        <span className="d-field__help">On the dock, in the launcher and on its window. It stays when the app is changed.</span></label>
+      {problem && <Signal level="error">{problem}</Signal>}
+    </Dialog>
+  )
+}
+/** A file that is no app, or one Demido does not take, with why. */
+function NotAdded({ name, why, onAnother, onClose }: { name: string; why: string; onAnother: () => void; onClose: () => void }) {
+  return <Dialog open onOpenChange={(o) => !o && onClose()} title={`“${name}” could not be added`} text={why} actions={<><Button onClick={onClose}>Close</Button><Button variant="primary" onClick={onAnother}>Choose another file…</Button></>} />
+}
 
 function Sure({ title, text, yes, act, onClose }: { title: string; text: string; yes: string; act: () => Promise<void>; onClose: () => void }) {
   const [busy, setBusy] = useState(false)
@@ -168,6 +192,7 @@ function Details({ app, begin }: { app: AppSummary; begin: (d: Doing) => void })
       <Fold id="apps.facts" title="About">
         <FactList>
           <Fact name="Version">{app.versions > 1 ? `${app.version} of ${app.versions}` : app.version}</Fact>
+          {app.own_name && <Fact name="Calls itself">{app.own_name}</Fact>}
           {app.from && <Fact name="From">{`${app.from.charAt(0).toUpperCase()}${app.from.slice(1)}`}</Fact>}
           <Fact name="Added" title={longTime(app.added_at)}>{shortTime(app.added_at)}</Fact>
           {app.changed_at !== app.added_at && <Fact name="Changed" title={longTime(app.changed_at)}>{shortTime(app.changed_at)}</Fact>}
@@ -210,22 +235,22 @@ function Manager() {
   const [chosen, setChosen] = useState<string | null>(null)
   const [checked, setChecked] = useState<Checked | null>(null)
   const [doing, setDoing] = useState<Doing | null>(null)
+  const [refused, setRefused] = useState<{ name: string; why: string } | null>(null)
   const [q, setQ] = useSearched()
   const { desktop, open } = useOpenApp()
   const file = useRef<HTMLInputElement>(null)
   const pick = async (f: File) => {
-    let app: unknown
-    try { app = JSON.parse(await f.text()) } catch { toast(`“${f.name}” is not an app file.`, undefined, 'task-failed'); return }
-    try { setChecked(await checkApp(app)) } catch (e) { toast(`“${f.name}” could not be added. ${(e as Error).message}`, undefined, 'task-failed') }
+    try { setChecked(await checkApp(await readAppFile(f))) } catch (e) { setRefused({ name: f.name, why: (e as Error).message }) }
   }
   const app = list?.find((a) => a.id === chosen) ?? null
   const needle = q.trim()
-  const found = list && (needle ? list.map((a) => [answers(needle, a.name, `${a.description} ${a.from}`), a] as const).filter(([n]) => n).sort(([a], [b]) => b - a).map(([, a]) => a) : list)
+  const found = list && (needle ? list.map((a) => [answers(needle, a.name, `${a.own_name ?? ''} ${a.description} ${a.from}`), a] as const).filter(([n]) => n).sort(([a], [b]) => b - a).map(([, a]) => a) : list)
 
   const menuOf = (a: AppSummary): MenuEntry[] => [
     { label: 'Open', lead: <Icon icon={Play} />, onSelect: () => open(a) },
     ...(desktop ? [{ label: 'Open another window', lead: <Icon icon={Copy} />, onSelect: () => open(a, true) }] : []),
     { label: 'Change…', lead: <Icon icon={WandSparkles} />, onSelect: () => setDoing({ what: 'change', app: a }) },
+    { label: 'Rename…', lead: <Icon icon={PenLine} />, onSelect: () => setDoing({ what: 'rename', app: a }) },
     { label: a.in_dock ? 'Take off the dock' : 'Put on the dock', lead: <Icon icon={a.in_dock ? PinOff : Pin} />, onSelect: () => void put(a, { in_dock: !a.in_dock }) },
     { label: 'Save as a file', lead: <Icon icon={Download} />, onSelect: () => void saveAs(a) },
     { kind: 'sep' },
@@ -266,6 +291,8 @@ function Manager() {
       )}
       <input ref={file} type="file" accept=".json,application/json" hidden aria-label="An app file" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void pick(f) }} />
       {checked && <Adding checked={checked} onClose={() => setChecked(null)} onAdded={(id) => { setChecked(null); setQ(''); setChosen(id) }} />}
+      {refused && <NotAdded {...refused} onClose={() => setRefused(null)} onAnother={() => { setRefused(null); addFile() }} />}
+      {doing?.what === 'rename' && <Rename app={doing.app} onClose={() => setDoing(null)} />}
       {doing?.what === 'make' && <Asking onClose={() => setDoing(null)} />}
       {doing?.what === 'change' && <Asking app={doing.app} onClose={() => setDoing(null)} />}
       {doing?.what === 'delete' && <Sure title={`Delete ${doing.app.name}?`} text="Every version of it, and the data it keeps, are deleted from this computer. This cannot be undone. To have it again later, save it as a file first." yes="Delete" onClose={() => setDoing(null)}
@@ -291,7 +318,8 @@ function Running() {
   return <AppFrame app={app} />
 }
 
-function AppsPage() {
+/** Given out, so that a change to this file is drawn (`app/swap.tsx` puts one in the place of a component a file exports). */
+export function AppsPage() {
   useEffect(() => watchApps(), [])
   return (
     <Routes>

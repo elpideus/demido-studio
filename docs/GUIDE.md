@@ -52,7 +52,7 @@ Each session has a level, in the message box:
 | Level | It asks you |
 |---|---|
 | **Cautious** | before anything outside the conversation, reading included |
-| **Balanced** (where you start) | before a program runs, before anything goes to other people, and before a change to a file once it has read from the internet |
+| **Balanced** (where you start) | before a program runs, before anything goes to other people or to a server elsewhere, and before a change to a file once it has read from the internet |
 | **Smart** | when the model itself thinks it should. Small models can be talked out of asking by a page they read: keep it for large ones |
 | **Autonomous** | almost never. Only for sessions that hold nothing you would mind losing |
 
@@ -94,8 +94,11 @@ for the month. What you ask such a model leaves your computer; its name says whe
   there to ask, so each may do only what you gave it when you made it.
 - **Voice**: talk with Demido, have answers read, or dictate. All of it happens on your computer.
 - **Characters**: a model with a name, a way of speaking, a picture and a voice.
-- **Tools**: what a model can use, and tools other people made.
-- **Apps**: ask for a small app ("a timer for my tea") and a model writes it. It runs shut in, and asks before it may reach more.
+- **Tools**: what a model can use. Each tool has a switch, for everywhere or for one session. You can add tools other people made, MCP servers
+  (a program here, in a folder of yours too, or an address, with a sign-in where one is asked for) and skills. Try a server's tools by hand before a model has them. If a
+  server changes what it offers, you are asked again.
+- **Apps**: ask for a small app ("a timer for my tea") and a model writes it. It runs shut in, and asks before it may reach more. Give it
+  a name of your own with "Rename".
 
 ## Changing Demido itself
 

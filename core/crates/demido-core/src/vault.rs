@@ -53,6 +53,7 @@ pub const KNOWN: &[(&str, &str)] = &[
     ("bot", "A Telegram or Discord bot's token"),
     ("linked", "The sign-in of your own WhatsApp, Telegram or Discord account: a token or a session"),
     ("own", "The key of a model server of your own"),
+    ("mcp", "Your sign-in or key at an MCP server"),
 ];
 
 /// What a kept value is replaced with, wherever it would otherwise be shown.
@@ -449,6 +450,8 @@ impl Vault {
         let value = value.trim();
         // A mail account's password is whatever its provider takes: short, with spaces, in any letters.
         let password = name.starts_with("email.") && !value.is_empty() && value.len() <= 4096 && !value.chars().any(char::is_control);
+        // A server's sign-in can be long, and what goes in a header may have a space in it: "Bearer …".
+        let password = password || (name.starts_with("mcp.") && !value.is_empty() && value.len() <= 16_384 && value.chars().all(|c| c.is_ascii_graphic() || c == ' '));
         if !password && value.chars().count() < SHORTEST_LOOKED_FOR {
             return Err(Error::Invalid(format!("That is too short to be a key: a key is at least {SHORTEST_LOOKED_FOR} characters.")));
         }
@@ -496,8 +499,13 @@ impl Vault {
         if kept_in != "keyring" && before.as_ref().is_some_and(|b| b.kept_in == "keyring") {
             self.forget_in_keyring(name);
         }
-        let facts =
-            KeyFacts { name: name.into(), label: label.into(), kept_in: kept_in.into(), ends_with: if name.starts_with("email.") { String::new() } else { last_four(value) }, added_at: now_ms() };
+        let facts = KeyFacts {
+            name: name.into(),
+            label: label.into(),
+            kept_in: kept_in.into(),
+            ends_with: if name.starts_with("email.") || name.starts_with("mcp.") { String::new() } else { last_four(value) },
+            added_at: now_ms(),
+        };
         index.keys.retain(|k| k.name != name);
         index.keys.push(facts.clone());
         index.keys.sort_by(|a, b| a.name.cmp(&b.name));

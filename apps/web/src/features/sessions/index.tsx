@@ -171,6 +171,7 @@ export function riskOf({ tool, reach, once_only, args }: PermissionRequest): str
     case 'sends': return tool === 'mark_chat_read' ? 'Marks a chat as read' : 'Sends a message as you'
     case 'schedules': return 'Makes a schedule'
     case 'signins': return 'Uses your sign-ins'
+    case 'outside': return 'Has a server on the internet do something'
     default: return 'Reads'
   }
 }

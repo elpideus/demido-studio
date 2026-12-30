@@ -940,6 +940,19 @@ impl Sessions {
         }
     }
 
+    /// What the person switched off in this session, on top of what is off everywhere (DECISIONS C27).
+    pub fn tools_off(&self, session_id: &str) -> Result<std::collections::BTreeSet<String>> {
+        self.db.with(|c| c.prepare("SELECT what FROM session_tools_off WHERE session_id = ?1")?.query_map([session_id], |r| r.get(0))?.collect())
+    }
+
+    /// Switches something off in a session, or on again.
+    pub fn set_tool_off(&self, session_id: &str, what: &str, off: bool) -> Result<()> {
+        self.get(session_id)?;
+        let sql = if off { "INSERT OR IGNORE INTO session_tools_off (session_id, what) VALUES (?1, ?2)" } else { "DELETE FROM session_tools_off WHERE session_id = ?1 AND what = ?2" };
+        self.db.with(|c| c.execute(sql, [session_id, what]))?;
+        Ok(())
+    }
+
     /// The tasks of an answer that were being done are not being done any more: its work ended (`stopped`) or broke (`failed`).
     pub fn end_tasks(&self, message_id: &str, state: &str) -> Result<()> {
         self.db.with(|c| c.execute("UPDATE tasks SET state = ?2, updated_at = ?3 WHERE message_id = ?1 AND state = 'running'", rusqlite::params![message_id, state, now_ms()]))?;

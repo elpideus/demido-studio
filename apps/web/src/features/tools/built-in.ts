@@ -9,7 +9,7 @@ import { AppWindow, BookOpen, Calculator, CalendarClock, FileText, Folder, Globe
 import type { Level } from '@/data/real-sessions'
 
 /** What a tool reaches, by the core's names. */
-export type Reach = 'Nothing' | 'Shown' | 'Reads' | 'Changes' | 'Runs' | 'Network' | 'SignIns' | 'Mail' | 'Chats' | 'Sends' | 'Schedules' | 'Looks' | 'Desk' | 'Apps'
+export type Reach = 'Nothing' | 'Shown' | 'Reads' | 'Changes' | 'Runs' | 'Network' | 'SignIns' | 'Mail' | 'Chats' | 'Sends' | 'Schedules' | 'Looks' | 'Desk' | 'Apps' | 'Outside'
 
 /** One tool. `name` is the core's, which the person never needs. `own`: what the model may write itself on the way to the
     internet, which can carry away what it has read. `always`: when it is asked about at every level; `each`: that is each time. */
@@ -195,9 +195,11 @@ export interface Asked { word: 'Asks you' | 'Goes ahead' | 'Sometimes asks' | 'T
 const FREE: Asked = { word: 'Goes ahead' }, ASKS: Asked = { word: 'Asks you' }
 const AFTER = 'after it has read something from outside: a page, a mail, a chat'
 
-/** Whether a model asks before it uses a tool, in a session at this level. */
-export function asked({ reach, own, each }: Pick<Own, 'reach' | 'own' | 'each'>, level: Level): Asked {
+/** Whether a model asks before it uses a tool, in a session at this level. `ahead`: the person said that it need not, for a
+    tool of a server's (DECISIONS C25). */
+export function asked({ reach, own, each, ahead }: Pick<Own, 'reach' | 'own' | 'each'> & { ahead?: boolean }, level: Level): Asked {
   if (each) return ASKS
+  if (ahead && level !== 'cautious') return FREE
   if (reach === 'Nothing' || reach === 'Shown') return FREE
   if (level === 'autonomous') return reach === 'Schedules' || reach === 'SignIns' ? { word: 'Sometimes asks', when: `Asks ${AFTER}.` } : FREE
   if (level === 'cautious') return ASKS
@@ -206,7 +208,7 @@ export function asked({ reach, own, each }: Pick<Own, 'reach' | 'own' | 'each'>,
     case 'Reads': case 'Mail': case 'Chats': return FREE
     case 'SignIns': return ASKS
     case 'Runs': return smart ? { word: 'The model decides', when: 'Asks you where this computer cannot shut a program in.' } : ASKS
-    case 'Sends': case 'Schedules': return smart ? { word: 'The model decides' } : ASKS
+    case 'Sends': case 'Schedules': case 'Outside': return smart ? { word: 'The model decides' } : ASKS
     case 'Network':
       if (!own) return FREE
       if (own === 'script') return smart ? { word: 'The model decides' } : ASKS

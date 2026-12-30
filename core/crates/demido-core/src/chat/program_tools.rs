@@ -43,6 +43,7 @@ fn schema(tool: &Tool) -> Value {
             Kind::Text => json!({ "type": "string" }),
             Kind::Whole => json!({ "type": "integer" }),
             Kind::List => json!({ "type": "array", "items": { "type": "string" } }),
+            Kind::Given(_) => json!({}),
         };
         let about = match (tool.name, a.name) {
             (_, "page") => Some(super::apps::PAGE_IS.to_string()),

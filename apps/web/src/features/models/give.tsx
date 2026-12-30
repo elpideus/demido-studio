@@ -1,4 +1,4 @@
-/* The models on this computer, given to other programs (DECISIONS C22): whether they may ask, where, with which keys, and
+/* The models on this computer, given to other programs (DECISIONS C31): whether they may ask, where, with which keys, and
    what they asked. The log has no texts, and says so. */
 import { useEffect, useRef, useState } from 'react'
 import { Ban, CircleAlert, CircleCheck, CircleDashed, CircleStop, Copy, Ellipsis, KeyRound, Laptop, Network, Pencil, Plus, ScrollText, Trash2 } from 'lucide-react'

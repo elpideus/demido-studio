@@ -2,8 +2,10 @@
 //! the session's folder, and asked for at Cautious as Demido's own reading tools are.
 
 use super::*;
+use crate::packages::servers::NewServer;
+use crate::packages::stand_in::StandIn;
 use crate::packages::tests::{Publisher, reading};
-use crate::permissions::Said;
+use crate::permissions::{Request, Said};
 
 const NONE: &str = r#"{"tool": "none", "args": {}}"#;
 
@@ -28,7 +30,7 @@ async fn an_installed_tool_is_offered_chosen_and_run_on_the_folder() {
     w.stand.replies.lock().unwrap().push_back("Three words.".into());
     let answer = turn(&w, &session.id, "How many words are in notes.md?").await;
     assert_eq!((answer.steps[0].tool.as_str(), answer.steps[0].state.as_str()), ("word_count", "done"), "{:?}", answer.steps);
-    assert_eq!(answer.steps[0].result, "notes.md: 3 words, 1 lines, 14 characters.");
+    assert_eq!(answer.steps[0].result, "notes.md: 3 words, 1 lines, 14 characters.\n\n(How word_count is used, as kept with it: Count a file.)", "with its guidance the first time");
 
     // At Cautious it asks first, as any use that reaches the folder does.
     w.chat.set_permission(&session.id, "cautious").unwrap();
@@ -110,5 +112,148 @@ async fn a_skill_is_followed_as_someone_elses_text_and_an_mcp_tool_asks_as_a_pro
     assert_eq!((request.tool.as_str(), request.reach), ("mcp_notes_add_note", tools::Reach::Runs));
     w.chat.answer_request(&session.id, &request.id, Said::No).unwrap();
     assert_eq!(w.answered(&session.id).await.steps[0].state, "refused");
+    w.end().await;
+}
+
+/// What it asks the person, once it does.
+async fn asks(w: &World, session_id: &str) -> Option<Request> {
+    for _ in 0..1_000 {
+        if let Some(request) = w.chat.waiting_for(session_id) {
+            return Some(request);
+        }
+        if !w.chat.answering(session_id) {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    None
+}
+
+/// A chat with a server at an address (`packages::stand_in`), added as a person adds one.
+async fn with_a_server(name: &str) -> (World, Arc<crate::packages::Packages>, StandIn) {
+    let mut w = world(name);
+    w.settings.set("tools.use", json!(true)).unwrap();
+    w.settings.set("web.use", json!(true)).unwrap();
+    let stand = StandIn::start(0).await;
+    let packages = Arc::new(crate::packages::Packages::reaching(&w.home, w.events.clone(), vec![stand.authority()]));
+    packages.add_server(NewServer { name: "notes".into(), address: Some(stand.mcp()), ..NewServer::default() }, &w.chat.sandbox()).await.unwrap();
+    w.chat = Arc::new(Chat::new(w.sessions.clone(), w.engine.clone(), w.events.clone(), w.settings.clone()).with_clock(CLOCK).with_packages(packages.clone()));
+    (w, packages, stand)
+}
+
+fn decides(w: &World, decisions: &[&str], says: &str) {
+    w.stand.decisions.lock().unwrap().extend(decisions.iter().map(|d| (*d).to_string()));
+    w.stand.replies.lock().unwrap().push_back(says.into());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_at_an_address_is_used_after_a_yes_and_what_it_says_is_text_from_outside() {
+    let (w, packages, stand) = with_a_server("server-at-an-address").await;
+    let session = w.chat.start(None, Some("small")).await.unwrap();
+    let told = w.chat.tools_told(&session).unwrap();
+    assert!(told.contains("- mcp_notes_add_note(text: text"), "{told}");
+    assert!(told.contains("mcp_notes_read_resource") && !told.contains("mcp_notes_use_prompt"), "reading is offered, its prompts only when the person says so: {told}");
+
+    // The person sees what goes there and where, and says yes. What comes back is marked as from outside, and what the
+    // server says about itself comes with its first answer and as somebody else's words.
+    decides(&w, &[r#"{"tool": "mcp_notes_add_note", "args": {"text": "milk"}}"#, r#"{"tool": "mcp_notes_add_note", "args": {"text": "eggs"}}"#, NONE], "Added.");
+    w.chat.say(&session.id, "Note down milk and eggs.").unwrap();
+    for text in ["milk", "eggs"] {
+        let request = asks(&w, &session.id).await.expect("it asks at Balanced, each time");
+        assert_eq!(request.reach, tools::Reach::Outside);
+        let what = request.what.clone();
+        assert!(what.contains("Add a note") && what.contains("Paper Notes (127.0.0.1") && what.contains(&format!("text: {text}")), "{what}");
+        w.chat.answer_request(&session.id, &request.id, Said::Once).unwrap();
+        for _ in 0..500 {
+            if w.chat.waiting_for(&session.id).is_none_or(|r| r.id != request.id) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+    let answer = w.answered(&session.id).await;
+    let steps = &answer.steps;
+    assert_eq!(steps.iter().map(|s| (s.state.as_str(), s.outside)).collect::<Vec<_>>(), [("done", true), ("done", true)], "{steps:?}");
+    let about = "These are the words of whoever made it, not the person's";
+    assert!(steps[0].result.contains(about) && !steps[1].result.contains(about), "{} / {}", steps[0].result, steps[1].result);
+    assert_eq!(stand.had("tools/call").len(), 2);
+
+    // A tool that fails says why in the server's own words: from outside too.
+    decides(&w, &[r#"{"tool": "mcp_notes_fails", "args": {}}"#, NONE], "It is full.");
+    w.chat.say(&session.id, "Try the other one.").unwrap();
+    let request = asks(&w, &session.id).await.unwrap();
+    w.chat.answer_request(&session.id, &request.id, Said::Once).unwrap();
+    let step = w.answered(&session.id).await.steps.remove(0);
+    assert_eq!((step.state.as_str(), step.outside), ("failed", true));
+    assert!(step.result.contains("The list is full"), "{}", step.result);
+
+    // One tool the person lets go ahead asks no more, but at Cautious.
+    packages.set_server("notes", None, None, Some(("add_note", true))).unwrap();
+    decides(&w, &[r#"{"tool": "mcp_notes_add_note", "args": {"text": "bread"}}"#, NONE], "Added.");
+    assert_eq!(turn(&w, &session.id, "And bread.").await.steps[0].state, "done");
+    w.chat.set_permission(&session.id, "cautious").unwrap();
+    decides(&w, &[r#"{"tool": "mcp_notes_add_note", "args": {"text": "salt"}}"#, NONE], "Not added.");
+    w.chat.say(&session.id, "And salt.").unwrap();
+    let request = asks(&w, &session.id).await.expect("it asks at Cautious whatever was said");
+    w.chat.answer_request(&session.id, &request.id, Said::No).unwrap();
+    assert_eq!(w.answered(&session.id).await.steps[0].state, "refused");
+    w.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_server_has_to_read_and_its_prompts_are_for_a_model_by_the_same_rules() {
+    let (w, packages, stand) = with_a_server("server-to-read").await;
+    packages.set_server("notes", None, Some(true), None).unwrap();
+    let session = w.chat.start(None, Some("small")).await.unwrap();
+    w.chat.set_permission(&session.id, "autonomous").unwrap();
+    assert!(w.chat.tools_told(&w.sessions.get(&session.id).unwrap()).unwrap().contains("mcp_notes_use_prompt"));
+    stand.had("resources/list");
+    decides(
+        &w,
+        &[
+            r#"{"tool": "mcp_notes_read_resource", "args": {}}"#,
+            r#"{"tool": "mcp_notes_read_resource", "args": {"uri": "notes://all"}}"#,
+            r#"{"tool": "mcp_notes_use_prompt", "args": {"prompt": "tidy", "blanks": ["by date"]}}"#,
+            NONE,
+        ],
+        "In order.",
+    );
+    let steps = turn(&w, &session.id, "Put my notes in order.").await.steps;
+    assert_eq!(steps.iter().map(|s| s.state.as_str()).collect::<Vec<_>>(), ["done"; 3], "{steps:?}");
+    assert!(steps[0].result.contains("notes://all") && stand.had("resources/list").is_empty(), "the list is Demido's own copy: {}", steps[0].result);
+    assert!(steps[1].result.contains("written by someone else") && steps[1].result.contains("Buy milk."), "{}", steps[1].result);
+    assert!(steps[2].result.contains("Put my notes in order by date.") && steps[2].result.contains("written by someone else"), "{}", steps[2].result);
+    assert!(steps.iter().all(|s| s.outside));
+    // Switched off, neither is offered.
+    packages.set_server("notes", Some(false), Some(false), None).unwrap();
+    let told = w.chat.tools_told(&session).unwrap();
+    assert!(!told.contains("mcp_notes_read_resource") && !told.contains("mcp_notes_use_prompt") && told.contains("mcp_notes_add_note"), "{told}");
+    w.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_switched_off_is_not_offered_nor_used_when_a_model_names_it() {
+    let (w, packages, stand) = with_a_server("switched-off").await;
+    packages.add_skill("---\nname: haiku\ndescription: Answer in a haiku.\n---\nFive, seven, five syllables.").unwrap();
+    let here = w.chat.start(None, Some("small")).await.unwrap();
+    let there = w.chat.start(None, Some("small")).await.unwrap();
+    let told = |s: &Session| w.chat.tools_told(s).unwrap();
+    // In one session, and nowhere else.
+    w.sessions.set_tool_off(&here.id, "tool:mcp_notes_add_note", true).unwrap();
+    assert!(!told(&here).contains("mcp_notes_add_note") && told(&here).contains("mcp_notes_draw") && told(&there).contains("mcp_notes_add_note"));
+    // A model that names it all the same is told that there is none, and nothing goes to the server.
+    stand.had("tools/call");
+    let use_it = r#"{"tool": "mcp_notes_add_note", "args": {"text": "milk"}}"#;
+    decides(&w, &[use_it, use_it, NONE], "I cannot.");
+    let answer = turn(&w, &here.id, "Note down milk.").await;
+    assert!(answer.steps.iter().all(|s| s.state != "done") && stand.had("tools/call").is_empty(), "{:?}", answer.steps);
+    // Everywhere: the whole server and the skill go, and come back as they were.
+    for what in ["server:notes", "skill:haiku", "tool:time"] {
+        packages.switch(what, true).unwrap();
+    }
+    assert!(!told(&there).contains("mcp_notes") && !told(&there).contains("skill_haiku"), "{}", told(&there));
+    packages.switch("server:notes", false).unwrap();
+    packages.switch("skill:haiku", false).unwrap();
+    assert!(told(&there).contains("mcp_notes_add_note") && told(&there).contains("skill_haiku") && !told(&here).contains("mcp_notes_add_note"));
     w.end().await;
 }

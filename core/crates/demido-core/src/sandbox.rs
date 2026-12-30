@@ -266,21 +266,32 @@ impl Sandbox {
     /// The command line that runs a shell script in `folder`, inside the sandbox when there is one, with the
     /// temporary folder made for it (on macOS), which goes when it is dropped.
     fn command(&self, folder: &Path, script: &str) -> Result<(std::process::Command, Option<Scratch>), String> {
+        self.command_from(folder, None, script)
+    }
+
+    /// The same for a program that the person keeps in a folder of theirs (`its`, a real path): it starts there, and may
+    /// read what is in it, never change it.
+    fn command_from(&self, folder: &Path, its: Option<&Path>, script: &str) -> Result<(std::process::Command, Option<Scratch>), String> {
         let folder = folder.canonicalize().map_err(|e| format!("the session's folder cannot be opened: {e}"))?;
         // Never in the person's whole home, sandbox or not: a session from before that was refused may have it.
         crate::places::fit_for_a_model(&folder)?;
         #[cfg(target_os = "linux")]
         if let Some(program) = &self.program {
             let inside = [std::ffi::OsStr::new("/bin/sh"), std::ffi::OsStr::new("-c"), std::ffi::OsStr::new(script)];
-            return linux_command(program, &folder, false, &[], &inside);
+            return linux_command(program, &folder, its, false, &[], &inside);
         }
         #[cfg(target_os = "macos")]
         if let Some(program) = &self.program {
             // A temporary folder of its own, as /tmp is one on Linux: the shared ones are not inside.
             let scratch = Scratch::new()?;
             let home = std::env::var_os("HOME").map(PathBuf::from).filter(|h| h.is_absolute());
-            let tools = tools_at_home(home.as_deref());
-            let walls = seatbelt::walls(&folder, scratch.folder(), home.as_deref(), &tools, &crate::obeyed::shut(&folder, false));
+            let mut tools = tools_at_home(home.as_deref());
+            let mut shut = crate::obeyed::shut(&folder, false);
+            if let Some(its) = its {
+                tools.push(its.to_path_buf());
+                shut.extend(crate::obeyed::shut(its, false).into_iter().filter(|(_, there)| *there == crate::obeyed::There::Hidden));
+            }
+            let walls = seatbelt::walls(&folder, scratch.folder(), home.as_deref(), &tools, &shut);
             let mut command = std::process::Command::new(program);
             command.arg("-p").arg(&walls.profile);
             for (name, value) in &walls.params {
@@ -288,7 +299,7 @@ impl Sandbox {
                 define.push(value);
                 command.arg(define);
             }
-            command.args(["--", "/bin/sh", "-c", script]).current_dir(&folder).env_clear();
+            command.args(["--", "/bin/sh", "-c", script]).current_dir(its.unwrap_or(&folder)).env_clear();
             let path_inside: Vec<PathBuf> = std::env::var_os("PATH").iter().flat_map(std::env::split_paths).filter(|dir| seatbelt::readable(dir, home.as_deref(), &tools)).collect();
             command.env("PATH", std::env::join_paths(path_inside).unwrap_or_else(|_| "/usr/bin:/bin".into())).env("TERM", "dumb").env("TMPDIR", scratch.folder());
             if let Some(home) = &home {
@@ -310,6 +321,11 @@ impl Sandbox {
             && let (Some(program), Some(home)) = (&self.program, &self.home)
         {
             use std::os::windows::process::CommandExt;
+            if its.is_some() {
+                return Err(
+                    "On Windows a server cannot start from a folder of yours: the one it runs as may not look into it. Install it for everyone on the computer, then start it by its name.".into()
+                );
+            }
             // What is shared here is shared whole, so a folder with Demido's own in it is not (T27).
             if crate::obeyed::shut(&folder, false).iter().any(|(_, there)| *there == crate::obeyed::There::Hidden) {
                 return Err(
@@ -337,13 +353,13 @@ impl Sandbox {
             // is (`/S` takes off only the outer quotes), and the person's AutoRun commands are not run (`/D`).
             // Started waiting, so that it is in its job (`run`) before it can start anything.
             let mut command = std::process::Command::new("cmd");
-            command.args(["/D", "/S", "/C"]).raw_arg(format!("\"{script}\"")).current_dir(&folder).creation_flags(job::STARTED_WAITING);
+            command.args(["/D", "/S", "/C"]).raw_arg(format!("\"{script}\"")).current_dir(its.unwrap_or(&folder)).creation_flags(job::STARTED_WAITING);
             Ok((command, None))
         }
         #[cfg(not(windows))]
         {
             let mut command = std::process::Command::new("/bin/sh");
-            command.args(["-c", script]).current_dir(&folder);
+            command.args(["-c", script]).current_dir(its.unwrap_or(&folder));
             Ok((command, None))
         }
     }
@@ -369,18 +385,18 @@ impl Sandbox {
                 OsStr::new("-c"),
                 OsStr::new(script),
             ];
-            return linux_command(program, folder, true, &extra, &inside);
+            return linux_command(program, folder, None, true, &extra, &inside);
         }
         Err("a server runs only in Linux's sandbox".into())
     }
 
     /// Starts a program shut in as `run` shuts it, with its input and output piped for talking to it (an MCP
-    /// server, DECISIONS C14), and what it writes to its error stream dropped. The second value holds what goes
-    /// when it ends.
-    pub(crate) fn start_piped(&self, folder: &Path, script: &str) -> Result<(tokio::process::Child, Option<Scratch>), String> {
-        let (command, scratch) = self.command(folder, script)?;
+    /// server, DECISIONS C14), and what it writes to its error stream. `its`: the folder the person said it is in. The
+    /// second value holds what goes when it ends.
+    pub(crate) fn start_piped(&self, folder: &Path, its: Option<&Path>, script: &str) -> Result<(tokio::process::Child, Option<Scratch>), String> {
+        let (command, scratch) = self.command_from(folder, its, script)?;
         let mut command = tokio::process::Command::from(command);
-        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         #[cfg(unix)]
         command.process_group(0);
         let child = command.spawn().map_err(|e| format!("the server could not be started: {e}"))?;
@@ -464,9 +480,16 @@ impl Sandbox {
 /// bubblewrap's command line for `inside` (a program and its arguments) in `folder`, with `extra` arguments of its own
 /// (more folders inside) before the program, and the kernel filter handed over.
 #[cfg(target_os = "linux")]
-fn linux_command(program: &str, folder: &Path, a_server: bool, extra: &[std::ffi::OsString], inside: &[&std::ffi::OsStr]) -> Result<(std::process::Command, Option<Scratch>), String> {
+fn linux_command(
+    program: &str,
+    folder: &Path,
+    its: Option<&Path>,
+    a_server: bool,
+    extra: &[std::ffi::OsString],
+    inside: &[&std::ffi::OsStr],
+) -> Result<(std::process::Command, Option<Scratch>), String> {
     let mut command = std::process::Command::new(program);
-    command.args(walls(folder, &crate::obeyed::shut(folder, a_server)));
+    command.args(walls(folder, its, &crate::obeyed::shut(folder, a_server)));
     command.args(extra);
     // The filter goes to bubblewrap on a pipe, as its descriptor 3, and is put in place just before
     // the program starts. Where none can be made (a processor it is not written for), there is none.
@@ -776,7 +799,7 @@ mod seatbelt {
 
 /// The arguments that tell bubblewrap what is inside.
 #[cfg(target_os = "linux")]
-fn walls(folder: &Path, shut: &[(PathBuf, crate::obeyed::There)]) -> Vec<std::ffi::OsString> {
+fn walls(folder: &Path, its: Option<&Path>, shut: &[(PathBuf, crate::obeyed::There)]) -> Vec<std::ffi::OsString> {
     use std::ffi::OsString;
     let mut args: Vec<OsString> = Vec::new();
     let mut add = |parts: &[&std::ffi::OsStr]| args.extend(parts.iter().map(|p| p.to_os_string()));
@@ -837,8 +860,15 @@ fn walls(folder: &Path, shut: &[(PathBuf, crate::obeyed::There)]) -> Vec<std::ff
         }
         path_inside.push(dir);
     }
+    // Where a program of the person's own lies, to read; what of Demido is in there is not.
+    if let Some(its) = its {
+        add(&[s("--ro-bind"), its.as_os_str(), its.as_os_str()]);
+        for (path, _) in crate::obeyed::shut(its, false).iter().filter(|(_, there)| *there == crate::obeyed::There::Hidden) {
+            add(&[s("--tmpfs"), path.as_os_str()]);
+        }
+    }
     // The folder, to read and to change, and to start in. Last, so that it is there wherever it lies.
-    add(&[s("--bind"), folder.as_os_str(), folder.as_os_str(), s("--chdir"), folder.as_os_str()]);
+    add(&[s("--bind"), folder.as_os_str(), folder.as_os_str(), s("--chdir"), its.unwrap_or(folder).as_os_str()]);
     // Over it, what is not for it to change: a mount cannot be moved, removed or written past.
     for (path, there) in shut {
         match there {
@@ -1136,7 +1166,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn only_the_systems_folders_are_shown_of_the_top_of_the_computer() {
-        let args: Vec<String> = walls(Path::new("/tmp/project"), &[]).iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        let args: Vec<String> = walls(Path::new("/tmp/project"), None, &[]).iter().map(|a| a.to_string_lossy().into_owned()).collect();
         let home = std::env::var("HOME").unwrap_or_default();
         let path: Vec<PathBuf> = std::env::var_os("PATH").iter().flat_map(std::env::split_paths).collect();
         for at in args.windows(2).filter(|w| w[0] == "--ro-bind").map(|w| PathBuf::from(&w[1])) {

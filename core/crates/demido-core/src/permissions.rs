@@ -20,6 +20,9 @@
 //! | changes a file after the        | asks     | asks     | the model says | runs       |
 //! |   session read the internet     |          |          |                |            |
 //! | runs a program                  | asks     | asks     | the model says | runs       |
+//! | uses a server at an address     | asks     | asks     | the model says | runs       |
+//! |   (one the person said need not |          |          |                |            |
+//! |   ask: runs, but at Cautious)   |          |          |                |            |
 //! | searches the internet           | asks     | runs     | runs           | runs       |
 //! | reads a page it was given       | asks     | runs     | runs           | runs       |
 //! | reads a page at an address it   | asks     | asks     | the model says | runs       |
@@ -187,6 +190,8 @@ pub struct Use<'a> {
     pub obeyed: bool,
     /// It would change nothing, or only take something of the person's away from the model.
     pub changes_nothing: bool,
+    /// The person said of this very tool, one of a server's, that it need not ask (C25).
+    pub goes_ahead: bool,
     pub no_sandbox_because: Option<&'a str>,
     /// The folders inside the session's that were not saved before the program runs, for the person who is asked.
     pub not_saved: &'a [String],
@@ -205,6 +210,7 @@ impl<'a> Use<'a> {
             a_server: false,
             obeyed: false,
             changes_nothing: false,
+            goes_ahead: false,
             no_sandbox_because: None,
             not_saved: &[],
         }
@@ -270,7 +276,7 @@ pub fn decide(u: &Use) -> Decision {
         return person(APP_POWERS);
     }
     let nobody = Decision { answers: Answers::Nobody, once_only: false, once_done: false, why: String::new() };
-    if u.changes_nothing {
+    if u.changes_nothing || (u.goes_ahead && u.level != Level::Cautious) {
         return nobody;
     }
     let around = Around { held: u.held, address: address_of(u), after_the_internet: u.so_far.read_the_internet };
@@ -331,6 +337,8 @@ fn asks(level: Level, reach: Reach, around: Around) -> bool {
         (Reach::Network, Level::Balanced | Level::Smart) => matches!(around.address, Address::Written | Address::Typed | Address::Script),
         // Always, however well the program is held: the owner's decision. What holds it is said in the request.
         (Reach::Runs, Level::Balanced | Level::Smart) => true,
+        // Somebody else's computer: what a model writes goes there, and may do anything there (C25).
+        (Reach::Outside, Level::Balanced | Level::Smart) => true,
         (Reach::Schedules, Level::Balanced | Level::Smart) => true,
         // The person's sign-ins: their own accounts, which a model then acts in. Always their yes, but at Autonomous.
         (Reach::SignIns, Level::Balanced | Level::Smart) => true,
@@ -454,6 +462,7 @@ fn why(level: Level, reach: Reach, around: Around, no_sandbox_because: Option<&s
             "A program can do anything inside the folder, so this level asks before each. It runs shut in a sandbox: it cannot leave the folder or reach the network. The folder was saved first, so everything it does can be undone{}.",
             if not_saved.is_empty() { String::new() } else { format!(", but not what it changes in {}", folders_said(not_saved)) }
         ),
+        (_, Reach::Outside) => "This is done on somebody else's computer: what the model wrote goes there, and Demido cannot undo what is done with it. Look at all of it.".into(),
         (Level::Autonomous, Reach::Schedules) => "This session has read from the internet, and a page can tell a model to set up work that keeps going. So a schedule is asked for even at Autonomous. It runs on its own, with every tool, until you pause or delete it on the Schedules screen.".into(),
         (_, Reach::Schedules) => "A schedule runs on its own later, again and again, with every tool and without asking, until you pause or delete it on the Schedules screen. Look at what it will do and when.".into(),
         (_, Reach::Sends) => "Sending cannot be undone: once it has gone, they have it. Look at whom it goes to and all that it says.".into(),
@@ -800,6 +809,19 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_server_at_an_address_asks_unless_the_person_said_of_that_tool_that_it_need_not() {
+        let none = Map::new();
+        for after in [false, true] {
+            let so_far = session(after);
+            let of = |level, goes_ahead| decide(&Use { reach: Some(Reach::Outside), goes_ahead, ..Use::plain(level, "mcp_notes_add", &none, &so_far) });
+            let all = LEVELS.map(|l| Level::from(l).unwrap());
+            assert_eq!(all.map(|l| of(l, false).answers), [Answers::ThePerson, Answers::ThePerson, Answers::TheModel, Answers::Nobody]);
+            assert_eq!(all.map(|l| of(l, true).answers), [Answers::ThePerson, Answers::Nobody, Answers::Nobody, Answers::Nobody]);
+            assert!(of(Level::Balanced, false).why.contains("somebody else's computer") && !of(Level::Balanced, false).once_only);
         }
     }
 

@@ -11,7 +11,7 @@ import { MessageSquareText, SendHorizontal, Square, X } from 'lucide-react'
 import { Button, cx, Glyph, Icon, Select, Signal, Tip } from '@/ui'
 import { Prose } from '@/ui/prose'
 import { useInDetails } from '@/ui/screen'
-import { ASK_MODEL, askAbout, askedAbout, readsThings, useInFront, type About } from '@/data/about'
+import { ASK_MODEL, askAbout, askedAbout, readsThings, useInFront, type Askable } from '@/data/about'
 import { useFirstChosen } from '@/data/model-choices'
 import { toast } from '@/data/toasts'
 import { say, stopAnswer, useOpenSession, useReal, type CoreMessage } from '@/data/real-sessions'
@@ -45,7 +45,7 @@ function Answer({ m }: { m: CoreMessage }) {
 
 /** A small conversation about a thing. In a screen's `details` it fills them, and has no head of its own: they have a name and
     a way to shut them. Anywhere else it is a column with its own, and `onClose` shuts it. */
-export function AskBeside({ about, title, suggestions, onClose }: { about: About; title: string; suggestions: string[]; onClose?: () => void }) {
+export function AskBeside({ about, title, suggestions, onClose }: { about: Askable; title: string; suggestions: string[]; onClose?: () => void }) {
   const inDetails = useInDetails()
   const key = JSON.stringify(about)
   // Read by the thing in front each time it is drawn: what was asked about one is never shown beside another.

@@ -1,4 +1,4 @@
-//! The models on this computer, given to other programs (DECISIONS C22): an editor, a script, an app of the person's.
+//! The models on this computer, given to other programs (DECISIONS C31): an editor, a script, an app of the person's.
 //!
 //! They ask as they would ask OpenAI or Anthropic, at `/v1/…` of Demido's own address (`api/given.rs`), and the runtime
 //! answers. Here is what decides who may, and what is written down of it.

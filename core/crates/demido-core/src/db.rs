@@ -943,7 +943,7 @@ const MIGRATIONS: &[&str] = &[
         OR (to_who != '' AND length(to_who) - length(replace(to_who, ',', '')) + 1 != length(to_who) - length(replace(to_who, '@', '')))
         OR (cc_who != '' AND length(cc_who) - length(replace(cc_who, ',', '')) + 1 != length(cc_who) - length(replace(cc_who, '@', '')));",
     // 51: saved sets of a model's settings and which one a session uses (DECISIONS K44), and the models other programs
-    // may use: their keys, and who asked for what (C22)
+    // may use: their keys, and who asked for what (C31)
     "CREATE TABLE model_sets (
         id         TEXT PRIMARY KEY,
         model      TEXT NOT NULL,                -- its name in the models folder
@@ -984,6 +984,12 @@ const MIGRATIONS: &[&str] = &[
         written  INTEGER,
         took_ms  INTEGER
      ) STRICT;",
+    // 52: what is switched off in one session (DECISIONS C27).
+    "CREATE TABLE session_tools_off (
+        session_id TEXT NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+        what       TEXT NOT NULL,               -- tool:<name>, server:<name> or skill:<name>
+        PRIMARY KEY (session_id, what)
+     ) STRICT, WITHOUT ROWID;",
 ];
 
 pub struct Db {

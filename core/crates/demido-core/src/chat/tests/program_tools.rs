@@ -38,3 +38,48 @@ async fn a_program_is_given_demidos_tools_and_an_app_it_makes_is_in_the_dock() {
     assert!(w.chat.program_tool("tok", "run_command", json!({})).await.1);
     assert!(w.chat.program_tool("gone", "read_app", json!({ "app": "Todo list" })).await.0.contains("no turn"));
 }
+
+#[tokio::test]
+async fn undoing_an_app_takes_back_what_was_done_and_nothing_that_came_of_it_since() {
+    let mut w = world("undo-an-app");
+    let apps = Arc::new(Apps::new(&w.home));
+    w.chat = Arc::new(Chat::new(w.sessions.clone(), w.engine.clone(), w.events.clone(), w.settings.clone()).with_clock(CLOCK).with_apps(apps.clone()));
+    let session = w.chat.start(None, Some("small")).await.unwrap();
+    w.chat.say_from(&session.id, "Hello", false, true, &[], None).unwrap();
+    let answer = w.answered(&session.id).await;
+    let page = |text: &str| json!({ "format": crate::apps::FORMAT, "name": "Tally", "page": format!("<p>{text}</p>"), "asks": [] });
+    let step = |tool: &str, version: u32| crate::tools::Step {
+        tool: tool.into(),
+        args: json!({ "name": "Tally", "app": "Tally" }),
+        state: "done".into(),
+        undo: Some(json!({ "app": "tally", "made": version == 1, "version": version })),
+        ..Default::default()
+    };
+    let begin = || {
+        w.sessions.set_steps(&answer.id, &[step("make_app", 1), step("change_app", 2)]).unwrap();
+        apps.add(&page("one"), &[], "a session").unwrap();
+        apps.change("tally", &page("two"), &[]).unwrap();
+    };
+    let undo = |n: usize| w.chat.undo_made(&session.id, &answer.id, n);
+    let version = || apps.summary("tally").map(|a| a.version).ok();
+
+    // The making is not undone over the change that came after it; from the last on, each is.
+    begin();
+    let said = undo(0).await.unwrap_err().to_string();
+    assert!(said.contains("Tally was changed again since"), "{said}");
+    assert!(undo(1).await.unwrap()[1].undone && version() == Some(1));
+    // Nor when the app keeps something of the person's by now: that would go for good.
+    apps.data_set("tally", "days", Some(json!([1]))).unwrap();
+    let said = undo(0).await.unwrap_err().to_string();
+    assert!(said.contains("keeps things of yours"), "{said}");
+    apps.data_set("tally", "days", None).unwrap();
+    assert!(undo(0).await.unwrap()[0].undone && version().is_none());
+
+    // At the earlier version already, or deleted: nothing is left to do, and it counts as undone.
+    begin();
+    apps.use_version("tally", 1).unwrap();
+    assert!(undo(1).await.unwrap()[1].undone && version() == Some(1));
+    apps.remove("tally").unwrap();
+    assert!(undo(0).await.unwrap()[0].undone);
+    w.end().await;
+}

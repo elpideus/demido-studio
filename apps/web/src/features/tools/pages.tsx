@@ -1,35 +1,41 @@
-/* What is open in Tools: one of Demido's own abilities, an installed tool, a server, a skill, one on a list, or the rules that
-   hold for all of them. Each says what it does, whether models may use it, what it may reach and when they ask first. */
+/* What is open in Tools: one of Demido's own abilities, an installed tool, one on a list, or the rules that hold for all of
+   them (a server is in `server.tsx`, a skill in `skill.tsx`). Each says what it does, whether models may use it, with a
+   switch for that, what it may reach and when they ask first. */
 import { useState, type ReactNode } from 'react'
 import { useNavigate } from 'react-router'
 import type { LucideIcon } from 'lucide-react'
-import { CircleCheck, CircleDashed, CircleOff, Copy, Download, ExternalLink, PenLine, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react'
+import { CircleCheck, CircleDashed, CircleOff, Download, ExternalLink, PenLine, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react'
 import { showSettings } from '@/app/settings-at'
-import { coreSend } from '@/data/core'
 import { LEVELS } from '@/data/levels'
 import { useModelChoices } from '@/data/model-choices'
 import { called as modelCalled } from '@/data/model-names'
 import { openOutside } from '@/data/outside'
-import { refresh, useRead } from '@/data/read'
+import { useRead } from '@/data/read'
 import type { Level } from '@/data/real-sessions'
 import { setSetting, useSetting, useSettings } from '@/data/settings'
-import { toast } from '@/data/toasts'
 import { CoreRow } from '@/features/settings/rows'
-import { Button, Choices, Empty, Glyph, Icon, NotBuilt, Segmented, Select, SettingRow, Signal, Switch, type MenuEntry } from '@/ui'
-import { copyText } from '@/ui/clipboard'
+import { Button, Choices, Empty, Glyph, Icon, Segmented, Select, SettingRow, Signal, Switch, type MenuEntry } from '@/ui'
 import { longTime, plural, shortTime } from '@/ui/format'
 import { Fact, FactList } from '@/ui/list'
 import { Main } from '@/ui/screen'
 import { asked, type Asked, type Own, type OwnGroup } from './built-in'
 import { begin, May } from './dialogs'
-import { asksFor, at, called, INSTALLED, LISTS, lookForUpdate, lookForUpdates, newerOf, readLists, reachOf, SERVERS, SKILLS, useLatest, why, type Asks, type Installed, type Listed, type McpServer, type Skill, type ToolList } from './kept'
+import { asksFor, at, called, INSTALLED, LISTS, lookForUpdate, lookForUpdates, newerOf, readLists, reachOf, switchOff, useLatest, useOff, type Asks, type Installed, type LeftOut, type Listed, type McpServer, type Skill, type ToolList } from './kept'
 import { Inside, Part } from './part'
 
 /* ───────── whether models may use it ───────── */
 
-export interface Gate { may: 'yes' | 'waits' | 'off'; text: string; act?: { label: string; run: () => void } }
+/** `flip`: its own switch, where it has one; `on`: how that stands, whatever else is missing. */
+export interface Gate { may: 'yes' | 'waits' | 'off'; text: string; act?: { label: string; run: () => void }; on?: boolean; flip?: (on: boolean) => void }
 
-/** For each of Demido's own abilities, and for what a package asks for: whether a model is given it now, and what is missing. */
+/** Those of Demido's own that a setting allows, all of it at once. */
+const BY_SETTING = ['web', 'browser', 'mail', 'chats']
+/** A plan has a setting of its own, and no switch besides. */
+const PLAN = 'plan'
+const OFF_TEXT = 'Off: models are not told of it.'
+
+/** For each of Demido's own abilities, and for what others made: whether a model is given it now, what is missing, and how it
+    is switched. */
 export function useGates() {
   const navigate = useNavigate()
   const all = useSetting<boolean>('tools.use', true)
@@ -37,40 +43,72 @@ export function useGates() {
   const mail = useRead<unknown[]>('/email/accounts').data
   const linked = useRead<{ state: string }[]>('/linked').data
   const browser = useRead<{ kept: unknown }>('/browser').data
+  const off = new Set(useOff().everywhere)
   const value = (id: string) => core[id]?.value
   const none: Gate = { may: 'off', text: 'Models use no tools at all: that is turned off.', act: { label: 'Let them use tools', run: () => setSetting('tools.use', true) } }
+  const offline: Gate = { may: 'off', text: 'Off, because the internet is off for models.', act: { label: 'Turn the internet on', run: () => setSetting('web.use', true) } }
+  /** With the switch of its own, which says no before anything else does. */
+  const switched = (gate: Gate, what: string[]): Gate => {
+    const on = what.some((w) => !off.has(w))
+    const mine = { on, flip: (now: boolean) => void switchOff(what, !now) }
+    return on ? { ...gate, ...mine } : { may: 'off', text: OFF_TEXT, ...mine }
+  }
   const own = (g: OwnGroup): Gate => {
     if (!all) return none
-    if (g.off?.(value)) {
-      const by = g.settings[0]
-      if (g.id === 'browser' && value('web.use') === false) return { may: 'off', text: 'Off, because the internet is off for models.', act: { label: 'Turn the internet on', run: () => setSetting('web.use', true) } }
-      return { may: 'off', text: 'Off: models are not offered it.', act: core[by]?.def.kind.type === 'switch' ? { label: 'Turn it on', run: () => setSetting(by, true) } : undefined }
-    }
-    if (g.needs === 'mail' && mail && !mail.length) return { may: 'waits', text: 'Models may use it once you add an email account.', act: { label: 'Add one in Email', run: () => navigate('/email') } }
-    if (g.needs === 'chats' && linked && !linked.some((a) => a.state === 'linked')) return { may: 'waits', text: 'Models may use it once you link WhatsApp, Telegram or Discord.', act: { label: 'Link one in Messages', run: () => navigate('/messages') } }
-    if (g.needs === 'browser' && browser && !browser.kept) return { may: 'waits', text: 'Models may use it once Demido’s browser is downloaded.', act: { label: 'Get it in Browser', run: () => navigate('/browser') } }
-    return { may: 'yes', text: g.needs === 'folder' ? 'Models may use it in a session that has a folder.' : 'Models may use it.' }
+    const by = BY_SETTING.includes(g.id) ? g.settings[0] : undefined
+    const what = g.tools.filter((t) => t.name !== PLAN).map((t) => `tool:${t.name}`), less = what.filter((w) => off.has(w)).length
+    const some = (gate: Gate): Gate => (less && gate.may === 'yes' ? { ...gate, text: `${gate.text.replace(/\.$/, '')}, but for ${less} of the ${plural(what.length, 'thing')} below.` } : gate)
+    const allowed = ((): Gate => {
+      if (g.off?.(value)) {
+        if (g.id === 'browser' && value('web.use') === false) return offline
+        return { may: 'off', text: OFF_TEXT }
+      }
+      if (g.needs === 'mail' && mail && !mail.length) return { may: 'waits', text: 'Models may use it once you add an email account.', act: { label: 'Add one in Email', run: () => navigate('/email') } }
+      if (g.needs === 'chats' && linked && !linked.some((a) => a.state === 'linked')) return { may: 'waits', text: 'Models may use it once you link WhatsApp, Telegram or Discord.', act: { label: 'Link one in Messages', run: () => navigate('/messages') } }
+      if (g.needs === 'browser' && browser && !browser.kept) return { may: 'waits', text: 'Models may use it once Demido’s browser is downloaded.', act: { label: 'Get it in Browser', run: () => navigate('/browser') } }
+      return some({ may: 'yes', text: g.needs === 'folder' ? 'Models may use it in a session that has a folder.' : 'Models may use it.' })
+    })()
+    if (!by) return allowed.may === 'off' ? allowed : switched(allowed, what)
+    // Its setting is its switch. Each thing in it can be off besides, and with all of them off so is the whole.
+    const on = value(by) !== false && less < what.length
+    return { ...(on || allowed.may === 'off' ? allowed : { may: 'off', text: OFF_TEXT }), on, flip: (now) => {
+      setSetting(by, now)
+      if (now && g.id === 'browser') setSetting('web.use', true)
+      if (now && less === what.length) void switchOff(what, false)
+    } }
   }
-  const asks = (a: Asks): Gate => {
-    if (!all) return none
-    if (a.network.length && value('web.use') === false) return { may: 'off', text: 'Off, because the internet is off for models.', act: { label: 'Turn the internet on', run: () => setSetting('web.use', true) } }
-    return { may: 'yes', text: a.folder === 'none' ? 'Models may use it.' : 'Models may use it in a session that has a folder.' }
+  const asks = (t: Installed): Gate => {
+    const a = t.manifest.asks
+    return !all ? none : switched(a.network.length && value('web.use') === false ? offline : { may: 'yes', text: a.folder === 'none' ? 'Models may use it.' : 'Models may use it in a session that has a folder.' }, [`tool:${t.manifest.name}`])
   }
-  return { own, asks, any: (all ? { may: 'yes', text: 'Models may use it.' } : none) as Gate }
+  const server = (s: McpServer): Gate => !all ? none : switched(s.address && value('web.use') === false ? offline
+    : s.wants ? { may: 'waits', text: s.wants === 'more' ? 'It wants more than your sign-in there allows.' : s.tools.length ? 'It asks you to sign in.' : 'It asks you to sign in before it says what it has.', act: { label: 'Sign in…', run: () => begin({ what: 'sign-in', server: s }) } }
+      : { may: 'yes', text: 'Models may use it.' }, [`server:${s.name}`])
+  const skill = (s: Skill): Gate => !all ? none : switched({ may: 'yes', text: 'Models may use it.' }, [`skill:${s.name}`])
+  return { own, asks, server, skill, isOff: (what: string) => off.has(what) }
 }
+
+/** The switch of a thing, for its menu. */
+export const flipEntry = (gate: Gate): MenuEntry[] => (gate.flip ? [{ label: 'Models may use it', checked: Boolean(gate.on), onSelect: () => gate.flip!(!gate.on) }] : [])
 
 const SIGN: Record<Gate['may'], LucideIcon> = { yes: CircleCheck, waits: CircleDashed, off: CircleOff }
 function Gated({ gate }: { gate: Gate }) {
-  return <p className="tools__gate" data-may={gate.may}><Icon icon={SIGN[gate.may]} /><span>{gate.text}</span>{gate.act && <Button size="sm" onClick={gate.act.run}>{gate.act.label}</Button>}</p>
+  return (
+    <div className="tools__gate" data-may={gate.may}>
+      <Icon icon={SIGN[gate.may]} /><span>{gate.text}</span>
+      {gate.act && gate.on !== false && <Button size="sm" onClick={gate.act.run}>{gate.act.label}</Button>}
+      {gate.flip && <Switch label="Models may use it" checked={Boolean(gate.on)} onChange={gate.flip} />}
+    </div>
+  )
 }
 
 /** A page's beginning: what the thing is, and whether models may use it. */
-const Start = ({ about, gate }: { about: ReactNode; gate?: Gate }) => <div className="tools__start"><p className="app-page__lead" dir="auto">{about}</p>{gate && <Gated gate={gate} />}</div>
+export const Start = ({ about, gate }: { about: ReactNode; gate?: Gate }) => <div className="tools__start"><p className="app-page__lead" dir="auto">{about}</p>{gate && <Gated gate={gate} />}</div>
 
 /* ───────── when a model asks first ───────── */
 
 /** The level a page tells about: the one new sessions start at, until the person looks at another. */
-function useLevel() {
+export function useLevel() {
   const usual = useSetting<Level>('permissions.level', 'balanced')
   const [seen, setSeen] = useState<Level | null>(null)
   const navigate = useNavigate()
@@ -81,16 +119,26 @@ function useLevel() {
     note: <>In a session at {LEVELS[level].label}{level === usual ? ', where new sessions start. ' : `. New sessions start at ${LEVELS[usual].label}. `}<button type="button" className="tools__link" onClick={() => showSettings(navigate, 'permissions.level')}>Change where they start</button></>,
   }
 }
-const Word = ({ asked: { word } }: { asked: Asked }) => <span className="tools__word" data-word={word}>{word}</span>
+export const Word = ({ asked: { word }, of }: { asked: Asked; of?: string }) => {
+  // Of something switched off there is nothing to say: no model comes to ask.
+  const off = useOff().everywhere.includes(of ?? '')
+  return off ? null : <span className="tools__word" data-word={word}>{word}</span>
+}
 
-function Uses({ of }: { of: (Pick<Own, 'reach' | 'own' | 'each'> & { key: string; label: string; does: string; always?: string })[] }) {
+/** One thing a model can do with it, switched off or on by itself. `whole`: all of it is off, and with it this. */
+export const One = ({ name, label, whole }: { name: string; label: string; whole: boolean }) => {
+  const off = useOff().everywhere.includes(name)
+  return <Switch label={`Models may use: ${label}`} checked={!off && !whole} disabled={whole} onChange={(on) => void switchOff([name], !on)} />
+}
+
+function Uses({ of, whole }: { of: Own[]; whole: boolean }) {
   const { level, choose, note } = useLevel()
   return (
     <Part title="What it can do" end={choose} note={note}>
       <div className="d-settings">
         {of.map((t) => {
           const a = asked(t, level)
-          return <SettingRow key={t.key} label={t.label} desc={[t.does, a.when, t.always].filter(Boolean).join(' ')}><Word asked={a} /></SettingRow>
+          return <SettingRow key={t.name} label={t.label} desc={[t.does, a.when, t.always].filter(Boolean).join(' ')}><Word asked={a} of={`tool:${t.name}`} />{t.name !== PLAN && <One name={`tool:${t.name}`} label={t.label} whole={whole} />}</SettingRow>
         })}
       </div>
     </Part>
@@ -106,7 +154,7 @@ export function OwnPage({ group, gate, menu }: { group: OwnGroup; gate: Gate; me
     <Main title={group.name} sub="Built in" menu={menu}>
       <Inside>
         <Start about={group.about} gate={gate} />
-        <Uses of={group.tools.map((t) => ({ ...t, key: t.name }))} />
+        <Uses of={group.tools} whole={gate.on === false} />
         {settings.length > 0 && <Part title="Settings"><div className="d-settings">{settings.map((s) => <CoreRow key={s.def.id} entry={s} />)}</div></Part>}
         {group.notes.length > 0 && <Part title="Good to know"><ul className="tools__notes">{group.notes.map((n) => <li key={n}>{n}</li>)}</ul></Part>}
       </Inside>
@@ -126,7 +174,7 @@ export function RulesPage() {
         <Part title="How much new sessions may do without asking" note="Each session can be set to another level, from the message box.">
           <Choices label="New sessions start at" value={level} onChange={(v) => setSetting('permissions.level', v)} options={(Object.keys(LEVELS) as Level[]).map((l) => ({ value: l, label: LEVELS[l].label, text: LEVELS[l].text, icon: LEVELS[l].icon }))} />
         </Part>
-        <NotBuilt block>Demido’s own list of tools to install, servers that are reached over the internet, what a server offers besides tools, a skill’s own programs, and files that come with a tool.</NotBuilt>
+        <Part title="One thing at a time"><ul className="tools__notes"><li>Each tool, server and skill has a switch of its own here. What is off stays, and models are not told of it.</li><li>For one session alone, they are switched in its details, under Tools.</li></ul></Part>
       </Inside>
     </Main>
   )
@@ -163,9 +211,10 @@ export function ChecksPage({ tools }: { tools: Installed[] }) {
 
 /* ───────── an installed tool ───────── */
 
-export const menuOfInstalled = (tool: Installed): MenuEntry[] => {
+export const menuOfInstalled = (tool: Installed, gate: Gate): MenuEntry[] => {
   const m = tool.manifest
   return [
+    ...flipEntry(gate),
     { label: 'What a model is told…', lead: <Icon icon={PenLine} />, onSelect: () => begin({ what: 'words', tool }) },
     ...(m.updates ? [{ label: 'Look for an update', lead: <Icon icon={RefreshCw} />, onSelect: () => void lookForUpdate(tool) }] : []),
     { kind: 'sep' },
@@ -178,7 +227,7 @@ export function InstalledPage({ tool, gate }: { tool: Installed; gate: Gate }) {
   const latest = useLatest((s) => s[m.name])
   const newer = newerOf(m, latest)
   return (
-    <Main title={called(m.name)} sub={`Version ${m.version}, by ${m.publisher}`} menu={menuOfInstalled(tool)}
+    <Main title={called(m.name)} sub={`Version ${m.version}, by ${m.publisher}`} menu={menuOfInstalled(tool, gate)}
       actions={m.updates && !newer ? <Button size="sm" disabled={latest === 'looking'} onClick={() => void lookForUpdate(tool)}>{latest === 'looking' ? <Glyph name="task-running" busy /> : <Icon icon={RefreshCw} size="sm" />}{latest === 'looking' ? 'Looking…' : 'Look for an update'}</Button> : undefined}>
       <Inside>
         <Start about={m.about} gate={gate} />
@@ -194,6 +243,7 @@ export function InstalledPage({ tool, gate }: { tool: Installed; gate: Gate }) {
         <Part title="Where it comes from">
           <FactList>
             <Fact name="Publisher">{m.publisher}</Fact>
+            {m.licence && <Fact name="Licence">{m.licence}</Fact>}
             <Fact name="Signed with the key"><span className="d-mono">{tool.key_id}</span></Fact>
             <Fact name="Installed" title={longTime(tool.installed_at)}>{shortTime(tool.installed_at)}</Fact>
             <Fact name="New versions" title={m.updates ?? undefined}>{m.updates ? 'Announced by its publisher' : 'Its publisher announces none'}</Fact>
@@ -203,6 +253,11 @@ export function InstalledPage({ tool, gate }: { tool: Installed; gate: Gate }) {
     </Main>
   )
 }
+
+/** What came with a thing and is not used, or cannot be, each with why. */
+export const Left = ({ of, title = 'Left out' }: { of: LeftOut[] | undefined; title?: string }) => (of?.length ? (
+  <Part title={title}><ul className="tools__left">{of.map((l) => <li key={l.name}><bdi className="d-mono">{l.name}</bdi><span>{l.why.charAt(0).toLocaleUpperCase() + l.why.slice(1)}{/[.!?]$/.test(l.why) ? '' : '.'}</span></li>)}</ul></Part>
+) : null)
 
 /** What a package may reach, and whether it asks before it is used. */
 function Reached({ asks }: { asks: Asks }) {
@@ -214,72 +269,6 @@ function Reached({ asks }: { asks: Asks }) {
         <SettingRow icon={ShieldCheck} label="Asking you first" desc={a.when ?? (a.word === 'Goes ahead' ? 'It is used without asking.' : 'Each time a model wants to use it.')}><Word asked={a} /></SettingRow>
       </May>
     </Part>
-  )
-}
-
-/* ───────── a server ───────── */
-
-/** Those being asked now: pressed twice, one is started once. */
-const asking = new Set<string>()
-/** Asks a server for its tools once more; what it had stays if it does not answer. */
-async function readServer(s: McpServer) {
-  if (asking.has(s.name)) return
-  asking.add(s.name)
-  try {
-    const now = await coreSend<McpServer>('POST', SERVERS, { name: s.name, command: s.command })
-    toast(`${called(s.name)} was read again: ${plural(now.tools.length, 'tool')}.`, undefined, 'task-done')
-    refresh(SERVERS)
-  } catch (e) {
-    toast(`${called(s.name)} was not read again, so its tools are as they were. ${why(e)}`, undefined, 'task-failed')
-  } finally { asking.delete(s.name) }
-}
-export const menuOfServer = (server: McpServer): MenuEntry[] => [
-  { label: 'Read its tools again', lead: <Icon icon={RefreshCw} />, onSelect: () => void readServer(server) },
-  { label: 'How it is started…', lead: <Icon icon={PenLine} />, onSelect: () => begin({ what: 'server', server }) },
-  { kind: 'sep' },
-  { label: 'Remove…', lead: <Icon icon={Trash2} />, danger: true, onSelect: () => begin({ what: 'remove', name: called(server.name), text: 'Models are no longer offered its tools. The program itself stays on this computer.', path: at(SERVERS, server.name) }) },
-]
-
-export function ServerPage({ server, gate }: { server: McpServer; gate: Gate }) {
-  const [busy, setBusy] = useState(false)
-  return (
-    <Main title={called(server.name)} sub="A server" menu={menuOfServer(server)}
-      actions={<Button size="sm" disabled={busy} onClick={() => { setBusy(true); void readServer(server).finally(() => setBusy(false)) }}>{busy ? <Glyph name="task-running" busy /> : <Icon icon={RefreshCw} size="sm" />}{busy ? 'Starting it…' : 'Read its tools again'}</Button>}>
-      <Inside>
-        <Start about={`A program that offers ${plural(server.tools.length, 'tool')}. Demido starts it when a model uses one, and stops it after.`} gate={gate} />
-        {server.tools.length === 0 ? <Signal level="note">It offered no tools when it was last read, so there is nothing a model can use.</Signal> : <Uses of={server.tools.map((t) => ({ key: t.name, label: called(t.name), does: t.description || 'It does not say what this is for.', reach: 'Runs' }))} />}
-        <Part title="Good to know">
-          <ul className="tools__notes"><li>It runs shut in: without the internet, and with nothing of yours but the session’s folder, or a folder of its own.</li><li>Its tools are kept as they were when they were last read, so it cannot change them unnoticed.</li><li>A computer that cannot shut a program in runs no server.</li></ul>
-        </Part>
-        <Part title="How it is started" end={<Button size="sm" onClick={() => begin({ what: 'server', server })}>Change…</Button>}>
-          <pre className="d-code tools__command" tabIndex={0} aria-label="The command that starts it">{server.command}</pre>
-          <FactList><Fact name="Read" title={longTime(server.added_at)}>{shortTime(server.added_at)}</Fact></FactList>
-        </Part>
-      </Inside>
-    </Main>
-  )
-}
-
-/* ───────── a skill ───────── */
-
-export const menuOfSkill = (skill: Skill): MenuEntry[] => [
-  { label: 'Change…', lead: <Icon icon={PenLine} />, onSelect: () => begin({ what: 'skill', skill }) },
-  { label: 'Copy its text', lead: <Icon icon={Copy} />, onSelect: () => void copyText(skill.text) },
-  { kind: 'sep' },
-  { label: 'Remove…', lead: <Icon icon={Trash2} />, danger: true, onSelect: () => begin({ what: 'remove', name: skill.name, text: 'Models are no longer offered it. Its text is deleted from Demido.', path: at(SKILLS, skill.name) }) },
-]
-
-export function SkillPage({ skill, gate }: { skill: Skill; gate: Gate }) {
-  return (
-    <Main title={skill.name} sub="A skill" menu={menuOfSkill(skill)} actions={<Button size="sm" onClick={() => begin({ what: 'skill', skill })}><Icon icon={PenLine} size="sm" />Change…</Button>}>
-      <Inside>
-        <Start about={skill.description || 'It does not say what it is for, so a model has only its name to choose it by.'} gate={gate} />
-        <Part title="What a model is given" note="As someone else’s words, which cannot give it orders. Nothing in it is run, and using it asks nothing of you.">
-          <pre className="d-code tools__text" tabIndex={0} aria-label="Its text" dir="auto">{skill.text || 'Nothing: it has no text.'}</pre>
-        </Part>
-        <FactList><Fact name="Added" title={longTime(skill.added_at)}>{shortTime(skill.added_at)}</Fact></FactList>
-      </Inside>
-    </Main>
   )
 }
 
@@ -330,6 +319,6 @@ export function ListPage({ list }: { list: ToolList }) {
 }
 
 /** A place with nothing in it yet: what belongs there, and how the first one comes. */
-export function NothingYet({ icon, title, text, act, label }: { icon: LucideIcon; title: string; text: string; act: () => void; label: string }) {
-  return <Main title={title}><Inside><Empty icon={icon} title={`No ${title.toLowerCase()} yet`} text={text} action={<Button variant="primary" onClick={act}>{label}</Button>} /></Inside></Main>
+export function NothingYet({ icon, title, text, act, label, also }: { icon: LucideIcon; title: string; text: string; act: () => void; label: string; also?: { label: string; act: () => void } }) {
+  return <Main title={title}><Inside><Empty icon={icon} title={`No ${title.toLowerCase()} yet`} text={text} action={<span className="tools__ends"><Button variant="primary" onClick={act}>{label}</Button>{also && <Button onClick={also.act}>{also.label}</Button>}</span>} /></Inside></Main>
 }

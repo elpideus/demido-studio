@@ -104,13 +104,15 @@ pub(super) async fn app_get(State(app): State<App>, Path(id): Path<String>) -> R
 pub(super) struct AppChange {
     granted: Option<Vec<String>>,
     in_dock: Option<bool>,
+    /// What the person calls it. Empty: what it calls itself.
+    name: Option<String>,
 }
 
-/// What an app is granted, or whether it is in the dock.
+/// What an app is granted, whether it is in the dock, or what it is called.
 #[utoipa::path(patch, path = "/api/v1/apps/{id}", tag = "apps", params(("id" = String, Path, description = "The app's id")), request_body = AppChange, responses((status = 200, body = AppSummary), (status = 404, body = Problem)))]
 pub(super) async fn app_change(State(app): State<App>, Path(id): Path<String>, Json(body): Json<AppChange>) -> Result<Json<AppSummary>> {
-    let changed = app.apps.set(&id, body.granted.as_deref(), body.in_dock)?;
-    app.events.append("app.changed", Some(&id), json!({ "app": id, "granted": changed.granted, "in_dock": changed.in_dock }))?;
+    let changed = app.apps.set(&id, body.granted.as_deref(), body.in_dock, body.name.as_deref())?;
+    app.events.append("app.changed", Some(&id), json!({ "app": id, "granted": changed.granted, "in_dock": changed.in_dock, "name": changed.name }))?;
     Ok(Json(changed))
 }
 

@@ -114,6 +114,9 @@ pub enum Kind {
     Whole,
     /// A list of short texts.
     List,
+    /// What a tool of someone else's takes there, in a few words for the model ("true or false", "one of a, b"): taken as
+    /// the model gives it, and made to fit by whoever knows the tool (`packages::external`).
+    Given(&'static str),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -155,6 +158,9 @@ pub enum Reach {
     Changes,
     /// Runs a program in the session's folder. In a sandbox where this computer has one.
     Runs,
+    /// Has somebody else's computer do something: a tool of an MCP server at an address (C25). What the model writes goes
+    /// there, and what is done there Demido cannot undo.
+    Outside,
     /// Reads from the internet: a search, or one page. Only reads; what can leave is the address and the
     /// words searched for (`web`).
     Network,
@@ -537,6 +543,8 @@ pub fn offered_all(has_folder: bool, may_plan: bool, internet: bool, artifacts: 
             Reach::Desk => false,
             // Offered by the conversation where the person showed the session something (`Chat::offer`, I26).
             Reach::Shown => false,
+            // None of Demido's own: a server's, offered by `packages`.
+            Reach::Outside => false,
             Reach::Reads | Reach::Changes | Reach::Runs => has_folder,
         })
         .filter(|t| may_plan || t.name != PLAN)
@@ -565,7 +573,7 @@ pub fn offered_all(has_folder: bool, may_plan: bool, internet: bool, artifacts: 
 /// Whether a step brought in text from the internet, or from someone's mail: text nobody here wrote. Its result
 /// holds addresses a model may then open.
 pub fn from_the_internet(step: &Step) -> bool {
-    step.state == "done" && (step.outside || named(&step.tool).is_some_and(|t| matches!(t.reach, Reach::Network | Reach::Mail | Reach::Chats | Reach::Shown)))
+    step.state == "done" && (step.outside || named(&step.tool).is_some_and(|t| matches!(t.reach, Reach::Network | Reach::Outside | Reach::Mail | Reach::Chats | Reach::Shown)))
 }
 
 /// The tool of that name.
@@ -594,6 +602,7 @@ pub fn listed(tools: &[&Tool]) -> String {
                         Kind::Text => "text",
                         Kind::Whole => "whole number",
                         Kind::List => "list of text",
+                        Kind::Given(what) => what,
                     }
                 )
             })
@@ -633,6 +642,7 @@ pub fn shape_of(tool: &Tool) -> Value {
                 Kind::Text => json!({ "type": "string" }),
                 Kind::Whole => json!({ "type": "integer" }),
                 Kind::List => json!({ "type": "array", "items": { "type": "string" } }),
+                Kind::Given(_) => json!({}),
             },
         );
     }
@@ -946,6 +956,8 @@ fn fitted(tool: &Tool, arg: &Arg, value: &Value) -> std::result::Result<Value, S
         // One text where a list goes: a list of one (research note 70: models give a single file so).
         (Kind::List, Value::String(s)) if !s.trim().is_empty() => Ok(json!([s.trim()])),
         (Kind::List, _) => Err(format!("\"{}\" of {} must be a list of texts", arg.name, tool.name)),
+        (Kind::Given(what), Value::Null) => Err(format!("\"{}\" of {} must be {what}", arg.name, tool.name)),
+        (Kind::Given(_), _) => Ok(value.clone()),
     }
 }
 

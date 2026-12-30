@@ -14,7 +14,7 @@ Pictures of every screen, light and dark, at 1440x900 and 1280x720, with console
     node core/dev/demo/look.mjs <demo folder> <pictures folder> [--screens a,b] [--size 1440x900] [--theme light]
 
 Nothing leaves the computer: stand-ins on <port>+1000, +1001 and +1002 answer for the providers, Discord and the
-market, model-search and release sites; Demido's proxy refuses all else (`grep refused <folder>/logs/outside.log`).
+market, model-search and release sites and the MCP registry; Demido's proxy refuses all else (`grep refused <folder>/logs/outside.log`).
 
 Parts: `seed.py` (the API first, then rows and files), `content.py` (words, pictures, documents), `stand_ins.py`.
 A column the database no longer has stops `seed.py`, which says which.

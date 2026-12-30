@@ -1,4 +1,4 @@
-//! The models on this computer for other programs (DECISIONS C22): `/v1/…`, in OpenAI's words and Anthropic's, and the
+//! The models on this computer for other programs (DECISIONS C31): `/v1/…`, in OpenAI's words and Anthropic's, and the
 //! page where the person says who may.
 //!
 //! What is asked is passed to the runtime as it is, and so is what it answers, while it is written. Demido adds what the

@@ -23,8 +23,17 @@
 
 pub mod audit;
 pub mod external;
+mod http;
 pub mod list;
+pub mod registry;
 pub mod run;
+pub mod servers;
+pub mod signin;
+pub mod skills;
+mod switches;
+mod talk;
+
+pub use talk::{How, Progress};
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -127,6 +136,9 @@ pub struct Manifest {
     /// Where a newer version is announced (`latest.json`: version, package, signature), if anywhere.
     #[serde(default)]
     pub updates: Option<String>,
+    /// What others may do with it, as its publisher writes it: `Apache-2.0`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub licence: Option<String>,
 }
 
 /// A package looked at before it is installed.
@@ -142,6 +154,9 @@ pub struct Checked {
     pub asks_more: Vec<String>,
     /// The asks, in words.
     pub asks_said: String,
+    /// What else is in the package: Demido does not use it, and does not keep it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<String>,
 }
 
 /// A newer version, as a publisher announces it.
@@ -188,6 +203,8 @@ pub(crate) struct Opened {
     pub manifest: Manifest,
     pub guidance: String,
     pub wasm: Vec<u8>,
+    /// Files in it that are none of these three.
+    pub left_out: Vec<String>,
 }
 
 const NOTE: &str = "installed.json";
@@ -214,10 +231,17 @@ pub(crate) fn open(archive: &[u8]) -> Result<Opened> {
     }
     let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(archive));
     let (mut manifest, mut guidance, mut wasm) = (None, None, None);
+    let mut left_out: Vec<String> = Vec::new();
     for entry in tar.entries().map_err(|_| Error::Invalid("That is not a package: not a .tar.gz.".into()))? {
         let mut entry = entry.map_err(|_| Error::Invalid("The package is damaged.".into()))?;
         let name = entry.path().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
         if !entry.header().entry_type().is_file() {
+            continue;
+        }
+        if !matches!(name.as_str(), "tool.json" | "guidance.md" | "tool.wasm") {
+            if left_out.len() < 50 {
+                left_out.push(name.chars().filter(|c| !c.is_control()).take(100).collect());
+            }
             continue;
         }
         let mut bytes = Vec::new();
@@ -226,7 +250,12 @@ pub(crate) fn open(archive: &[u8]) -> Result<Opened> {
             return Err(Error::Invalid(format!("{name} in the package is larger than 20 MB.")));
         }
         match name.as_str() {
-            "tool.json" => manifest = Some(serde_json::from_slice::<Manifest>(&bytes).map_err(|e| Error::Invalid(format!("The package's tool.json cannot be read: {e}.")))?),
+            "tool.json" => {
+                manifest = Some(
+                    serde_json::from_slice::<Manifest>(&bytes)
+                        .map_err(|e| Error::Invalid(crate::refused::logged("The package's tool.json is not written as a tool's is: something in it is missing or of another kind.", &e)))?,
+                );
+            }
             "guidance.md" => guidance = Some(String::from_utf8_lossy(&bytes).into_owned()),
             "tool.wasm" => wasm = Some(bytes),
             _ => {}
@@ -239,8 +268,10 @@ pub(crate) fn open(archive: &[u8]) -> Result<Opened> {
     if !version_is_fine(&manifest.version) {
         return Err(Error::Invalid(format!("\"{}\" cannot be a tool's version: at most 40 letters, digits, dots, - and +, starting with a digit, such as 1.4.0.", manifest.version.escape_debug())));
     }
-    if crate::tools::named(&manifest.name).is_some() || manifest.name == crate::tools::NONE {
-        return Err(Error::Invalid(format!("\"{}\" is the name of one of Demido's own tools.", manifest.name)));
+    let ours = crate::tools::named(&manifest.name).is_some() || [crate::tools::NONE, skills::READ_FILE, skills::RUN_SCRIPT].contains(&manifest.name.as_str());
+    // What a server's tools and the skills are offered by: a tool so named could pass for one of them.
+    if ours || manifest.name.starts_with("mcp_") || manifest.name.starts_with("skill_") {
+        return Err(Error::Invalid(format!("\"{}\" is a name that Demido keeps for tools of its own, servers and skills.", manifest.name)));
     }
     if !matches!(manifest.asks.folder.as_str(), "none" | "read" | "write") {
         return Err(Error::Invalid("A tool asks for the folder as none, read or write.".into()));
@@ -248,7 +279,7 @@ pub(crate) fn open(archive: &[u8]) -> Result<Opened> {
     if manifest.args.iter().any(|a| !matches!(a.kind.as_str(), "text" | "whole" | "list") || !name_is_fine(&a.name)) {
         return Err(Error::Invalid("An argument's kind is text, whole or list, and its name small letters, digits and _.".into()));
     }
-    Ok(Opened { manifest, guidance: guidance.unwrap_or_default(), wasm: wasm.ok_or_else(|| Error::Invalid("The package has no tool.wasm.".into()))? })
+    Ok(Opened { manifest, left_out, guidance: guidance.unwrap_or_default(), wasm: wasm.ok_or_else(|| Error::Invalid("The package has no tool.wasm.".into()))? })
 }
 
 /// Whether a package was signed by the key its manifest names; that key's id.
@@ -314,6 +345,31 @@ pub struct Packages {
     /// The updates held for the person since Demido started ("name version"): not held again, nor looked at again by
     /// a model, at the next rounds (C21).
     held: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// What the person switched off everywhere (C27).
+    off: RwLock<std::collections::BTreeSet<String>>,
+    /// How servers at an address are reached (C22), and the sign-ins on their way (C23).
+    http: http::Http,
+    flows: signin::Flows,
+    vault: Option<Arc<crate::vault::Vault>>,
+    /// A sign-in is renewed by one request at a time.
+    renewing: tokio::sync::Mutex<()>,
+    /// What the person has a server do now, by the window's name for it, each with what stops it.
+    calls: std::sync::Mutex<std::collections::HashMap<String, Arc<std::sync::atomic::AtomicBool>>>,
+    /// A page about Demido on the web that a sign-in service can read (C23), once there is one.
+    about_demido: Option<String>,
+    /// Where new servers are found (C29).
+    pub registry: registry::Registry,
+}
+
+/// Addresses on this computer that a development build reaches as if they were on the internet
+/// (`DEMIDO_DEV_MCP=127.0.0.1:7440,127.0.0.1:7441`). A release build has no such switch.
+fn stand_ins() -> Vec<String> {
+    #[cfg(debug_assertions)]
+    if let Ok(all) = std::env::var("DEMIDO_DEV_MCP") {
+        tracing::warn!("Development build: {all} on this computer are reached as if they were on the internet, for MCP servers.");
+        return all.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    }
+    Vec::new()
 }
 
 /// A package downloaded and checked, before it is installed: what the person is shown, with an audit if one ran.
@@ -326,12 +382,26 @@ pub struct Looked {
 /// What an external tool came from.
 #[derive(Clone, Debug)]
 pub enum External {
-    Server { server: external::Server, tool: String },
-    Skill(external::Skill),
+    Server {
+        server: Arc<external::Server>,
+        tool: String,
+    },
+    /// Reading what a server has to read, and using its prompts.
+    Reads(Arc<external::Server>),
+    Prompts(Arc<external::Server>),
+    Skill(Box<skills::Skill>),
+    /// Reading a file of a skill, and running one of its programs: one tool each, for all skills.
+    SkillFile,
+    SkillScript,
 }
 
 impl Packages {
     pub fn new(home: &Path, events: Arc<EventLog>) -> Self {
+        Self::reaching(home, events, stand_ins())
+    }
+
+    /// The same, with addresses on this computer that count as on the internet.
+    pub(crate) fn reaching(home: &Path, events: Arc<EventLog>, stand_ins: Vec<String>) -> Self {
         let p = Self {
             dir: home.join("tools"),
             home: home.to_path_buf(),
@@ -344,6 +414,14 @@ impl Packages {
             fetched: std::sync::Mutex::default(),
             audited: std::sync::Mutex::default(),
             held: std::sync::Mutex::default(),
+            off: RwLock::default(),
+            http: http::Http::new(stand_ins),
+            flows: signin::Flows::default(),
+            vault: None,
+            renewing: tokio::sync::Mutex::default(),
+            calls: std::sync::Mutex::default(),
+            about_demido: None,
+            registry: registry::Registry::new(home),
         };
         // What a removal that was stopped half way left.
         for left in std::fs::read_dir(&p.dir).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(GONE)) {
@@ -351,6 +429,7 @@ impl Packages {
         }
         p.reload();
         p.reload_external();
+        p.reload_off();
         p
     }
 
@@ -411,127 +490,31 @@ impl Packages {
         }))
     }
 
-    fn servers_file(&self) -> PathBuf {
-        self.home.join("mcp-servers.json")
-    }
-    fn skills_file(&self) -> PathBuf {
-        self.home.join("skills.json")
-    }
-
     fn reload_external(&self) {
         let mut all = Vec::new();
         // Said once, here; whoever asks for the list, or changes it, is told too.
         let told = |why: Error| tracing::error!("{why}");
-        for server in self.servers().map_err(told).unwrap_or_default() {
-            for t in &server.tools {
-                all.push((External::Server { server: server.clone(), tool: t.name.clone() }, external::server_tool(&server.name, t)));
+        for server in self.servers().map_err(told).unwrap_or_default().into_iter().map(Arc::new) {
+            for t in server.tools.iter().filter(|t| !t.held) {
+                all.push((External::Server { server: server.clone(), tool: t.name.clone() }, external::server_tool(&server, t, &t.offered_as)));
+            }
+            if server.models_read && !server.resources.is_empty() {
+                all.push((External::Reads(server.clone()), external::reads_tool(&server)));
+            }
+            if server.models_use_prompts && !server.prompts.is_empty() {
+                all.push((External::Prompts(server.clone()), external::prompts_tool(&server)));
             }
         }
-        for skill in self.skills().map_err(told).unwrap_or_default() {
-            all.push((External::Skill(skill.clone()), external::skill_tool(&skill)));
+        let skills = self.skills().map_err(told).unwrap_or_default();
+        for skill in &skills {
+            all.push((External::Skill(Box::new(skill.clone())), skills::skill_tool(skill)));
+        }
+        for (from, tool) in [(External::SkillFile, &skills::FILE_TOOL), (External::SkillScript, &skills::SCRIPT_TOOL)] {
+            if skills.iter().any(|s| s.has(tool.name)) {
+                all.push((from, tool));
+            }
         }
         *self.external.write().unwrap_or_else(|e| e.into_inner()) = all;
-    }
-
-    /// The MCP servers added.
-    pub fn servers(&self) -> Result<Vec<external::Server>> {
-        Ok(files::read_json(&self.servers_file())?.unwrap_or_default())
-    }
-
-    /// The skills brought in.
-    pub fn skills(&self) -> Result<Vec<external::Skill>> {
-        Ok(files::read_json(&self.skills_file())?.unwrap_or_default())
-    }
-
-    /// Adds an MCP server: started once shut in, asked for its tools, and that list kept (C14).
-    pub async fn add_server(&self, name: &str, command: &str, sandbox: &crate::sandbox::Sandbox) -> Result<external::Server> {
-        let plain: String = name.to_ascii_lowercase().chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
-        if !name_is_fine(&plain) {
-            return Err(Error::Invalid("A server's name is 2 to 40 small letters, digits and _.".into()));
-        }
-        if command.trim().is_empty() {
-            return Err(Error::Invalid("Give the command that starts the server.".into()));
-        }
-        if !sandbox.contains() {
-            return Err(Error::Invalid(format!(
-                "There is no sandbox on this computer, and an MCP server is a program: Demido runs none outside one. {}",
-                sandbox.why_not.as_deref().unwrap_or_default()
-            )));
-        }
-        let folder = external::own_folder(&self.home, &plain);
-        std::fs::create_dir_all(&folder)?;
-        let (listed, era) = external::ask(sandbox, &folder, command, external::Era::Unknown, "tools/list", json!({})).await?;
-        let tools: Vec<external::ServerTool> = listed
-            .get("tools")
-            .and_then(serde_json::Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|t| {
-                Some(external::ServerTool {
-                    name: t.get("name")?.as_str()?.to_string(),
-                    description: t.get("description").and_then(serde_json::Value::as_str).unwrap_or_default().to_string(),
-                    input_schema: t.get("inputSchema").cloned().unwrap_or(json!({})),
-                })
-            })
-            .take(40)
-            .collect();
-        if tools.is_empty() {
-            return Err(Error::Invalid("The server listed no tools.".into()));
-        }
-        let server = external::Server { name: plain.clone(), command: command.trim().into(), tools, era, added_at: now_ms() };
-        let _one = self.one_at_a_time();
-        let mut all: Vec<external::Server> = self.servers()?.into_iter().filter(|s| s.name != plain).collect();
-        all.push(server.clone());
-        files::write(&self.servers_file(), serde_json::to_vec_pretty(&all)?)?;
-        self.reload_external();
-        let _ = self.events.append("mcp.added", Some(&plain), json!({ "tools": server.tools.len() }));
-        Ok(server)
-    }
-
-    /// Calls one of a server's tools by hand, shut in as a model's call is, in the server's own folder: for trying
-    /// a server out. What it gives back, as text.
-    pub async fn try_server(&self, name: &str, tool: &str, args: serde_json::Value, sandbox: &crate::sandbox::Sandbox) -> Result<String> {
-        let server = self.servers()?.into_iter().find(|s| s.name == name).ok_or_else(|| Error::NotFound(format!("There is no MCP server called \"{name}\". `demido tools mcp` lists them.")))?;
-        if !server.tools.iter().any(|t| t.name == tool) {
-            return Err(Error::NotFound(format!("{name} has no tool \"{tool}\".")));
-        }
-        if !sandbox.contains() {
-            return Err(Error::Invalid("There is no sandbox on this computer, and an MCP server is a program: Demido runs none outside one.".into()));
-        }
-        let folder = external::own_folder(&self.home, &server.name);
-        std::fs::create_dir_all(&folder)?;
-        let (result, _) = external::ask(sandbox, &folder, &server.command, server.era, "tools/call", json!({ "name": tool, "arguments": args })).await?;
-        external::result_text(&result).map_err(|said| Error::Invalid(format!("The tool said it failed: {said}")))
-    }
-
-    pub fn remove_server(&self, name: &str) -> Result<()> {
-        let _one = self.one_at_a_time();
-        let all: Vec<external::Server> = self.servers()?.into_iter().filter(|s| s.name != name).collect();
-        files::write(&self.servers_file(), serde_json::to_vec_pretty(&all)?)?;
-        self.reload_external();
-        let _ = self.events.append("mcp.removed", Some(name), json!({}));
-        Ok(())
-    }
-
-    /// Brings in a skill from its `SKILL.md` text (C16).
-    pub fn add_skill(&self, text: &str) -> Result<external::Skill> {
-        let skill = external::read_skill(text)?;
-        let _one = self.one_at_a_time();
-        let mut all: Vec<external::Skill> = self.skills()?.into_iter().filter(|s| s.name != skill.name).collect();
-        all.push(skill.clone());
-        files::write(&self.skills_file(), serde_json::to_vec_pretty(&all)?)?;
-        self.reload_external();
-        let _ = self.events.append("skill.added", None, json!({ "name": skill.name }));
-        Ok(skill)
-    }
-
-    pub fn remove_skill(&self, name: &str) -> Result<()> {
-        let _one = self.one_at_a_time();
-        let all: Vec<external::Skill> = self.skills()?.into_iter().filter(|s| s.name != name).collect();
-        files::write(&self.skills_file(), serde_json::to_vec_pretty(&all)?)?;
-        self.reload_external();
-        let _ = self.events.append("skill.removed", None, json!({ "name": name }));
-        Ok(())
     }
 
     /// The external tool of that name, and what it came from.
@@ -561,7 +544,13 @@ impl Packages {
     pub fn tools_for(&self, folder: bool, internet: bool) -> Vec<&'static Tool> {
         let asks = |t: &Tool| match self.get(t.name) {
             Some(i) => (i.manifest.asks.folder != "none", !i.manifest.asks.network.is_empty()),
-            None => (matches!(t.reach, Reach::Reads | Reach::Changes), t.reach == Reach::Network),
+            // A skill's program works on the folder's files. A server at an address is on the internet, or on this network,
+            // which the person said of it.
+            None => (
+                matches!(t.reach, Reach::Reads | Reach::Changes) || t.name == skills::RUN_SCRIPT,
+                t.reach == Reach::Network
+                    || matches!(self.external(t.name), Some((External::Server { server, .. } | External::Reads(server) | External::Prompts(server), _)) if server.address.is_some() && !server.near),
+            ),
         };
         self.tools()
             .into_iter()
@@ -594,7 +583,7 @@ impl Packages {
             )));
         }
         let asks_more = before.as_ref().map(|b| opened.manifest.asks.more_than(&b.manifest.asks)).unwrap_or_default();
-        Ok(Checked { asks_said: opened.manifest.asks.said(), replaces: before.map(|b| b.manifest.version), key_id, asks_more, manifest: opened.manifest })
+        Ok(Checked { asks_said: opened.manifest.asks.said(), left_out: opened.left_out, replaces: before.map(|b| b.manifest.version), key_id, asks_more, manifest: opened.manifest })
     }
 
     /// Installs a package, once it is checked, and once the person said yes to its publisher and to what it asks
@@ -823,5 +812,9 @@ impl Packages {
     }
 }
 
+#[cfg(test)]
+mod server_tests;
+#[cfg(test)]
+pub(crate) mod stand_in;
 #[cfg(test)]
 pub(crate) mod tests;

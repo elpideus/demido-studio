@@ -1,6 +1,7 @@
 /* What is done with tools in a dialog of its own: installing and updating one (its publisher's key, what it may do and what
-   was found in it, before anything is installed), adding a server, a skill or a list, a tool's words for a model, and taking
-   any of them away. One is open at a time; `begin` opens it from wherever it was asked for. */
+   was found in it, before anything is installed), a tool's words for a model, adding a list, and taking any of them away;
+   what is done with a server is in `server-dialogs.tsx`, with a skill in `skill.tsx`. One is open at a time; `begin` opens
+   it from wherever it was asked for. */
 import { useEffect, useState, type ReactNode } from 'react'
 import { Folder, Globe } from 'lucide-react'
 import { create } from 'zustand'
@@ -11,15 +12,20 @@ import type { Audit } from '@/desktop/audit'
 import { Button, Dialog, SettingRow, Signal, Skeleton } from '@/ui'
 import { plural } from '@/ui/format'
 import { Fact, FactList } from '@/ui/list'
-import { at, called, folderSaid, INSTALLED, internetSaid, LISTS, SERVERS, skillFile, SKILLS, useLatest, why, type Asks, type Installed, type Listed, type Looked, type McpServer, type Skill, type ToolList } from './kept'
+import type { FoundAddress, FoundServer } from './find'
+import { at, called, folderSaid, INSTALLED, internetSaid, LISTS, useLatest, why, type Asks, type Installed, type Listed, type Looked, type McpServer, type Skill, type ToolList } from './kept'
+import { AddServer, ChangedDialog, RemoveServer, SignIn, SignOut } from './server-dialogs'
+import { AddSkill, ChangeSkill, SkillFile } from './skill'
 
 export type Doing =
   | { what: 'install' }
   | { what: 'listed'; list: ToolList; tool: Listed }
   | { what: 'update'; tool: Installed }
   | { what: 'words'; tool: Installed }
-  | { what: 'server'; server?: McpServer }
+  | { what: 'server'; server?: McpServer; found?: { server: FoundServer; address: FoundAddress } }
+  | { what: 'sign-in' | 'sign-out' | 'changed' | 'remove-server'; server: McpServer }
   | { what: 'skill'; skill?: Skill }
+  | { what: 'skill-file'; skill: Skill; path: string }
   | { what: 'list' }
   /** `path`: what the core is told to delete. */
   | { what: 'remove'; name: string; text: string; path: string }
@@ -40,15 +46,20 @@ export function Doings({ onMade }: { onMade: (place: string, name: string) => vo
     case 'listed': return <FromList list={doing.list} tool={doing.tool} onClose={close} onDone={(n) => made('installed', n)} />
     case 'update': return <Update tool={doing.tool} onClose={close} onDone={(n) => made('installed', n)} />
     case 'words': return <Words tool={doing.tool} onClose={close} onDone={(n) => made('installed', n)} />
-    case 'server': return <AddServer server={doing.server} onClose={close} onDone={(n) => made('servers', n)} />
-    case 'skill': return <AddSkill skill={doing.skill} onClose={close} onDone={(n) => made('skills', n)} />
+    case 'server': return <AddServer server={doing.server} found={doing.found} onClose={close} onDone={(n) => made('servers', n)} />
+    case 'sign-in': return <SignIn server={doing.server} onClose={close} onDone={(n) => made('servers', n)} />
+    case 'sign-out': return <SignOut server={doing.server} onClose={close} />
+    case 'changed': return <ChangedDialog server={doing.server} onClose={close} onDone={(n) => made('servers', n)} />
+    case 'remove-server': return <RemoveServer server={doing.server} onClose={close} />
+    case 'skill': return doing.skill ? <ChangeSkill skill={doing.skill} onClose={close} onDone={(n) => made('skills', n)} /> : <AddSkill onClose={close} onDone={(n) => made('skills', n)} />
+    case 'skill-file': return <SkillFile skill={doing.skill} path={doing.path} onClose={close} />
     case 'list': return <AddList onClose={close} onDone={(n) => made('lists', n)} />
     case 'remove': return <Remove {...doing} onClose={close} />
   }
 }
 
 /** Something sent to the core from a dialog: whether it is under way, and why it was refused, said in the dialog. */
-function useSending() {
+export function useSending() {
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const send = async <T,>(ask: () => Promise<T>, then: (answer: T) => void) => {
@@ -57,11 +68,11 @@ function useSending() {
   }
   return { busy, send, problem: problem && <Signal level="caution">{problem}</Signal> }
 }
-const Field = ({ label, help, children }: { label: string; help?: ReactNode; children: ReactNode }) => <label className="d-field"><span className="d-field__label">{label}</span>{children}{help && <span className="d-field__help">{help}</span>}</label>
+export const Field = ({ label, help, children }: { label: string; help?: ReactNode; children: ReactNode }) => <label className="d-field"><span className="d-field__label">{label}</span>{children}{help && <span className="d-field__help">{help}</span>}</label>
 
 /* ───────── a package, before it is installed ───────── */
 
-const asBase64 = (file: File) => new Promise<string>((done, failed) => {
+export const asBase64 = (file: File) => new Promise<string>((done, failed) => {
   const r = new FileReader()
   r.onload = () => done(String(r.result).split(',')[1] ?? '')
   r.onerror = () => failed(new Error('The file could not be read.'))
@@ -113,11 +124,13 @@ function Package({ looked: { checked, audit } }: { looked: Looked }) {
       <May asks={m.asks} />
       <FactList>
         <Fact name="Publisher">{m.publisher}</Fact>
+        {m.licence && <Fact name="Licence">{m.licence}</Fact>}
         <Fact name="Their key"><span className="d-mono">{checked.key_id}</span></Fact>
         {checked.replaces && <Fact name="Replaces">Version {checked.replaces}</Fact>}
       </FactList>
       <p className="tools__small">Compare the key with the one on the publisher’s own page. Demido can tell that this key signed the tool and that nothing was changed since, but not who holds the key. An update must be signed with the same one.</p>
       {audit && <Found audit={audit} />}
+      {checked.left_out?.length ? <p className="tools__small">It came with files Demido does not use: {checked.left_out.map((l) => l.name).join(', ')}.</p> : null}
       <p className="tools__small">It runs shut in: no programs, nothing of yours but what is listed here, and at most 30 seconds and 256 MB at a time. What it gives back is treated as someone else’s words.</p>
     </>
   )
@@ -217,51 +230,7 @@ function Words({ tool, onClose, onDone }: { tool: Installed; onClose: () => void
   )
 }
 
-/* ───────── servers, skills, lists ───────── */
-
-/** A server added, or one that is there started another way: the core asks it for its tools again and keeps the new list. */
-function AddServer({ server, onClose, onDone }: { server?: McpServer; onClose: () => void; onDone: (name: string) => void }) {
-  const [name, setName] = useState(server?.name ?? '')
-  const [command, setCommand] = useState(server?.command ?? '')
-  const { busy, send, problem } = useSending()
-  const add = () => send(() => coreSend<McpServer>('POST', SERVERS, { name, command }), (done) => {
-    toast(`${called(done.name)} is ${server ? 'changed' : 'added'}, with ${plural(done.tools.length, 'tool')}.`, undefined, 'task-done')
-    onDone(done.name)
-  })
-  return (
-    <Dialog open wide onOpenChange={(o) => !o && onClose()} title={server ? `How ${called(server.name)} is started` : 'Add a server'}
-      text="A server is a program that offers tools (an MCP server). Demido starts it shut in, without the internet and with nothing of yours but the session’s folder, and asks it once which tools it has. It cannot change them later unless you read them again."
-      actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={busy || name.trim().length < 2 || !command.trim() || (server && command.trim() === server.command)} onClick={() => void add()}>{busy ? 'Starting it…' : server ? 'Change' : 'Add'}</Button></>}>
-      {!server && <Field label="Its name" help="Small letters, digits and _"><input className="d-input" value={name} maxLength={40} placeholder="notes" autoCapitalize="off" spellCheck={false} onChange={(e) => setName(e.target.value)} /></Field>}
-      <Field label="The command that starts it" help="A server that would fetch itself first (npx, uvx) cannot: install it on this computer, then start it from there."><input className="d-input d-input--mono" value={command} placeholder="python3 server.py" autoCapitalize="off" spellCheck={false} onChange={(e) => setCommand(e.target.value)} /></Field>
-      {problem}
-    </Dialog>
-  )
-}
-
-function AddSkill({ skill, onClose, onDone }: { skill?: Skill; onClose: () => void; onDone: (name: string) => void }) {
-  const before = skill ? skillFile(skill) : ''
-  const [text, setText] = useState(before)
-  const { busy, send, problem } = useSending()
-  const add = () => send(async () => {
-    const done = await coreSend<Skill>('POST', SKILLS, { text })
-    // Under another name it is another skill to the core: the one it was changed from goes.
-    if (skill && done.name !== skill.name) await coreSend('DELETE', at(SKILLS, skill.name))
-    return done
-  }, (done) => {
-    toast(`${done.name} is ${skill ? 'changed' : 'added'}.`, undefined, 'task-done')
-    onDone(done.name)
-  })
-  return (
-    <Dialog open wide onOpenChange={(o) => !o && onClose()} title={skill ? `Change ${skill.name}` : 'Add a skill'}
-      text={skill ? undefined : 'A skill is a text file (SKILL.md): a name and a description at its top, then instructions. A model chooses it by its description and is then given its text, as someone else’s words. Nothing in it is run.'}
-      actions={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={busy || !text.trim() || text === before} onClick={() => void add()}>{busy ? 'Keeping it…' : skill ? 'Keep' : 'Add'}</Button></>}>
-      {!skill && <Field label="Its file"><input className="d-input" type="file" accept=".md,text/markdown,text/plain" onChange={(e) => { const f = e.target.files?.[0]; if (f) void f.text().then(setText) }} /></Field>}
-      <Field label={skill ? 'Its text' : 'Or its text'}><textarea className="d-input d-input--mono" rows={skill ? 16 : 10} value={text} dir="auto" placeholder={'---\nname: release-notes\ndescription: Write release notes from a changelog.\n---\n\nRead CHANGELOG.md first…'} onChange={(e) => setText(e.target.value)} /></Field>
-      {problem}
-    </Dialog>
-  )
-}
+/* ───────── lists ───────── */
 
 function AddList({ onClose, onDone }: { onClose: () => void; onDone: (name: string) => void }) {
   const [url, setUrl] = useState('')

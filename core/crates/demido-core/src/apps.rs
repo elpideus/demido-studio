@@ -31,6 +31,8 @@ use crate::{Error, Result, files, now_ms};
 pub const FORMAT: &str = "demido-app/1";
 /// The largest page an app may be.
 pub const MOST_PAGE: usize = 400 * 1024;
+/// The longest name.
+const MOST_NAME: usize = 40;
 /// The most data an app may keep.
 pub const MOST_DATA: usize = 5_000_000;
 
@@ -141,7 +143,20 @@ fn text(v: &Value, key: &str, most: usize, needed: bool) -> Result<String> {
     match v.get(key) {
         Some(Value::String(s)) if s.trim().chars().count() <= most && (!needed || !s.trim().is_empty()) => Ok(s.trim().to_string()),
         None | Some(Value::Null) if !needed => Ok(String::new()),
-        _ => Err(Error::Invalid(format!("An app's \"{key}\" is text of at most {most} characters{}.", if needed { ", and not empty" } else { "" }))),
+        None | Some(Value::Null) => Err(Error::Invalid(format!("The app has no {key}."))),
+        Some(Value::String(s)) if s.trim().is_empty() => Err(Error::Invalid(format!("The app's {key} is empty."))),
+        Some(Value::String(_)) => Err(Error::Invalid(format!("The app's {key} is too long: it may have {most} characters at most."))),
+        Some(_) => Err(Error::Invalid(format!("The app's {key} is not written as text."))),
+    }
+}
+
+/// A list of short texts in an app's file, if it has it. One that is something else is said, not passed over: it may be
+/// what the app needs.
+fn list<'a>(v: &'a Value, key: &str) -> Result<Vec<&'a str>> {
+    match v.get(key) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(all)) if all.iter().all(Value::is_string) => Ok(all.iter().filter_map(Value::as_str).collect()),
+        Some(_) => Err(Error::Invalid(format!("What the app's file says it needs (\"{key}\") is not a list of texts, so Demido cannot read it."))),
     }
 }
 
@@ -160,46 +175,61 @@ fn is_site(s: &str) -> bool {
 /// An app as given, checked, and kept only in what Demido reads of it.
 pub fn check(v: &Value) -> Result<Value> {
     if v.get("format").and_then(Value::as_str) != Some(FORMAT) {
-        return Err(Error::Invalid(format!("That is not a Demido app: its \"format\" is \"{FORMAT}\".")));
+        let newer = v.get("format").and_then(Value::as_str).is_some_and(|f| f.starts_with("demido-app/"));
+        return Err(Error::Invalid(if newer {
+            "This app was made for a newer Demido. Update Demido, then add it again.".into()
+        } else {
+            "This file is not a Demido app. An app's file is one that Demido saved: open the app's page in Apps and choose \"Save as a file\".".into()
+        }));
     }
-    let name = text(v, "name", 40, true)?;
+    let name = text(v, "name", MOST_NAME, true)?;
     let id = match v.get("id").and_then(Value::as_str) {
         Some(id) if is_id(id) => id.to_string(),
-        Some(_) => return Err(Error::Invalid("An app's \"id\" holds lowercase letters, digits and -, at most 40.".into())),
+        Some(_) => return Err(Error::Invalid("The app's file gives it an id that cannot be used: one has small letters, digits and -, at most 40 of them.".into())),
         None => id_from(&name),
     };
     let icon = v.get("icon").and_then(Value::as_str).filter(|i| ICONS.contains(i)).unwrap_or("app-window");
     let mut asks: Vec<String> = Vec::new();
-    for a in v.get("asks").and_then(Value::as_array).into_iter().flatten() {
-        let a = a.as_str().unwrap_or_default().trim().to_lowercase();
+    for a in list(v, "asks")? {
+        let a = a.trim().to_lowercase();
         if !ASKS.iter().any(|(k, _)| *k == a) {
-            return Err(Error::Invalid(format!("An app asks for {}; \"{a}\" is not one of them.", ASKS.iter().map(|(k, _)| format!("\"{k}\"")).collect::<Vec<_>>().join(", "))));
+            return Err(Error::Invalid(format!(
+                "The app asks for \"{}\", which Demido does not have. An app may ask for: {}.",
+                a.chars().take(60).collect::<String>(),
+                ASKS.iter().map(|(k, _)| *k).collect::<Vec<_>>().join(", ")
+            )));
         }
         if !asks.contains(&a) {
             asks.push(a);
         }
     }
     let mut sites: Vec<String> = Vec::new();
-    for s in v.get("sites").and_then(Value::as_array).into_iter().flatten() {
-        let s = s.as_str().unwrap_or_default().trim().trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_lowercase();
+    for s in list(v, "sites")? {
+        let s = s.trim().trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_lowercase();
         if !is_site(&s) {
-            return Err(Error::Invalid(format!("\"{s}\" is not a site on the public internet: an app names sites by their names, as api.example.org.")));
+            return Err(Error::Invalid(format!(
+                "The app wants to reach \"{}\". An app may reach only sites on the internet, each by its name, such as api.example.org.",
+                s.chars().take(80).collect::<String>()
+            )));
         }
         if !sites.contains(&s) {
             sites.push(s);
         }
     }
     if sites.len() > 10 {
-        return Err(Error::Invalid("An app names at most 10 sites.".into()));
+        return Err(Error::Invalid("The app wants to reach more than 10 sites, the most an app may.".into()));
     }
     match (asks.iter().any(|a| a == "network"), sites.is_empty()) {
-        (true, true) => return Err(Error::Invalid("An app that asks for \"network\" names the sites it reaches in \"sites\".".into())),
+        (true, true) => return Err(Error::Invalid("The app wants to use the internet, and its \"sites\" do not say where: it must name each site it reaches.".into())),
         (false, false) => asks.push("network".into()),
         _ => {}
     }
     let page = match v.get("page") {
         Some(Value::String(p)) if !p.trim().is_empty() && p.len() <= MOST_PAGE => p.clone(),
-        _ => return Err(Error::Invalid(format!("An app's \"page\" is its HTML, of at most {} kB.", MOST_PAGE / 1024))),
+        Some(Value::String(p)) if p.len() > MOST_PAGE => {
+            return Err(Error::Invalid(format!("The app's page is too large: it may have {} kB at most, and this one has {}.", MOST_PAGE / 1024, p.len().div_ceil(1024))));
+        }
+        _ => return Err(Error::Invalid("The app has no page: there is nothing in it to show.".into())),
     };
     let size = |k: &str, lo: u64, hi: u64| v.get(k).and_then(Value::as_u64).map(|n| n.clamp(lo, hi));
     Ok(json!({
@@ -280,6 +310,9 @@ Object.defineProperty(window, "demido", { value: Object.freeze({
 pub struct AppSummary {
     pub id: String,
     pub name: String,
+    /// What it calls itself, where the person gave it another name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_name: Option<String>,
     pub description: String,
     pub icon: String,
     pub version: u32,
@@ -307,6 +340,9 @@ struct Kept {
     from: String,
     added_at: i64,
     changed_at: i64,
+    /// The name the person gave it. It stays when the app changes, until something gives it a name again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    called: Option<String>,
 }
 
 pub struct Apps {
@@ -339,7 +375,7 @@ impl Apps {
         let versions: Vec<u32> = std::fs::read_dir(&dir).into_iter().flatten().flatten().filter_map(|e| of(&e.file_name().to_string_lossy())).collect();
         let latest = versions.into_iter().max().ok_or_else(|| Error::NotFound("There is no app by that name.".into()))?;
         let at = std::fs::metadata(dir.join(format!("v{latest}.json"))).and_then(|m| m.modified()).ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as i64);
-        let kept = Kept { current: latest, latest, granted: Vec::new(), in_dock: true, from: String::new(), added_at: at, changed_at: at };
+        let kept = Kept { current: latest, latest, granted: Vec::new(), in_dock: true, from: String::new(), added_at: at, changed_at: at, called: None };
         self.keep(id, &kept)?;
         Ok(kept)
     }
@@ -359,10 +395,14 @@ impl Apps {
         check(&app)
     }
 
-    /// The version in use, whole.
+    /// The version in use, whole, under the name the person gave it.
     pub fn get(&self, id: &str) -> Result<Value> {
         let kept = self.kept(id)?;
-        self.version(id, kept.current)
+        let mut app = self.version(id, kept.current)?;
+        if let Some(name) = kept.called {
+            app["name"] = json!(name);
+        }
+        Ok(app)
     }
 
     pub fn summary(&self, id: &str) -> Result<AppSummary> {
@@ -372,7 +412,8 @@ impl Apps {
         let size = |k: &str| app[k].as_u64().map(|n| n as u32);
         Ok(AppSummary {
             id: id.to_string(),
-            name: s("name"),
+            own_name: kept.called.is_some().then(|| s("name")),
+            name: kept.called.clone().unwrap_or_else(|| s("name")),
             description: s("description"),
             icon: s("icon"),
             version: kept.current,
@@ -427,6 +468,7 @@ impl Apps {
                 from: from.chars().take(200).collect(),
                 added_at: now,
                 changed_at: now,
+                called: None,
             },
         )?;
         self.summary(&id)
@@ -439,6 +481,13 @@ impl Apps {
         let mut kept = self.kept(id)?;
         let mut app = check(given)?;
         app["id"] = json!(id);
+        // Changed under the name the person gave it: the version keeps the app's own, and the person's stays over it. Given
+        // another one, it is called that.
+        if kept.called.as_deref() == app["name"].as_str() {
+            app["name"] = self.version(id, kept.current)?["name"].clone();
+        } else {
+            kept.called = None;
+        }
         let n = kept.latest + 1;
         files::write(&self.at(id)?.join(format!("v{n}.json")), serde_json::to_vec_pretty(&app)?)?;
         let needs = needs(&app);
@@ -465,11 +514,19 @@ impl Apps {
         self.summary(id)
     }
 
-    /// Changes what is granted (only among what it needs), or whether it is in the dock.
-    pub fn set(&self, id: &str, granted: Option<&[String]>, in_dock: Option<bool>) -> Result<AppSummary> {
+    /// Changes what is granted (only among what it needs), whether it is in the dock, or what it is called (nothing: what
+    /// it calls itself).
+    pub fn set(&self, id: &str, granted: Option<&[String]>, in_dock: Option<bool>, name: Option<&str>) -> Result<AppSummary> {
         let _one = self.one_at_a_time();
         let mut kept = self.kept(id)?;
-        let needs = needs(&self.version(id, kept.current)?);
+        let app = self.version(id, kept.current)?;
+        let needs = needs(&app);
+        if let Some(name) = name.map(str::trim) {
+            if name.chars().count() > MOST_NAME || name.chars().any(char::is_control) {
+                return Err(Error::Invalid(format!("An app's name is one line of {MOST_NAME} characters at most.")));
+            }
+            kept.called = (!name.is_empty() && app["name"] != name).then(|| name.to_string());
+        }
         if let Some(g) = granted {
             kept.granted = g.iter().filter(|x| needs.contains(x)).cloned().collect();
         }
@@ -582,6 +639,41 @@ mod tests {
         apps.remove("habit-tracker").unwrap();
         assert!(apps.get("habit-tracker").is_err() && apps.list().len() == 1);
         assert!(apps.get("../etc").is_err());
+    }
+
+    #[test]
+    fn the_name_the_person_gave_an_app_stays_until_it_is_given_another() {
+        let home = crate::testing::TempDir::new("demido-apps");
+        let apps = Apps::new(&home);
+        apps.add(&app("<p>1</p>", json!([]), json!([])), &[], "a file").unwrap();
+        let named = apps.set("habit-tracker", None, None, Some("  My days ")).unwrap();
+        assert_eq!((named.name.as_str(), named.own_name.as_deref()), ("My days", Some("Habit tracker")));
+        assert_eq!(apps.get("habit-tracker").unwrap()["name"], "My days", "it is saved, and found by a model, as the person knows it");
+        // A model changes what it was given, name and all: the person's name stays, and is not made the app's own.
+        let mut given = apps.get("habit-tracker").unwrap();
+        given["page"] = json!("<p>2</p>");
+        let changed = apps.change("habit-tracker", &given, &[]).unwrap();
+        assert_eq!((changed.version, changed.name.as_str(), changed.own_name.as_deref()), (2, "My days", Some("Habit tracker")));
+        assert_eq!(apps.use_version("habit-tracker", 1).unwrap().name, "My days");
+        // Asked to name it, it is named.
+        given["name"] = json!("Streaks");
+        assert_eq!(apps.change("habit-tracker", &given, &[]).map(|a| (a.name, a.own_name)).unwrap(), ("Streaks".into(), None));
+        apps.set("habit-tracker", None, None, Some("Mine")).unwrap();
+        assert_eq!(apps.set("habit-tracker", None, None, Some("")).unwrap().name, "Streaks", "nothing: its own again");
+        assert!(apps.set("habit-tracker", None, None, Some(&"x".repeat(41))).is_err());
+    }
+
+    #[test]
+    fn what_is_wrong_with_an_apps_file_is_said_in_words() {
+        let said = |v: Value| check(&v).unwrap_err().to_string();
+        assert!(said(json!({ "name": "x" })).starts_with("This file is not a Demido app."));
+        assert!(said(json!({ "format": "demido-app/2" })).contains("newer Demido"));
+        assert_eq!(said(json!({ "format": FORMAT })), "The app has no name.");
+        assert_eq!(said(json!({ "format": FORMAT, "name": "x".repeat(41) })), "The app's name is too long: it may have 40 characters at most.");
+        assert!(said(app("<p>", json!("storage"), json!([]))).contains("not a list"), "not taken as asking for nothing");
+        assert_eq!(said(app("<p>", json!(["camera"]), json!([]))), "The app asks for \"camera\", which Demido does not have. An app may ask for: storage, models, sessions, notify, network.");
+        assert!(said(app(&"x".repeat(MOST_PAGE + 1), json!([]), json!([]))).contains("400 kB at most, and this one has 401"));
+        assert_eq!(said(app(" ", json!([]), json!([]))), "The app has no page: there is nothing in it to show.");
     }
 
     #[test]

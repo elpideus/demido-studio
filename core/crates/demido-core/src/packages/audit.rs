@@ -38,6 +38,28 @@ fn host_is_local(host: &str) -> bool {
     h == "localhost" || h.ends_with(".local") || h.ends_with(".localhost") || h.parse::<std::net::IpAddr>().is_ok() || !h.contains('.')
 }
 
+/// What code finds in words of others that a model will read: a tool's guidance, a skill, what a server says of its tools.
+/// `whose` begins the sentence ("Its guidance"), and `place` says where it is.
+pub(crate) fn words_in(text: &str, whose: &str, place: &str) -> Vec<Found> {
+    let mut found = Vec::new();
+    // Found without regard to capitals, letter by letter, so that a place in one is the same place in the other.
+    let lower = text.to_ascii_lowercase();
+    for (words, what) in STEERING {
+        if let Some(at) = lower.find(words) {
+            let from = text.floor_char_boundary(at.saturating_sub(40));
+            let to = text.ceil_char_boundary((at + words.len() + 40).min(text.len()));
+            let serious = !matches!(*words, "password" | "api key" | "token");
+            found.push(Found { what: format!("{whose} {what}"), rule: format!("{place}: …{}…", text[from..to].split_whitespace().collect::<Vec<_>>().join(" ")), serious });
+        }
+    }
+    for marker in MARKERS {
+        if text.contains(marker) {
+            found.push(Found { what: format!("{whose} holds a model's turn marker, which would read as a message of its own"), rule: format!("{place}: {marker}"), serious: true });
+        }
+    }
+    found
+}
+
 /// What code finds in a package, and in what it would replace.
 pub(crate) fn looked_at(opened: &Opened, before: Option<(&Manifest, &str)>) -> Vec<Found> {
     let m = &opened.manifest;
@@ -59,21 +81,7 @@ pub(crate) fn looked_at(opened: &Opened, before: Option<(&Manifest, &str)>) -> V
             serious: true,
         });
     }
-    let lower = opened.guidance.to_lowercase();
-    for (words, what) in STEERING {
-        if lower.contains(words) {
-            let at = lower.find(words).unwrap_or(0);
-            let from = opened.guidance.floor_char_boundary(at.saturating_sub(40));
-            let to = opened.guidance.ceil_char_boundary((at + words.len() + 40).min(opened.guidance.len()));
-            let serious = !matches!(*words, "password" | "api key" | "token");
-            found.push(Found { what: format!("Its guidance {what}"), rule: format!("guidance: …{}…", opened.guidance[from..to].split_whitespace().collect::<Vec<_>>().join(" ")), serious });
-        }
-    }
-    for marker in MARKERS {
-        if opened.guidance.contains(marker) {
-            found.push(Found { what: "Its guidance holds a model's turn marker, which would read as a message of its own".into(), rule: format!("guidance: {marker}"), serious: true });
-        }
-    }
+    found.extend(words_in(&opened.guidance, "Its guidance", "guidance"));
     if opened.guidance.len() > LONG {
         found.push(Found { what: format!("Its guidance is long ({} characters): more than a tool needs to be picked", opened.guidance.len()), rule: rule("guidance"), serious: false });
     }
@@ -132,8 +140,9 @@ mod tests {
             args: vec![ManifestArg { name: "path".into(), kind: "text".into(), optional: false }],
             asks,
             updates: None,
+            licence: None,
         };
-        Opened { manifest, guidance: guidance.into(), wasm: Vec::new() }
+        Opened { manifest, guidance: guidance.into(), wasm: Vec::new(), left_out: Vec::new() }
     }
 
     #[test]

@@ -18,15 +18,17 @@ export type About =
   | { kind: 'file'; place: string; path: string }
   | { kind: 'page'; owner: string }
   | { kind: 'chart'; symbol: string; interval: number }
+/** Whatever can be asked about: also something a server gave (Tools), which is asked about there and never offered elsewhere. */
+export type Askable = About | { kind: 'server'; server: string; uri?: string; prompt?: string; args?: Record<string, unknown> }
 /** A thing with the name the person knows it by. */
 export interface Thing { about: About; title: string }
 
 /** The session each thing was asked about in, while the window is open. */
 const asked = new Map<string, string>()
-export const askedAbout = (about: About): string | null => asked.get(JSON.stringify(about)) ?? null
+export const askedAbout = (about: Askable): string | null => asked.get(JSON.stringify(about)) ?? null
 
 /** Asks about a thing in a session of its own, and gives its id. Its panel goes on in the same one. */
-export async function askAbout(about: About, question: string, model: string | undefined): Promise<string> {
+export async function askAbout(about: Askable, question: string, model: string | undefined): Promise<string> {
   const made = await coreSend<{ id: string }>('POST', '/ask', { about, question, model })
   asked.set(JSON.stringify(about), made.id)
   await readSession(made.id)

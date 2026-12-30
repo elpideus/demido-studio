@@ -14,7 +14,8 @@ import { useSettings } from './settings'
 import type { Audit } from '@/desktop/audit'
 
 export interface AppSummary {
-  id: string; name: string; description: string; icon: string; version: number; versions: number
+  /** `own_name`: what it calls itself, where the person gave it another name. */
+  id: string; name: string; own_name?: string | null; description: string; icon: string; version: number; versions: number
   needs: string[]; granted: string[]; in_dock: boolean; from: string; width: number | null; height: number | null; added_at: number; changed_at: number
 }
 export interface Need { need: string; said: string }
@@ -68,10 +69,21 @@ export function modelForApps(): string | undefined {
   return useLocal.getState().list?.models[0]?.id ?? firstElsewhere()
 }
 
+/** A file the person chose, read as an app's. Throws with what is wrong with it, in words that say what it is instead. */
+export async function readAppFile(file: File): Promise<unknown> {
+  if (file.size > 5_000_000) throw new Error('It is much larger than an app’s file ever is, so it is something else.')
+  const text = await file.text().catch(() => { throw new Error('It could not be read from this computer. It may have been moved or deleted.') })
+  const start = text.trimStart().slice(0, 200).toLowerCase()
+  if (!start) throw new Error('It is empty.')
+  if (start.startsWith('<')) throw new Error('It is a web page, not an app’s file. A model can make an app of a page: choose “Make an app” and give it the page’s text.')
+  if (/[\u0000\ufffd]/.test(start)) throw new Error('It is not text, as an app’s file is. If it is an archive, take the app’s file out of it first.')
+  if (!/^[[{]/.test(start)) throw new Error('It is not an app’s file. One is made in Demido with “Save as a file”, and its name ends in .demido-app.json.')
+  try { return JSON.parse(text) } catch { throw new Error('It is damaged, or only a part of it is there. Ask whoever gave it to you for it again.') }
+}
 export const checkApp = (app: unknown) => coreSend<Checked>('POST', '/apps/check', { app })
 export const reviewApp = (app: unknown, model: string) => coreSend<Audit>('POST', '/apps/review', { app, model })
 export const addApp = (app: unknown, granted: string[]) => coreSend<AppSummary>('POST', '/apps', { app, granted })
-export const changeApp = (id: string, change: { granted?: string[]; in_dock?: boolean }) => coreSend<AppSummary>('PATCH', `/apps/${encodeURIComponent(id)}`, change)
+export const changeApp = (id: string, change: { granted?: string[]; in_dock?: boolean; /** Empty: what it calls itself. */ name?: string }) => coreSend<AppSummary>('PATCH', `/apps/${encodeURIComponent(id)}`, change)
 export const removeApp = (id: string) => coreSend<AppSummary>('DELETE', `/apps/${encodeURIComponent(id)}`)
 export const versionsOf = (id: string) => coreGet<Version[]>(`/apps/${encodeURIComponent(id)}/versions`)
 export const toVersion = (id: string, n: number) => coreSend<AppSummary>('POST', `/apps/${encodeURIComponent(id)}/versions/${n}`)

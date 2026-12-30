@@ -55,7 +55,7 @@ describe('in words', () => {
 /* ───────── the screen ───────── */
 
 const TOOL = (name: string, more: object = {}) => ({ manifest: { name, version: '1.0.0', publisher: 'The Shed', publisher_key: 'k', about: `What ${name} is for.`, does: '', args: [], asks: { folder: 'none', network: [] }, updates: null, ...more }, key_id: 'AB12', installed_at: 1, guidance: '', edited: false, does: `When to use ${name}.` })
-const SERVER = { name: 'calendar', command: 'cal --local', tools: [{ name: 'list_events', description: 'Events in a range' }], added_at: 1 }
+const SERVER = { name: 'calendar', command: 'cal --local', tools: [{ name: 'list_events', description: 'Events in a range', input_schema: {}, offered_as: 'mcp_calendar_list_events' }], added_at: 1 }
 const SKILL = { name: 'weekly-review', description: 'Write the Friday review', text: 'Read what there is.', added_at: 1 }
 const LIST = { url: 'https://example.org/tools.json', key: 'RWQ', key_id: 'CD34', name: 'Garden tools', read_at: 1, problem: null, tools: [{ name: 'moon_phase', version: '1.1.0', publisher: 'The Shed', publisher_key: 'k', about: 'The moon.', asks: { folder: 'none', network: [] }, package: '', signature: '', home: null }] }
 const declared = (id: string, value: unknown, kind: object = { type: 'switch' }) => ({ def: { id, section: 'tools', label: id, desc: 'What it does.', details: null, kind, default: true, built: true }, value, changed: false })
@@ -68,8 +68,8 @@ async function show(path = '/tools', settings = [declared('tools.use', true), de
   render(<TooltipProvider><MemoryRouter initialEntries={[path]}><Routes><Route path="/tools/*" element={<feature.Page />} /></Routes></MemoryRouter></TooltipProvider>)
   await settle(20)
 }
-const has = (all: { installed?: unknown; servers?: unknown; skills?: unknown; lists?: unknown } = {}) => {
-  for (const [path, name, usual] of [['installed', 'installed', [TOOL('moon_phase'), TOOL('frost_dates', { asks: { folder: 'none', network: ['api.example.org'] } })]], ['mcp', 'servers', [SERVER]], ['skills', 'skills', [SKILL]], ['lists', 'lists', [LIST]]] as const) core.reply('GET', new RegExp(`^/tools/${path}$`), () => all[name] ?? usual)
+const has = (all: { installed?: unknown; servers?: unknown; skills?: unknown; lists?: unknown; off?: unknown } = {}) => {
+  for (const [path, name, usual] of [['off', 'off', { everywhere: [], session: [] }], ['installed', 'installed', [TOOL('moon_phase'), TOOL('frost_dates', { asks: { folder: 'none', network: ['api.example.org'] } })]], ['mcp', 'servers', [SERVER]], ['skills', 'skills', [SKILL]], ['lists', 'lists', [LIST]]] as const) core.reply('GET', new RegExp(`^/tools/${path}$`), () => all[name] ?? usual)
 }
 const rows = (where = '.scr__mid') => [...document.querySelectorAll<HTMLElement>(`${where} .d-row`)].map((r) => r.dataset.item)
 const press = async (el: HTMLElement) => { act(() => { fireEvent.click(el) }); await settle(20) }
@@ -81,7 +81,7 @@ describe('the Tools screen', () => {
     has(); await show()
     expect([...document.querySelectorAll<HTMLElement>('.scr__side .d-place')].map((p) => p.dataset.item)).toEqual(['Built in', 'Installed', 'Servers', 'Skills', 'To install'])
     await place('Servers')
-    expect(rows()).toEqual(['Calendar'])
+    expect(rows()).toEqual(['Find a server', 'Calendar'])
     expect(page().getByText('List events')).toBeTruthy()
     expect(page().getByText('Asks you')).toBeTruthy()
     await place('Skills')
@@ -135,6 +135,38 @@ describe('the Tools screen', () => {
     expect(core.all('GET', /latest$/)).toHaveLength(2)
   })
 
+  it('switches a tool, or all of a server, off without removing it, and says so', async () => {
+    let off = ['tool:list_files']
+    has({ off: null }); core.reply('GET', /^\/tools\/off$/, () => ({ everywhere: off, session: [] }))
+    core.reply('PUT', /^\/tools\/off$/, (b) => { const { what, off: now } = b as { what: string[]; off: boolean }; off = now ? [...off, ...what] : off.filter((w) => !what.includes(w)); return { everywhere: off, session: [] } })
+    await show('/tools/built-in/files')
+    const of = (label: string) => page().getByRole('switch', { name: `Models may use: ${label}` }) as HTMLInputElement
+    expect([of('See which files there are').checked, of('Read a file').checked]).toEqual([false, true])
+    expect(page().getByText('Models may use it in a session that has a folder, but for 1 of the 6 things below.')).toBeTruthy()
+    await press(of('Read a file'))
+    expect(core.last('PUT', /off$/).body).toEqual({ what: ['tool:read_file'], off: true })
+    // All of it at once, and with the whole off each thing in it is.
+    await press(page().getByRole('switch', { name: 'Models may use it' }))
+    expect(page().getByText('Off: models are not told of it.')).toBeTruthy()
+    expect(of('Write a file').disabled).toBe(true)
+    await press(page().getByRole('switch', { name: 'Models may use it' }))
+    expect(off).toEqual([])
+    await place('Servers')
+    await press(page().getByRole('switch', { name: 'Models may use it' }))
+    expect(core.last('PUT', /off$/).body).toEqual({ what: ['server:calendar'], off: true })
+    expect(rows()).toEqual(['Find a server', 'Calendar'])
+  })
+
+  it('puts a switch back when the core refuses', async () => {
+    has(); core.reply('PUT', /^\/tools\/off$/, () => new Refusal(500, 'internal', 'The disk is full.'))
+    await show('/tools/skills/weekly-review')
+    await press(page().getByRole('switch', { name: 'Models may use it' }))
+    await settle(80)
+    expect((page().getByRole('switch', { name: 'Models may use it' }) as HTMLInputElement).checked).toBe(true)
+    const { useToasts } = await import('@/data/toasts')
+    expect(useToasts.getState().toasts.map((t) => t.text)).toEqual(['That was not switched off. The disk is full.'])
+  })
+
   it('asks before a list is removed', async () => {
     has(); core.reply('DELETE', /^\/tools\/lists/, () => null)
     await show(`/tools/lists/${encodeURIComponent(LIST.url)}`)
@@ -146,13 +178,13 @@ describe('the Tools screen', () => {
   })
 
   it('keeps a skill that is given another name under that name alone', async () => {
-    has(); core.reply('POST', /^\/tools\/skills$/, () => ({ ...SKILL, name: 'friday' })); core.reply('DELETE', /^\/tools\/skills\//, () => null)
+    has(); core.reply('POST', /^\/tools\/skills$/, () => [{ ...SKILL, name: 'friday' }])
     await show('/tools/skills/weekly-review')
     await press(page().getByRole('button', { name: 'Change…' }))
     fireEvent.change(screen.getByLabelText('Its text', { selector: 'textarea' }), { target: { value: '---\nname: friday\n---\n\nRead.' } })
     await press(screen.getByRole('button', { name: 'Keep' }))
-    expect(core.last('POST', /skills$/).body).toEqual({ text: '---\nname: friday\n---\n\nRead.' })
-    expect(core.last('DELETE', /skills/).path).toBe('/tools/skills/weekly-review')
+    // The core keeps its files, and lets the old name go: one step.
+    expect(core.last('POST', /skills$/).body).toEqual({ text: '---\nname: friday\n---\n\nRead.', changes: 'weekly-review' })
   })
 
   it('shows what was found in a tool, and what it may do, before it is installed', async () => {

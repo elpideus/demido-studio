@@ -1,4 +1,5 @@
-/* Tools (index.tsx, pages.tsx, dialogs.tsx): whether models may use a thing, when they ask first, and what they are told. */
+/* Tools (index.tsx and the files beside it): whether models may use a thing, when they ask first, what they are told, and
+   trying a server's things by hand. */
 @layer demido.app {
   .tools__start { display: grid; gap: var(--d-space-12); }
   .tools__start > .app-page__lead { max-width: none; margin: 0; overflow-wrap: anywhere; }
@@ -8,6 +9,7 @@
   .tools__gate[data-may="waits"] > .d-icon { color: var(--d-color-caution-base); }
   .tools__gate > span { max-width: calc(100% - var(--d-space-32)); }
   .tools__gate > .d-button { margin-inline-start: var(--d-space-4); }
+  .tools__gate > .d-switch { margin-inline-start: auto; }
   .tools__word { color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); white-space: nowrap; }
   .tools__word[data-word="Asks you"] { color: var(--d-color-text-primary); font-weight: var(--d-font-weight-medium); }
   .tools__word:is([data-word="Sometimes asks"], [data-word="The model decides"]) { color: var(--d-color-text-secondary); }
@@ -15,12 +17,82 @@
   .tools__link:hover { color: var(--d-color-text-primary); }
   .tools__notes { display: grid; gap: var(--d-space-6); margin: 0; padding-inline-start: var(--d-space-20); list-style: disc; color: var(--d-color-text-secondary); }
   .tools__notes ::marker { color: var(--d-color-text-tertiary); }
-  .tools__ends { display: flex; align-items: center; gap: var(--d-space-8); }
+  .tools__ends { display: flex; flex-wrap: wrap; align-items: center; gap: var(--d-space-8); margin: 0; }
   .tools__told { gap: var(--d-space-12); padding: var(--d-space-16); }
   .tools__told > * { margin: 0; overflow-wrap: anywhere; }
   .tools__told > code { color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); }
-  .tools :is(.tools__told > pre, .tools__text, .tools__command) { max-height: 24rem; margin: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+  :is(.tools__told > pre, .tools__text, .tools__command).d-code { max-height: 24rem; margin: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
   .tools__none { margin: var(--d-space-8); color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); }
   .tools__small { margin: 0; color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); text-wrap: pretty; }
+  .tools__brief { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+  .tools__switched { display: flex; align-items: center; gap: var(--d-space-8); color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); }
+  .tools__things { padding: var(--d-space-4); border: var(--d-stroke-hairline) solid var(--d-color-border-subtle); border-radius: var(--d-radius-lg); background: var(--d-color-bg-surface); }
+  .tools__left { display: grid; gap: var(--d-space-8); margin: 0; padding: 0; list-style: none; }
+  .tools__left > li { display: grid; gap: var(--d-space-2); }
+  .tools__left > li > span { color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); }
+
+  /* A form made from what a server says it wants. */
+  .tools__fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--d-space-16); }
+  .tools__fields .d-field__label > small { color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); font-weight: var(--d-font-weight-regular); }
+  .tools__fields .d-field__help { overflow-wrap: anywhere; }
+  .tools__yes { display: flex; align-items: flex-start; gap: var(--d-space-12); }
+  .tools__several { margin: 0; padding: 0; border: 0; }
+  /* What belongs together stands behind a line, so that a group in a group is told apart without boxes in boxes. */
+  .tools__group { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--d-space-12); min-width: 0; margin: 0; padding: 0 0 0 var(--d-space-16); border: 0; border-inline-start: 1px solid var(--d-color-border-default); }
+  .tools__group > legend { float: inline-start; width: 100%; padding: 0; }
+  .tools__ticks { display: flex; flex-wrap: wrap; gap: var(--d-space-6) var(--d-space-16); }
+  .tools__ticks > label { display: flex; align-items: center; gap: var(--d-space-8); }
+  .tools__try { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--d-space-16); padding: var(--d-space-16); }
+  .tools__try > p, .tools__question > p { margin: 0; }
+  .tools__question { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--d-space-12); }
+  .tools__run { display: flex; flex-wrap: wrap; align-items: center; gap: var(--d-space-8) var(--d-space-12); }
+  .tools__far { display: flex; align-items: center; gap: var(--d-space-8); min-width: 0; margin: 0; color: var(--d-color-text-secondary); font-size: var(--d-type-caption-size); overflow-wrap: anywhere; }
+  .tools__came { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--d-space-12); }
+  .tools__came[data-failed] .tools__text { border-color: var(--d-color-caution-base); }
+  .tools__said { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--d-space-4); }
+  .tools__picture { display: grid; justify-items: start; gap: var(--d-space-8); margin: 0; }
+  .tools__picture > img { max-width: 100%; max-height: 24rem; border-radius: var(--d-radius-md); }
+  .tools__file { display: flex; flex-wrap: wrap; align-items: center; gap: var(--d-space-8); margin: 0; }
+  .tools__file > span { display: grid; flex: 1; min-width: 8rem; overflow-wrap: anywhere; }
+  .tools__file small { color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); }
+
+  /* What a server changed; a skill before it is taken in. */
+  .tools__change { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--d-space-8); padding-block: var(--d-space-12); overflow-wrap: anywhere; }
+  .tools__change + .tools__change { border-top: var(--d-stroke-hairline) solid var(--d-color-border-subtle); }
+  .tools__change > * { margin: 0; }
+  .tools__change > h3 { display: flex; align-items: center; gap: var(--d-space-8); font-size: var(--d-type-body-size); font-weight: var(--d-font-weight-medium); }
+  .tools__change > dl { display: grid; gap: var(--d-space-8); }
+  .tools__change > dl > div { display: grid; grid-template-columns: 4rem minmax(0, 1fr); gap: var(--d-space-8); }
+  .tools__change dt { color: var(--d-color-text-tertiary); }
+  .tools__change dd { margin: 0; white-space: pre-wrap; }
+  .tools__head { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto; align-items: end; gap: var(--d-space-8); }
+
+  /* Finding a server. */
+  /* One way back at a time: from one of a server's things to the server, and from there to the list. */
+  .scr__back:has(~ .tools__back) { display: none; }
+  /* A folder is no use when its end is cut off. */
+  .tools__path { display: inline-block; white-space: normal; overflow-wrap: anywhere; text-align: end; }
+  .tools__back { margin-inline-start: calc(-1 * var(--d-space-10)); }
+  .tools__search { display: flex; gap: var(--d-space-8); }
+  .tools__search > input::-webkit-search-cancel-button { display: none; }
+  .tools__found { display: grid; margin: 0; padding: 0; list-style: none; }
+  .tools__hit { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: var(--d-space-8) var(--d-space-12); padding-block: var(--d-space-12); border-top: var(--d-stroke-hairline) solid var(--d-color-border-subtle); }
+  .tools__hit:first-child { border-top: 0; }
+  .tools__hit-what { display: flex; align-items: flex-start; gap: var(--d-space-8); min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: start; cursor: pointer; }
+  .tools__hit-what > .d-icon { flex: none; margin-top: var(--d-space-2); color: var(--d-color-text-tertiary); transition: transform var(--d-duration-fast) var(--d-ease-standard); }
+  .tools__hit-what[aria-expanded="true"] > .d-icon { transform: rotate(90deg); }
+  .tools__hit-what > span { display: grid; gap: var(--d-space-2); min-width: 0; overflow-wrap: anywhere; }
+  .tools__hit-what small { color: var(--d-color-text-tertiary); font-size: var(--d-type-caption-size); }
+  .tools__hit-what > span > span { color: var(--d-color-text-secondary); }
+  .tools__hit-what > span > span:not([data-whole]) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
+  .tools__hit-more { display: grid; grid-column: 1 / -1; gap: var(--d-space-8); padding-inline-start: var(--d-space-24); color: var(--d-color-text-secondary); overflow-wrap: anywhere; }
+  .tools__hit-more > p { display: flex; flex-wrap: wrap; align-items: center; gap: var(--d-space-8); margin: 0; }
+
+  /* All of a session's tools. */
+  /* Reached with the keyboard, a switch is not left under the buttons that stay at the foot of the dialog. */
+  .tools__choose .d-switch { scroll-margin-block: calc(4 * var(--d-space-20)); }
+  .tools__choose { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--d-space-20); }
+  .tools__choose > section { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--d-space-8); }
+  .tools__choose h3 { margin: 0; font-size: var(--d-type-body-size); font-weight: var(--d-font-weight-medium); }
   .tools .scr__mid .d-signal { margin: 0 var(--d-space-8) var(--d-space-8) 0; }
 }

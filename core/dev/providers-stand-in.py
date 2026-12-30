@@ -85,6 +85,16 @@ p { margin: 0; color: var(--d-color-text-secondary); font-size: 13px; }
 </script></body></html>"""
 
 
+def since(body, words):
+    """The last message of the person's that has these words (as `re.search` finds them), and what tools gave after it."""
+    texts = [(m.get("role"), m["content"] if isinstance(m.get("content"), str) else json.dumps(m.get("content"), ensure_ascii=False)) for m in body.get("messages", [])]
+    for i in range(len(texts) - 1, -1, -1):
+        found = texts[i][0] == "user" and "<result>" not in texts[i][1] and re.search(words, texts[i][1])
+        if found:
+            return found, [t for role, t in texts[i + 1:] if role == "user" and "<result>" in t]
+    return None, []
+
+
 def window_step(body):
     """The next step of a change to the window the person asked for with "Change this", or None."""
     msgs = body.get("messages", [])
@@ -92,11 +102,20 @@ def window_step(body):
     if not isinstance(person, str) or not person:
         return None
     whole = json.dumps(msgs)
-    if "Changed src/" in whole or whole.count("does not compile") >= 2 or "is not in src/" in whole:
+    if "Changed src/" in whole or "is ready (change " in whole or whole.count("does not compile") >= 2 or "is not in src/" in whole:
         return None
-    words = person.strip().splitlines()[0].strip()
+    # The person's own words, before what the window says of it: a decision has the list of the tools before them.
+    words = next(iter(re.findall(r"([^\n]+)\n\n\(I (?:pointed at|asked for) this", person)), person.strip().splitlines()[0]).strip()
     at = re.search(r"It is written at (src/[^ ,:]+):(\d+)", person)
     part = re.search(r"window: [^,“]+, “([^”]+)”", person)
+    # "Make it again" (the window of changes): no part was pointed at, so the words between the first quotes are looked for.
+    quoted = re.findall("“([^”]+)”", words)
+    if not at and "Make it again on the window as it is now" in person and len(quoted) == 2:
+        given = "\n".join(str(m.get("content")) for m in msgs if m.get("role") == "user" and "<result>" in str(m.get("content")))
+        at = re.search(r"^(src/[^ ,:]+):(\d+): .*" + re.escape(quoted[0]), given, re.M)
+        if not at:
+            return None if "find_in_window" in json.dumps([m for m in msgs if m.get("role") == "assistant"]) else {"tool": "find_in_window", "args": {"words": quoted[0]}}
+        part = re.match("(.*)", quoted[0])
     if not at:
         return None
     path, line = at.group(1), int(at.group(2))
@@ -149,6 +168,17 @@ def reply_for(body):
         said = json.dumps(body.get("messages", []))
         if "make me an app" in said.lower() and "Made the app" not in said:
             return json.dumps({"tool": "make_app", "args": {"name": "Counter", "icon": "target", "asks": ["storage", "notify"], "description": "Counts, and keeps the count."}})
+        # "my app “<name>”" with "change it" (the Apps window's own words): read, then changed, once.
+        person, used = since(body, r"my app “([^”]+)” in Demido: read it, then change it")
+        if person and len(used) < 2:
+            return json.dumps({"tool": "change_app" if used else "read_app", "args": {"app": person.group(1)}})
+        # "use the tool <name> with <JSON>": any tool at all, once for each time it is said; so a trial can have a model use
+        # an MCP server's tool or a skill.
+        person, used = since(body, r"use the tool [a-z0-9_]+")
+        uses = re.findall(r"use the tool ([a-z0-9_]+)(?: with (\{.*?\})(?=[\s.,;]|$))?", person.string) if person else []
+        if len(used) < len(uses):
+            name, args = uses[len(used)]
+            return json.dumps({"tool": name, "args": json.loads(args or "{}")})
         # "install this theme" in the person's message: install_theme from the message, once ("without an audit": not
         # looked at by a model).
         said = json.dumps(body.get("messages", []))
@@ -198,7 +228,8 @@ def reply_for(body):
             return json.dumps({"tool": "search_web", "args": {"query": words}})
         return '{"tool": "none", "args": {}}'
     if "Write the app's whole page now" in last:
-        return COUNTER_PAGE
+        # Changed: the same page with larger numbers, so that a trial sees which version it looks at.
+        return COUNTER_PAGE.replace("font-size: 56px", "font-size: 120px") if since(body, "read it, then change it")[0] else COUNTER_PAGE
     return f"(Stand-in) You asked: “{asked_about(body)}”. This answer comes from core/dev/providers-stand-in.py, not from a real model."
 
 

@@ -2,6 +2,7 @@
 # A throw-away Demido full of made-up content, on stand-ins only (README.md).
 # Usage: core/dev/demo/up.sh <demido program> <ui dist folder> <port> [empty|some|full|awkward]
 # The stand-ins take <port>+1000 (providers), +1001 (the outside), +1002 (Discord); Ctrl+C stops everything.
+# DEMIDO_DEMO_BASE is another first port of the three, for when a second one runs a port or two beside this.
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 die() { echo "up.sh: $*" >&2; exit 1; }
@@ -31,7 +32,8 @@ case "$OWNER/" in "$W"/*) die "$W holds your own Demido's data" ;; esac
 if [ -z "$MINE" ] && [ -d "$W" ] && [ -n "$(ls -A -- "$W")" ] && [ ! -f "$W/.demido-demo" ]; then die "$W is not empty and was not made by up.sh"; fi
 
 # ---- the ports must be free: a second server would be seeded, or yours would answer
-BASE=$((PORT + 1000))
+BASE="${DEMIDO_DEMO_BASE:-$((PORT + 1000))}"
+[[ "$BASE" =~ ^[1-9][0-9]{3,4}$ ]] && [ "$BASE" -ge 1024 ] && [ "$BASE" -le 65000 ] || die "DEMIDO_DEMO_BASE: a port from 1024 to 65000, not $BASE"
 for p in "$PORT" "$BASE" $((BASE + 1)) $((BASE + 2)); do
   if (exec 3<>"/dev/tcp/127.0.0.1/$p") 2>/dev/null; then die "port $p is taken"; fi
 done
