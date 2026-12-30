@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD polkit Policy Configuration 1.0//EN" "http://www.freedesktop.org/software/polkit/policyconfig-1.dtd">
+<!-- What the system says when Demido Studio asks for an administrator's password: only to install its own update, and every
+     time (DECISIONS F54). It is for `/usr/bin/demido install-update` and for nothing else that program does. -->
+<policyconfig>
+  <vendor>Demido Studio</vendor>
+  <vendor_url>https://github.com/elpideus/demido-studio</vendor_url>
+  <icon_name>demido-desktop</icon_name>
+  <action id="studio.demido.desktop.install-update">
+    <description>Install an update of Demido Studio</description>
+    <message>Demido Studio wants to install its update. It was checked against the project's key.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/demido</annotate>
+    <annotate key="org.freedesktop.policykit.exec.argv1">install-update</annotate>
+  </action>
+</policyconfig>

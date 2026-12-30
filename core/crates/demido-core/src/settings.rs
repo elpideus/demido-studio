@@ -976,7 +976,7 @@ pub fn registry() -> (Vec<Section>, Vec<Def>) {
             "Install updates by itself",
             "Installs a new version once no session is being answered.",
             Some(
-                "Default off: Demido tells you a version is offered and waits. On: the desktop app, or a server running from a release's folder, installs it by itself once no session is being answered, and starts again. Either way it is checked against the project's key first, and a running session is never interrupted. A build from the source is updated with git.",
+                "Default off: Demido tells you a version is offered and waits. On: the desktop app, or a server running from a release's folder, installs it by itself once no session is being answered, and starts again. Either way it is checked against the project's key first, and a running session is never interrupted. The desktop app installed as a .deb or .rpm needs an administrator's password for each update, so there it still offers it and waits. A build from the source is updated with git.",
             ),
             Kind::Switch,
             json!(false),

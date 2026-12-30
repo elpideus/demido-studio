@@ -1,7 +1,7 @@
 /* minisign's keys and signatures (https://jedisct1.github.io/minisign/), as far as the release needs them: checking what
    Tauri's signer wrote, as the updaters check it, and making a key of a moment's own for a trial. Node has the two
    algorithms, Ed25519 and BLAKE2b, itself. The project's own signatures are made by Tauri's signer, never here. */
-import { createHash, createPublicKey, generateKeyPairSync, randomBytes, sign, verify } from 'node:crypto'
+import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign, verify } from 'node:crypto'
 
 const digest = (bytes) => createHash('blake2b512').update(bytes).digest()
 
@@ -27,11 +27,13 @@ export function check(bytes, text, half) {
   return comment
 }
 
-/** A key that is gone when the program ends: its public half (`RW…`), and how it signs. */
-export function newKey() {
-  const { publicKey: open, privateKey } = generateKeyPairSync('ed25519')
-  const number = randomBytes(8)
+/** A key for a trial: its public half (`RW…`), how it signs, and `kept`, from which it is had again. */
+export function newKey(kept) {
+  const privateKey = kept ? createPrivateKey({ key: kept.jwk, format: 'jwk' }) : generateKeyPairSync('ed25519').privateKey
+  const open = createPublicKey(privateKey)
+  const number = kept ? Buffer.from(kept.number, 'hex') : randomBytes(8)
   return {
+    kept: { jwk: privateKey.export({ format: 'jwk' }), number: number.toString('hex') },
     public: Buffer.concat([Buffer.from('Ed'), number, Buffer.from(open.export({ format: 'jwk' }).x, 'base64url')]).toString('base64'),
     sign(bytes, comment) {
       const signature = sign(null, digest(bytes), privateKey)

@@ -28,6 +28,12 @@
           "bubblewrap",
           "ca-certificates"
         ],
+        "recommends": [
+          "pkexec"
+        ],
+        "files": {
+          "/usr/share/polkit-1/actions/studio.demido.desktop.policy": "installer/studio.demido.desktop.policy"
+        },
         "postInstallScript": "installer/postinst",
         "preRemoveScript": "installer/prerm"
       },
@@ -35,7 +41,14 @@
         "depends": [
           "bubblewrap",
           "ca-certificates"
-        ]
+        ],
+        "recommends": [
+          "polkit"
+        ],
+        "files": {
+          "/usr/share/polkit-1/actions/studio.demido.desktop.policy": "installer/studio.demido.desktop.policy"
+        },
+        "postRemoveScript": "installer/rpm-postun"
       }
     },
     "windows": {

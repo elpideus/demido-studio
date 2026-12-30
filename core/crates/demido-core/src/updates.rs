@@ -32,6 +32,8 @@ use crate::settings::Settings;
 use crate::{Error, Result, VERSION, refused};
 
 pub mod change;
+#[cfg(target_os = "linux")]
+pub mod package;
 pub mod watch;
 
 use change::{AtStart, Last, Place, STAGED};
@@ -109,6 +111,21 @@ pub fn newer(a: &str, b: &str) -> bool {
             ap.len() > bp.len()
         }
     }
+}
+
+/// Whether a package was signed with `key`, for this version ([`Updates::signed`]).
+fn signed(key: Option<&str>, package: &[u8], signature: &str, version: &str) -> Result<()> {
+    use base64::Engine as _;
+    let b64 = |s: &str| base64::engine::general_purpose::STANDARD.decode(s.trim()).ok().and_then(|b| String::from_utf8(b).ok());
+    let key = key.ok_or_else(|| Error::Invalid("This build holds no release key.".into()))?;
+    let key = b64(key).and_then(|k| minisign_verify::PublicKey::decode(&k).ok()).ok_or_else(|| Error::Invalid("The release key this build holds cannot be read.".into()))?;
+    let sig = b64(signature).and_then(|s| minisign_verify::Signature::decode(&s).ok()).ok_or_else(|| Error::Invalid("The package's signature cannot be read.".into()))?;
+    key.verify(package, &sig, true).map_err(|_| Error::Invalid("The package's signature does not match: it was not signed with the project's key, or it was changed after.".into()))?;
+    let signed_for = sig.trusted_comment().split('\t').find_map(|p| p.strip_prefix("version:")).map(str::trim).unwrap_or_default();
+    if signed_for != version {
+        return Err(Error::Invalid(format!("The package was signed for version {} but announced as {version}.", if signed_for.is_empty() { "(none)" } else { signed_for })));
+    }
+    Ok(())
 }
 
 /// A newer version, as its release announces it.
@@ -850,17 +867,7 @@ impl Updates {
     /// Whether a package was signed with the project's key, for the version announced: as Tauri's updater checks
     /// the desktop app's (`requireSignedVersion`), its signature given in base64, its version in the trusted comment.
     pub(crate) fn signed(&self, package: &[u8], signature: &str, version: &str) -> Result<()> {
-        use base64::Engine as _;
-        let b64 = |s: &str| base64::engine::general_purpose::STANDARD.decode(s.trim()).ok().and_then(|b| String::from_utf8(b).ok());
-        let key = self.key.as_deref().ok_or_else(|| Error::Invalid("This build holds no release key.".into()))?;
-        let key = b64(key).and_then(|k| minisign_verify::PublicKey::decode(&k).ok()).ok_or_else(|| Error::Invalid("The release key this build holds cannot be read.".into()))?;
-        let sig = b64(signature).and_then(|s| minisign_verify::Signature::decode(&s).ok()).ok_or_else(|| Error::Invalid("The package's signature cannot be read.".into()))?;
-        key.verify(package, &sig, true).map_err(|_| Error::Invalid("The package's signature does not match: it was not signed with the project's key, or it was changed after.".into()))?;
-        let signed_for = sig.trusted_comment().split('\t').find_map(|p| p.strip_prefix("version:")).map(str::trim).unwrap_or_default();
-        if signed_for != version {
-            return Err(Error::Invalid(format!("The package was signed for version {} but announced as {version}.", if signed_for.is_empty() { "(none)" } else { signed_for })));
-        }
-        Ok(())
+        signed(self.key.as_deref(), package, signature, version)
     }
 
     /// How this server should start again, as it was started.

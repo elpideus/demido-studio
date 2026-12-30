@@ -26,6 +26,9 @@
    - window: it is there and signed in to the core, which only a webview that shows pages can do.
    - closed: the window's program ends; the core goes on, from a program that is still there, and its page still loads.
    - stop: `demido stop` stops it.
+   - update: with `--updates <folder>` (a rehearsal's, scripts/update-trial.mjs), the app is offered a newer version and puts it
+     in its own place: every file is the new one, and the app and a core run again. A .deb or .rpm is given to the installed
+     Demido by an administrator, as the app does it once the password was given (DECISIONS F54).
    - setup again: on Windows, the setup run over a server that runs replaces its program.
    - take off: all of it goes, on Windows while the server runs. Settings and caches of the person's are only listed.
 
@@ -33,12 +36,13 @@
    Demido's own data goes to a folder made for each try (`DEMIDO_HOME`). */
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve, sep } from 'node:path'
-import { downloads, readGiven, whenStarted } from './release-files.mjs'
+import { downloads, installerName, readGiven, whenStarted } from './release-files.mjs'
 import { useBrowser } from './try-browser.mjs'
 import { useTool } from './try-tool.mjs'
+import { NEXT, announce } from './update-trial.mjs'
 
 const SYSTEM = process.platform
 const EXE = SYSTEM === 'win32' ? '.exe' : ''
@@ -92,13 +96,14 @@ export function parts(files) {
 
 /** A Linux package. Before anything else is added to the machine, every library its programs need must be there: what
     the package asks for has to be enough on a computer that has nothing else. */
-function linuxPackage(file, bare, { name, install, only, list, remove, tools }) {
+function linuxPackage(file, bare, { name, install, only, list, shows, remove, tools }) {
   asRoot(...install(file, ...(bare ? [only] : [])))
   const found = parts(run(...list(name)).out.split('\n').filter(isFile))
   const lacks = [found.app, found.core].flatMap((p) => run('ldd', [p], { ok: true }).said.split('\n').filter((l) => l.includes('not found')).map((l) => `${p}: ${l.trim()}`))
   asRoot(...tools)
   return {
     ...found,
+    version: () => run(...shows(name)).out,
     faults: lacks.map((l) => `a library is missing after the install: ${l}`),
     remove: ({ see }) => {
       asRoot(...remove(name))
@@ -119,6 +124,7 @@ const KINDS = {
       install: (f, ...how) => apt('install', '-y', '-qq', ...how, f),
       only: '--no-install-recommends',
       list: (n) => ['dpkg', ['-L', n]],
+      shows: (n) => ['dpkg-query', ['-W', '-f', '${Version}', n]],
       remove: (n) => apt('remove', '-y', '-qq', n),
       tools: SCREEN.apt,
     }),
@@ -128,6 +134,7 @@ const KINDS = {
       install: (f, ...how) => ['dnf', ['install', '-y', '-q', ...how, f]],
       only: '--setopt=install_weak_deps=False',
       list: (n) => ['rpm', ['-ql', n]],
+      shows: (n) => ['rpm', ['-q', '--qf', '%{VERSION}', n]],
       remove: (n) => ['dnf', ['remove', '-y', '-q', n]],
       tools: SCREEN.dnf,
     }),
@@ -240,6 +247,67 @@ async function takeOffWindows({ see, env, home }, folder, core) {
   see(!still.length, 'no program of it runs', `still running after it was taken off: ${still.map((p) => `${p.name} (${p.pid})`).join(', ')}`)
 }
 
+// ───────── an update ─────────
+
+/** What tells the installed files from those an update puts there, though both are the same: something is added to the old
+    ones that changes nothing in them. `gone()` says whether it went with them. */
+function marked(got) {
+  if (got.bundle) {
+    // A file that lies in the app and is not of it: nothing in the programs' own seals is touched.
+    const mark = join(got.bundle, 'Contents', 'Resources', 'marked by try-download')
+    writeFileSync(mark, '')
+    return { gone: () => existsSync(got.bundle) && !existsSync(mark), what: 'the app' }
+  }
+  const files = [got.app, got.core].filter(Boolean).map((file) => ({ file, whole: sum(file) }))
+  for (const { file } of files) appendFileSync(file, 'marked by try-download')
+  return { gone: () => files.every(({ file, whole }) => isFile(file) && sum(file) === whole), what: files.map(({ file }) => file).join(' and ') }
+}
+
+/** The app finds a newer version, installs it by itself, and is there again. */
+async function updateItself({ see, env, home }, got, { file, signature, platform, kind }, said) {
+  const command = got.core ?? got.sample
+  run(command, ['settings', 'set', 'updates.auto', 'true'], { env })
+  const mark = marked(got)
+  const from = await announce({ file, signature, platform, kind })
+  const more = { DEMIDO_DESKTOP_UPDATES_AT: from.at, DEMIDO_DESKTOP_UPDATE_AFTER: '5' }
+  const [program, words] = got.bundle ? ['open', ['-n', ...Object.entries({ DEMIDO_HOME: home, ...more }).flatMap(([k, v]) => ['--env', `${k}=${v}`]), got.bundle]] : [got.app, []]
+  const log = openSync(said, 'a')
+  rmSync(join(home, 'running.json'), { force: true })
+  try {
+    spawn(program, words, { env: { ...env, ...more }, cwd: home, stdio: ['ignore', log, log], detached: true }).on('error', () => {}).unref()
+    const first = await until(120, async () => (await health(note(home)?.address ?? '')) && running().find((p) => p.name === 'demido-desktop'))
+    if (!first) throw new Error('the app did not open again to be updated')
+    const last = () => readFileSync(said, 'utf8').trim().split('\n').slice(-12).join('\n')
+    if (!(await until(120, () => from.fetched() > 0))) throw new Error(`it did not fetch the update (it asked ${from.asked()} times). It said:\n${last()}`)
+    const placed = await until(240, () => mark.gone())
+    see(placed, `${mark.what}: replaced with the new`, `${mark.what}: still the old, four minutes after the update was fetched. It said:\n${last()}`)
+    if (!placed) return
+    const again = await until(120, () => running().find((p) => p.name === 'demido-desktop' && p.pid !== first.pid))
+    see(again && !running().some((p) => p.pid === first.pid), 'the app that ran ended, and the new one was started', 'the new app was not started, or the old one still runs')
+    // Windows' setup starts the app as the desktop would, without what this try gave it: it is in its usual folder then.
+    const usual = SYSTEM === 'win32' ? join(process.env.LOCALAPPDATA, 'demido', 'data') : home
+    const its = await until(120, async () => [home, usual].map((h) => ({ h, core: note(h) })).find(({ core }) => core && running().some((p) => p.pid === core.pid)))
+    see(its && (await until(60, () => health(its.core.address))), 'a core of the new version answers', 'no core answers after the update')
+    if (its) run(command, ['stop'], { env: { ...env, DEMIDO_HOME: its.h }, ok: true, minutes: 2 })
+  } finally {
+    from.end()
+  }
+}
+
+/** What the app does with a package of the system's, once the person gave an administrator's password. */
+async function updatePackage({ see }, got, { file, signature, kind }) {
+  const give = (program, words) => {
+    const bytes = readFileSync(file)
+    const line = JSON.stringify({ version: NEXT, signature: readFileSync(signature, 'utf8').trim(), kind, bytes: bytes.length })
+    const done = spawnSync(program, words, { input: Buffer.concat([Buffer.from(`${line}\n`), bytes, Buffer.from('go\n')]), timeout: 10 * 60_000, maxBuffer: 64 * 1024 * 1024 })
+    return { ok: done.status === 0, said: `${done.stdout ?? ''}${done.stderr ?? ''}${done.error?.message ?? ''}`.trim() }
+  }
+  const alone = give(got.core, ['install-update'])
+  see(!alone.ok && alone.said.includes('administrator'), 'nobody but an administrator can do it', `it was done, or refused for something else, without an administrator: ${alone.said}`)
+  const done = give('sudo', [got.core, 'install-update'])
+  see(done.ok && got.version().startsWith(NEXT), `the package installed is ${got.version()}`, `it is still ${got.version()}: ${done.said}`)
+}
+
 // ───────── a screen, and what is on it ─────────
 
 /** On Linux: a screen nobody sees, and the bus that a desktop's programs talk over. */
@@ -348,7 +416,7 @@ function traces() {
 
 // ───────── one file, from the install to what is left ─────────
 
-export async function tryOne({ file, kind, version, pictures, sandbox, browser, bare }) {
+export async function tryOne({ file, kind, version, platform, updates, pictures, sandbox, browser, bare }) {
   const folder = realpathSync(mkdtempSync(join(tmpdir(), 'demido-try-')))
   const home = join(folder, 'home')
   mkdirSync(home)
@@ -506,6 +574,19 @@ export async function tryOne({ file, kind, version, pictures, sandbox, browser, 
   endAll('stop')
   await wait(1000)
   const tools = { see, env, home }
+  // The .dmg is opened by hand; the app in it is replaced with the archive beside it.
+  const newer = kind === 'deb' || kind === 'rpm' ? NEXT : version
+  const as = kind === 'dmg' ? 'app.tar.gz' : kind
+  const next = updates && kind !== 'archive' ? { name: installerName(newer, platform, as), platform, kind: as } : null
+  if (core && next) {
+    await during('update', async () => {
+      const update = { ...next, file: join(newer === NEXT ? updates : dirname(file), next.name), signature: join(updates, `${next.name}.sig`) }
+      if (newer === NEXT) await updatePackage(tools, got, update)
+      else await updateItself(tools, got, update, join(folder, 'said.txt'))
+    })
+    running().forEach((p) => end(p.pid, 'SIGKILL'))
+    await wait(1000)
+  }
   if (core && got.again) await during('setup again', () => got.again(tools))
   if (got) {
     await during('take off', async () => {
@@ -518,6 +599,9 @@ export async function tryOne({ file, kind, version, pictures, sandbox, browser, 
   shown.end()
   const behind = traces().filter((t) => !before.has(t))
   notes.push(`left behind: ${behind.join(', ') || 'nothing, beside its folder of data'}`)
+  // A person's own folders keep what the person made; the system's keep nothing of a program that was taken off.
+  const system = behind.filter((t) => /^\/(usr|etc|opt|Applications)\//.test(t))
+  if (got && system.length) faults.push(`take off: still in the system's folders: ${system.join(', ')}`)
   await wait(1000)
   try {
     rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 })
@@ -528,7 +612,7 @@ export async function tryOne({ file, kind, version, pictures, sandbox, browser, 
 }
 
 async function main(words) {
-  const { in: dir, version, platform, only, pictures, sandbox, browser, bare, 'throw-away-machine': thrownAway } = readGiven(words)
+  const { in: dir, version, platform, only, updates, pictures, sandbox, browser, bare, 'throw-away-machine': thrownAway } = readGiven(words)
   if (thrownAway !== true) throw new Error('this installs and removes programs, and ends every Demido that runs. It is for a machine that is thrown away afterwards; say so with --throw-away-machine')
   if (typeof dir !== 'string' || typeof version !== 'string' || typeof platform !== 'string') throw new Error('--in, --version and --platform are needed')
   const kinds = typeof only === 'string' ? only.split(',') : null
@@ -539,7 +623,7 @@ async function main(words) {
   for (const { name, kind } of files) {
     console.log(`\n── ${name}`)
     const file = resolve(dir, name)
-    const { faults, notes } = existsSync(file) ? await tryOne({ file, kind, version, sandbox, browser: browser === true && name === files[0].name, bare: bare === true, pictures: typeof pictures === 'string' ? resolve(pictures) : null }) : { faults: ['the file is not there'], notes: [] }
+    const { faults, notes } = existsSync(file) ? await tryOne({ file, kind, version, platform, updates: typeof updates === 'string' ? resolve(updates) : null, sandbox, browser: browser === true && name === files[0].name, bare: bare === true, pictures: typeof pictures === 'string' ? resolve(pictures) : null }) : { faults: ['the file is not there'], notes: [] }
     for (const n of notes) console.log(`   ok    ${n}`)
     for (const f of faults) console.log(`   FAULT ${f}`)
     if (faults.length) bad++

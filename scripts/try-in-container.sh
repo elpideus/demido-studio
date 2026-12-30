@@ -5,6 +5,8 @@
 #     scripts/try-in-container.sh <image> <deb or rpm> <folder of the files> <version> <platform> <folder for pictures>
 #     scripts/try-in-container.sh fedora:45 rpm release 0.1.0 linux-x64 pictures
 #
+# UPDATES=<folder>: what a rehearsal signed for the trial of an update (scripts/update-trial.mjs), tried too when it is there.
+#
 # Demido does not run as root, so it is tried as an ordinary person who may use sudo. The container is gone at the end.
 set -euo pipefail
 [ $# -eq 6 ] || { echo "try-in-container: say the image, deb or rpm, the files' folder, the version, the platform and the pictures' folder" >&2; exit 1; }
@@ -17,11 +19,13 @@ case "$kind" in
 esac
 # The person inside has another number than the one outside: they may write here all the same.
 mkdir -p "$pictures"
+updates=(); tried=""
+if [ -n "${UPDATES:-}" ] && [ -d "$UPDATES" ]; then updates=(-v "$(cd "$UPDATES" && pwd):/updates:ro"); tried="--updates /updates"; fi
 chmod 777 "$pictures"
 docker run --rm --init \
-  -v "$here/scripts:/demido/scripts:ro" -v "$here/tools:/demido/tools:ro" -v "$files:/files:ro" -v "$(cd "$pictures" && pwd):/pictures" \
+  -v "$here/scripts:/demido/scripts:ro" -v "$here/tools:/demido/tools:ro" -v "$files:/files:ro" ${updates[@]+"${updates[@]}"} -v "$(cd "$pictures" && pwd):/pictures" \
   -e GITHUB_ACTIONS="${GITHUB_ACTIONS:-}" "$image" bash -euo pipefail -c "
     $ready
     useradd --create-home person
     echo 'person ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/person
-    sudo -u person env HOME=/home/person GITHUB_ACTIONS=\"\$GITHUB_ACTIONS\" node /demido/scripts/try-download.mjs --in /files --version '$version' --platform '$platform' --only '$kind' --bare --pictures /pictures --throw-away-machine"
+    sudo -u person env HOME=/home/person GITHUB_ACTIONS=\"\$GITHUB_ACTIONS\" node /demido/scripts/try-download.mjs --in /files --version '$version' --platform '$platform' --only '$kind' --bare $tried --pictures /pictures --throw-away-machine"

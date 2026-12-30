@@ -60,6 +60,12 @@ sudo apt install ./demido-studio-desktop-*-linux-x64.deb
 sudo dnf install ./demido-studio-desktop-*-linux-x64.rpm
 ```
 
+On openSUSE:
+
+```bash
+sudo zypper install --allow-unsigned-rpm ./demido-studio-desktop-*-linux-x64.rpm
+```
+
 Both bring `bubblewrap` with them, which shuts in the programs a model runs. With the AppImage or the server, install `bubblewrap` from
 your system's packages yourself. The AppImage is one file that runs as it is:
 

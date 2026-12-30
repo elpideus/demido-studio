@@ -72,14 +72,14 @@ fn package(version: &str, said: &str) -> (String, Vec<u8>) {
 }
 
 /// A signature as Tauri's signer writes it: minisign, its trusted comment naming the version, all in base64.
-fn signature(pair: &minisign::KeyPair, bytes: &[u8], version: &str) -> String {
+pub(super) fn signature(pair: &minisign::KeyPair, bytes: &[u8], version: &str) -> String {
     use base64::Engine as _;
     let comment = format!("timestamp:1796927015\tfile:package\tversion:{version}");
     let sig = minisign::sign(Some(&pair.pk), &pair.sk, std::io::Cursor::new(bytes), Some(&comment), Some("signature from tauri secret key")).unwrap().to_string();
     base64::engine::general_purpose::STANDARD.encode(sig)
 }
 
-fn key_of(pair: &minisign::KeyPair) -> String {
+pub(super) fn key_of(pair: &minisign::KeyPair) -> String {
     use base64::Engine as _;
     base64::engine::general_purpose::STANDARD.encode(pair.pk.to_box().unwrap().to_string())
 }

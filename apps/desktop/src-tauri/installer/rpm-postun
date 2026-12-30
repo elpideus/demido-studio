@@ -1,0 +1,6 @@
+#!/bin/sh
+# After the .rpm is removed. rpm takes away the files it put there and only the folders it was told are its own, and Tauri's
+# bundler tells it of none: the empty ones would stay. `find -delete` with `-empty` takes nothing that holds something.
+if [ "$1" = 0 ] && [ -d "/usr/lib/Demido Studio" ]; then
+  find "/usr/lib/Demido Studio" -depth -type d -empty -delete || true
+fi

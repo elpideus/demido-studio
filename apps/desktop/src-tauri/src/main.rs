@@ -11,6 +11,8 @@
 
 mod joining;
 mod keys;
+#[cfg(target_os = "linux")]
+mod packaged;
 mod updates;
 
 use std::collections::HashMap;

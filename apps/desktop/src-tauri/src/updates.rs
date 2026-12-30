@@ -11,6 +11,8 @@
 //!   anything is replaced the download is checked against the public half of the project's
 //!   key, built into the app (minisign, as Tauri signs), and the version it was signed for must be the one
 //!   announced, so that an older release cannot be passed off as a newer one (`requireSignedVersion`).
+//! - **How:** Tauri's updater puts the new AppImage, Windows setup or macOS app in place. A `.deb` or `.rpm` belongs to the
+//!   system, and is installed by it with an administrator's leave (`packaged`, F54).
 //! - **A build without the key** (`DEMIDO_UPDATE_KEY` at build time, the owner's to make) cannot update itself,
 //!   and says so in the tray.
 
@@ -48,13 +50,17 @@ pub fn tray_text() -> &'static str {
     if key().is_some() { "No update offered" } else { "This build cannot update itself" }
 }
 
-/// A development build's trial settings (core/dev/updates-trial.sh). A release reads none of them.
+/// Whether an update can be tried with this build: a development build (core/dev/updates-trial.sh), and one of a rehearsal of
+/// the release (scripts/update-trial.mjs), which holds a key made for it and thrown away. Never a release.
+const TRIES: bool = cfg!(debug_assertions) || option_env!("DEMIDO_REHEARSAL").is_some();
+
+/// The settings of such a trial. A release reads none of them.
 fn trial(name: &str) -> Option<String> {
-    if cfg!(debug_assertions) { std::env::var(name).ok() } else { None }
+    if TRIES { std::env::var(name).ok() } else { None }
 }
 
 fn said(text: &str) {
-    if cfg!(debug_assertions) {
+    if TRIES {
         eprintln!("demido-desktop: {text}");
     }
 }
@@ -91,7 +97,7 @@ fn announcement(shell: &Shell) -> String {
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .filter(|a| a.starts_with("https://") || (cfg!(debug_assertions) && a.starts_with("http://127.0.0.1")))
+        .filter(|a| a.starts_with("https://") || (TRIES && a.starts_with("http://127.0.0.1")))
         .unwrap_or_else(|| AT.to_string())
 }
 
@@ -132,7 +138,7 @@ async fn offer(app: &AppHandle, shell: &Arc<Shell>, update: tauri_plugin_updater
     *lock(&shell.offered) = Some(update);
     // Installed by itself when the person said so (F23): once no session is being answered, looking every few
     // minutes for a day; otherwise offered, as before.
-    if standing(shell).is_some_and(|(auto, _)| auto) {
+    if standing(shell).is_some_and(|(auto, _)| auto) && !asks_for_a_password() {
         let (app, shell) = (app.clone(), shell.clone());
         tauri::async_runtime::spawn(async move {
             for _ in 0..(24 * 12) {
@@ -148,6 +154,16 @@ async fn offer(app: &AppHandle, shell: &Arc<Shell>, update: tauri_plugin_updater
         return;
     }
     tell(app, &format!("Demido Studio {version} can be installed"), "From the tray: Install. It is checked against the project's key before anything is replaced.");
+}
+
+/// Where it was installed as a package of the system's, an administrator gives leave for each update. Such a question that
+/// comes up by itself, while the person does something else, is not to be told from one of a program that means harm: there
+/// an update is always offered, also to those who let the others install themselves.
+fn asks_for_a_password() -> bool {
+    #[cfg(target_os = "linux")]
+    return crate::packaged::kind().is_some();
+    #[cfg(not(target_os = "linux"))]
+    false
 }
 
 fn in_the_tray(shell: &Shell, text: &str, enabled: bool) {
@@ -169,6 +185,7 @@ pub fn install(app: AppHandle, shell: Arc<Shell>) {
     tauri::async_runtime::spawn(async move {
         let version = update.version.clone();
         if let Err(why) = install_steps(&app, &shell, update).await {
+            said(&format!("version {version} was not installed: {why}"));
             tell(&app, "The update was not installed", &format!("Demido Studio {version}: {why}"));
         }
         in_the_tray(&shell, &format!("Install Demido Studio {version} and restart"), true);
@@ -185,6 +202,21 @@ async fn install_steps(app: &AppHandle, shell: &Shell, update: tauri_plugin_upda
     while !shell.hurry.load(Ordering::SeqCst) && standing(shell).is_some_and(|(_, answering)| answering) {
         in_the_tray(shell, &format!("Demido is answering. Install {version} now all the same"), true);
         tokio::time::sleep(ASK_EVERY).await;
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(kind) = crate::packaged::kind() {
+        in_the_tray(shell, "Waiting for the administrator's password…", false);
+        let (version, signature, core) = (version.clone(), update.signature.clone(), shell.core.clone());
+        // It waits as long as the person looks for the password.
+        let ended = tauri::async_runtime::spawn_blocking(move || crate::packaged::install(kind, &version, &signature, &bytes, || done(command(&core).arg("stop")))).await;
+        return match ended.map_err(|e| format!("{e}. Nothing was replaced."))? {
+            Ok(()) => app.restart(),
+            Err(e) if e.stopped => {
+                shell.joining.start();
+                Err(format!("{} Demido is started again as it was.", e.why))
+            }
+            Err(e) => Err(format!("{} Nothing was replaced.", e.why)),
+        };
     }
     in_the_tray(shell, &format!("Installing {version}…"), false);
     // A core that goes on running would have its files replaced under it, or keep them from being replaced.

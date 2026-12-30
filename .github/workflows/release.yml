@@ -112,10 +112,11 @@ jobs:
               echo "Building **$version** and publishing it as \`$tag\`."
             else
               echo "Rehearsal: building **$version**. Nothing is published; the files stay with this run for 14 days."
+              echo "Its programs hold keys made for this run and thrown away, and each is tried in putting an update in its own place."
               if [ -n "$key" ]; then
-                echo "The update key's public half (\`DEMIDO_UPDATE_KEY\`) is built in. A rehearsal does not ask for the private half: whether they belong together is seen when a release begins."
+                echo "The project's update key (\`DEMIDO_UPDATE_KEY\`) is not used in a rehearsal: whether its halves belong together is seen when a release begins."
               else
-                echo "There is no update key yet (\`DEMIDO_UPDATE_KEY\`): these programs say that they cannot update themselves. A rehearsal goes on without it; a release would stop."
+                echo "There is no update key of the project's yet (\`DEMIDO_UPDATE_KEY\`): a release would stop."
               fi
             fi
           } >> "$GITHUB_STEP_SUMMARY"
@@ -220,6 +221,14 @@ jobs:
         with:
           name: ui
           path: ui-dist
+      # What the programs of a rehearsal hold in the key's place: one made here, for the trial of an update (DECISIONS R22). Its
+      # private half stays on this machine. A release never comes by here.
+      - name: A key that is thrown away (rehearsals)
+        if: needs.plan.outputs.publish == 'false'
+        shell: bash
+        run: |
+          key=$(node scripts/update-trial.mjs key --keep "$RUNNER_TEMP/trial-key")
+          { echo "DEMIDO_UPDATE_KEY=$key"; echo "DEMIDO_REHEARSAL=1"; } >> "$GITHUB_ENV"
       - name: What the core's build would download by itself, checked (DECISIONS R19)
         shell: bash
         run: node scripts/pinned.mjs core --platform "$PLATFORM" --to "$RUNNER_TEMP/pinned-core"
@@ -285,7 +294,10 @@ jobs:
             windows-*) bundles=nsis ;;
             macos-*)   bundles=app,dmg ;;
           esac
-          printf '{"version":"%s"}' "$VERSION" > "$RUNNER_TEMP/version.json"
+          # A rehearsal's app may be offered an update from its own computer, over plain HTTP; a release's never.
+          more=""
+          [ -z "${DEMIDO_REHEARSAL:-}" ] || more=',"plugins":{"updater":{"dangerousInsecureTransportProtocol":true}}'
+          printf '{"version":"%s"%s}' "$VERSION" "$more" > "$RUNNER_TEMP/version.json"
           # Tauri is not told to make "updater artifacts": it does that only with the private key at hand. They are the same
           # installers, signed, and on macOS the app as an archive; `sign` signs them, and the archive is made here.
           (cd apps/desktop && pnpm tauri build --config src-tauri/tauri.bundle.json --config "$RUNNER_TEMP/version.json" --bundles "$bundles")
@@ -300,6 +312,26 @@ jobs:
           path: installers/demido-studio-desktop-*
           if-no-files-found: error
           retention-days: 14
+      - name: What the trial of an update needs (rehearsals)
+        if: needs.plan.outputs.publish == 'false'
+        shell: bash
+        run: |
+          made=apps/desktop/src-tauri/target/release/bundle
+          case "$PLATFORM" in
+            linux-*)
+              # The same programs, packed again as a later version.
+              printf '{"version":"99.0.0"}' > "$RUNNER_TEMP/next.json"
+              (cd apps/desktop && pnpm tauri bundle --config src-tauri/tauri.bundle.json --config "$RUNNER_TEMP/next.json" --bundles deb,rpm)
+              ;;
+          esac
+          node scripts/update-trial.mjs sign --keep "$RUNNER_TEMP/trial-key" --version "$VERSION" --platform "$PLATFORM" --in installers --packages "$made" --out update-trial
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.plan.outputs.publish == 'false'
+        with:
+          name: update-trial-${{ matrix.platform }}
+          path: update-trial
+          if-no-files-found: error
+          retention-days: 3
 
   try:
     name: Try ${{ matrix.platform }} on ${{ matrix.runner }}
@@ -328,6 +360,9 @@ jobs:
       VERSION: ${{ needs.plan.outputs.version }}
       PLATFORM: ${{ matrix.platform }}
       FIRST: ${{ matrix.first }}
+      # Only a rehearsal's programs take an update that is not the project's (DECISIONS R22).
+      UPDATES: ${{ needs.plan.outputs.publish == 'false' && 'update-trial' || '' }}
+      UPDATES_TOO: ${{ needs.plan.outputs.publish == 'false' && '--updates update-trial' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -341,14 +376,19 @@ jobs:
           pattern: demido-studio-*${{ matrix.platform }}
           merge-multiple: true
           path: release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.plan.outputs.publish == 'false'
+        with:
+          name: update-trial-${{ matrix.platform }}
+          path: update-trial
       - name: ${{ matrix.first }}
         shell: bash
-        run: node scripts/try-download.mjs --in release --version "$VERSION" --platform "$PLATFORM" --only "$FIRST" --browser --pictures pictures --throw-away-machine
+        run: node scripts/try-download.mjs --in release --version "$VERSION" --platform "$PLATFORM" --only "$FIRST" $UPDATES_TOO --browser --pictures pictures --throw-away-machine
       - name: deb, with the sandbox by the system's own rules
         if: ${{ !cancelled() && matrix.deb }}
         run: |
           sudo apt-get update -qq
-          node scripts/try-download.mjs --in release --version "$VERSION" --platform "$PLATFORM" --only deb --sandbox bubblewrap --browser --pictures pictures --throw-away-machine
+          node scripts/try-download.mjs --in release --version "$VERSION" --platform "$PLATFORM" --only deb $UPDATES_TOO --sandbox bubblewrap --browser --pictures pictures --throw-away-machine
       - name: deb, on an Ubuntu with nothing else
         if: ${{ !cancelled() && matrix.bare }}
         run: scripts/try-in-container.sh ubuntu:26.04 deb release "$VERSION" "$PLATFORM" pictures/bare

@@ -279,6 +279,11 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// The desktop app's own package, put in place of the one before (DECISIONS F54): what the app runs through the system's
+    /// question for an administrator's password. It reads the package from its standard input and checks it again.
+    #[cfg(target_os = "linux")]
+    #[command(hide = true)]
+    InstallUpdate,
     /// The changes models made to Demido's window when you asked (DECISIONS I21). `demido changes off` uses Demido's own
     /// window again, without any of them: the way back when a change broke it (Demido's own window, without changes,
     /// is also always at /demido/). `demido changes on` uses them again.
@@ -1006,6 +1011,11 @@ async fn async_main(cli: Cli) -> ExitCode {
             }
         };
     }
+    // As root too, and with nothing of Demido's folder read or made.
+    #[cfg(target_os = "linux")]
+    if let Command::InstallUpdate = cli.command {
+        return install_update();
+    }
     if matches!(cli.command, Command::SandboxSetup { .. } | Command::SandboxLaunch { .. } | Command::SandboxRunner { .. }) {
         sandbox_command(cli.command);
     }
@@ -1022,6 +1032,25 @@ async fn async_main(cli: Cli) -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("demido: {e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `demido install-update`: the desktop app's package on standard input, checked and installed by an administrator.
+#[cfg(target_os = "linux")]
+fn install_update() -> ExitCode {
+    use demido_core::updates::{KEY, package};
+    if !package::is_administrator() {
+        eprintln!("demido: Only an administrator can do this. The desktop app asks for it when it installs an update.");
+        return ExitCode::FAILURE;
+    }
+    // A development build may be given another key (core/dev/package-trial.sh). A release reads no other than its own.
+    let trial = if cfg!(debug_assertions) { std::env::var("DEMIDO_DEV_UPDATE_KEY").ok() } else { None };
+    match package::install(std::io::stdin().lock(), std::io::stdout(), trial.as_deref().or(KEY), std::process::Command::output) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("demido: {why}");
             ExitCode::FAILURE
         }
     }
@@ -1093,6 +1122,8 @@ async fn run(cli: Cli) -> Result<()> {
         Command::PdfText | Command::VoiceEngine { .. } | Command::SandboxSetup { .. } | Command::SandboxLaunch { .. } | Command::SandboxRunner { .. } => {}
         #[cfg(unix)]
         Command::ServerBridge { .. } => {}
+        #[cfg(target_os = "linux")]
+        Command::InstallUpdate => {}
         Command::Serve { listen, remote, ui_dir, if_not_running, after_update, home: _ } => {
             paths.writable()?;
             let kept = |why: String| {
