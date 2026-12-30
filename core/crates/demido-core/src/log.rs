@@ -216,7 +216,12 @@ fn looks_secret(word: &str) -> bool {
     if word.len() >= 16 && BEGIN.iter().any(|b| word.starts_with(b)) {
         return true;
     }
-    if word.len() < 20 || uuid::Uuid::try_parse(word).is_ok_and(|_| word.contains('-')) {
+    // An id as Demido makes them is no secret, alone or behind a name (`session-01a2c4a5-…`): the name is looked at.
+    let word = match word.len().checked_sub(36).map(|at| word.split_at(at)) {
+        Some((name, id)) if id.contains('-') && uuid::Uuid::try_parse(id).is_ok() => name,
+        _ => word,
+    };
+    if word.len() < 20 {
         return false;
     }
     // One long piece of letters and digits, or one that turns between small letters, large ones and digits all the time,
@@ -390,6 +395,17 @@ mod tests {
 
     /// F45: it is what people send along, so what they wrote, what their things are called, where their files are and whom
     /// they write to is not in it; what Demido says of itself is.
+    #[test]
+    fn an_id_stays_whatever_its_letters_are() {
+        for _ in 0..500 {
+            let id = uuid::Uuid::new_v4();
+            for said in [format!("session {id} ended"), format!("Files: /tmp/log-names-{id}")] {
+                assert_eq!(without_secrets(&said), said);
+            }
+            assert_eq!(without_secrets(&format!("sk-ant-api03-{id}")), HIDDEN, "a key that ends as an id does is a key");
+        }
+    }
+
     #[test]
     fn what_is_the_persons_own_is_not_written_and_what_helps_is() {
         let home = TempDir::new("log-names");
