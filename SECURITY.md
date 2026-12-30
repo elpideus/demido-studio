@@ -32,8 +32,9 @@ a model behaving well. These are promises; anything that breaks one is a securit
 
 ## What it does not withstand
 
-- **Autonomous** asks only where a yes would reach further than the session. A model at that level that obeys a page it read can send what it
-  has read to any address. It is for sessions that hold nothing you would mind losing.
+- **Autonomous** asks only where a yes would reach further than the session. It sends mail and chat messages without asking. A model at that
+  level that obeys a page or a message it read can write to someone, or send what it has read to any address. It is for sessions that hold
+  nothing you would mind losing.
 - A program that already runs as you, or a person with your unlocked computer: it can read what you can read.
 - The services you connect (a model provider, your mail, your chats) see what you send them.
 - The builds are not signed for Windows or macOS yet: see [installing](docs/INSTALL.md#why-your-system-warns-you).
