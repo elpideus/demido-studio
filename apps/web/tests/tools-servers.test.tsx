@@ -185,7 +185,18 @@ describe('a server in Tools', () => {
     expect(dialog.getByLabelText('What is in it').getAttribute('type')).toBe('password')
     type('What is in it', 'Bearer x', dialog)
     await press(dialog.getByRole('button', { name: 'Add' }))
-    expect(core.last('POST', /mcp$/).body).toEqual({ name: 'notes', address: 'https://mcp.notes.app/mcp', near: false, headers: [{ name: 'Authorization', value: 'Bearer x' }] })
+    expect(core.last('POST', /mcp$/).body).toEqual({ changes: false, name: 'notes', address: 'https://mcp.notes.app/mcp', near: false, headers: [{ name: 'Authorization', value: 'Bearer x' }] })
+  })
+
+  it('is given another key only as the one that is there, which one that is added never is', async () => {
+    core.reply('POST', /^\/tools\/mcp$/, () => SERVER)
+    await show('/tools/servers/notes')
+    await press(page().getByRole('button', { name: 'Change…' }))
+    const dialog = within(screen.getByRole('dialog'))
+    await press(dialog.getByRole('button', { name: 'It wants a key…' }))
+    type('What is in it', 'Bearer y', dialog)
+    await press(dialog.getByRole('button', { name: 'Change' }))
+    expect(core.last('POST', /mcp$/).body).toMatchObject({ changes: true, name: 'notes', headers: [{ name: 'Authorization', value: 'Bearer y' }] })
   })
 
   it('takes the settings its maker gives for another program, and leaves the key to the person', async () => {
@@ -201,7 +212,7 @@ describe('a server in Tools', () => {
     expect(dialog.getByText(/There are 2 in what you pasted/)).toBeTruthy()
     type('What is in it', 'Bearer mine', dialog)
     await press(dialog.getByRole('button', { name: 'Add' }))
-    expect(core.last('POST', /mcp$/).body).toEqual({ name: 'ticket_desk', address: 'https://desk.example.com/mcp', near: false, headers: [{ name: 'Authorization', value: 'Bearer mine' }] })
+    expect(core.last('POST', /mcp$/).body).toEqual({ changes: false, name: 'ticket_desk', address: 'https://desk.example.com/mcp', near: false, headers: [{ name: 'Authorization', value: 'Bearer mine' }] })
   })
 
   it('takes the keyboard along when a tool is opened, and back to it', async () => {
@@ -226,7 +237,7 @@ describe('a server in Tools', () => {
     expect((dialog.getByLabelText(/^The folder it is in/) as HTMLInputElement).value).toBe('/home/ada/clock')
     type(/^The folder it is in/, '/home/ada/clock/two', dialog)
     await press(dialog.getByRole('button', { name: 'Add' }))
-    expect(core.last('POST', /mcp$/).body).toEqual({ name: 'clock', command: 'python3 server.py', folder: '/home/ada/clock/two' })
+    expect(core.last('POST', /mcp$/).body).toEqual({ changes: false, name: 'clock', command: 'python3 server.py', folder: '/home/ada/clock/two' })
   })
 
   it('reads such settings as each program writes them', () => {

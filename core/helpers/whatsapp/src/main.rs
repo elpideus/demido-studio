@@ -449,7 +449,7 @@ mod tests {
     fn a_message_to_be_seen_once_keeps_nothing_to_fetch_or_forward_it_by() {
         let photo = |view_once| {
             let mut image = wa::message::ImageMessage::default();
-            (image.view_once, image.media_key) = (view_once, Some(vec![7; 32].into()));
+            (image.view_once, image.media_key) = (view_once, Some(vec![7; 32]));
             let mut said = wa::Message::default();
             said.image_message = whatsapp_rust::protobuf::MessageField::some(image);
             said
