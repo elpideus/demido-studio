@@ -940,24 +940,33 @@ fn begin_the_log(paths: &Paths) {
 
 fn main() -> ExitCode {
     on_panic();
-    let cli = Cli::parse();
-    if let Command::Serve { home: Some(home), .. } = &cli.command {
-        // SAFETY: nothing else runs yet (no runtime, no thread): the environment is read only after this.
-        unsafe { std::env::set_var("DEMIDO_HOME", home) };
-    }
-    // The PDF reader runs under a limit on memory (DECISIONS N15): it starts no runtime and no threads, which that
-    // limit leaves too little room for in a large build.
-    if let Command::PdfText = cli.command {
+    // Two commands that Demido gives itself run here, on the program's first thread. The PDF reader runs under a limit on
+    // memory (DECISIONS N15): it starts no runtime and no threads, which that limit leaves too little room for in a large
+    // build. The bridge of a server in the sandbox is there only for its program, and needs nothing of the rest.
+    let own = std::env::args_os().nth(1);
+    let own = own.as_deref().and_then(|name| name.to_str());
+    if own == Some("pdf-text") {
         return pdf_text();
     }
     #[cfg(unix)]
-    if let Command::ServerBridge { socket, program } = &cli.command {
-        return ExitCode::from(demido_core::servers::bridge::main(socket, program).clamp(0, 255) as u8);
+    if own == Some("server-bridge")
+        && let Command::ServerBridge { socket, program } = Cli::parse().command
+    {
+        return ExitCode::from(demido_core::servers::bridge::main(&socket, &program).clamp(0, 255) as u8);
     }
-    // On a thread with room of its own, the same on every system: Windows gives a program's first thread 1 MB, and all the
-    // commands together are one large future, which a build without optimizing does not fit in there (seen in CI on
-    // 2026-12-30: `demido browser install` ended with a stack overflow before it did anything).
-    let runs = move || tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("the runtime can be started").block_on(async_main(cli));
+    // All else on a thread with room of its own, the same on every system: Windows gives a program's first thread 1 MB.
+    // All the commands together are one large future, which a build without optimizing does not fit in there (seen in CI on
+    // 2026-12-30: `demido browser install` ended with a stack overflow before it did anything), and reading what was asked
+    // takes nearly as much, more with every command there is: it is read there too.
+    let runs = || {
+        let cli = Cli::parse();
+        if let Command::Serve { home: Some(home), .. } = &cli.command {
+            // SAFETY: nothing else runs yet (no runtime, and the first thread only waits for this one): the environment is
+            // read only after this.
+            unsafe { std::env::set_var("DEMIDO_HOME", home) };
+        }
+        tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("the runtime can be started").block_on(async_main(cli))
+    };
     let ended = std::thread::Builder::new().name("main".into()).stack_size(ROOM).spawn(runs).expect("a thread can be started").join();
     // What went wrong is said by `on_panic` already.
     ended.unwrap_or_else(|_| ExitCode::from(101))
