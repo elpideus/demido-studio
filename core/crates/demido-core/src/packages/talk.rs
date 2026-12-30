@@ -287,6 +287,8 @@ pub(super) struct Program {
     line: Vec<u8>,
     /// The end of what it wrote to its error stream: why it did not start, for the person who added it.
     last_words: LastWords,
+    /// The program its command starts, as the shell names it when there is none.
+    starts: Option<String>,
     read: usize,
     next: i64,
     era: Era,
@@ -337,6 +339,20 @@ fn why(said: &str) -> String {
     lines().find(names_one).or_else(|| lines().next()).map(|l| short(l, 200)).unwrap_or_default()
 }
 
+/// The program a command starts: its first word, after what it sets for it (`KEY=value`). `None` where only a shell could
+/// tell.
+fn started_by(command: &str) -> Option<String> {
+    let sets = |word: &&str| word.contains('=') && !word.starts_with(['\'', '"']);
+    let first = command.split_whitespace().find(|word| !sets(word))?;
+    let its = match first.chars().next()? {
+        // In quotes it may have spaces in it.
+        quote @ ('\'' | '"') => command[command.find(first)? + 1..].split(quote).next()?,
+        _ => first,
+    };
+    let plain = !its.is_empty() && !its.contains(['$', '`', '\\', '\'', '"', ';', '&', '|', '(', '<', '>', '=']);
+    plain.then(|| its.to_string())
+}
+
 /// What can go wrong as a program is begun with: it ended rather than answer, or anything else.
 enum Failed {
     /// With what it said last, if anything.
@@ -379,7 +395,7 @@ impl Program {
 
     async fn begun(sandbox: &crate::sandbox::Sandbox, folder: &Path, its: Option<&Path>, command: &str, era: Era, facts: bool) -> std::result::Result<(Self, Era, Facts), Failed> {
         let (child, scratch) = sandbox.start_piped(folder, its, command).map_err(Error::Invalid)?;
-        let mut p = Self::of(child, scratch, era)?;
+        let mut p = Self::of(child, scratch, era, command)?;
         let how = How::default();
         let mut known = Facts { speaks: MODERN.into(), ..Facts::default() };
         if era == Era::Unknown || (era == Era::Modern && facts) {
@@ -415,11 +431,11 @@ impl Program {
     }
 
     /// One that was started with its input, its output and its errors in Demido's hands.
-    fn of(mut child: tokio::process::Child, scratch: Option<crate::sandbox::Scratch>, era: Era) -> Result<Self> {
+    fn of(mut child: tokio::process::Child, scratch: Option<crate::sandbox::Scratch>, era: Era, command: &str) -> Result<Self> {
         let stdin = child.stdin.take().ok_or_else(|| Error::Other("The server has no input to talk to it by.".into()))?;
         let stdout = BufReader::new(child.stdout.take().ok_or_else(|| Error::Other("The server has no output to hear it by.".into()))?);
         let last_words = LastWords::of(child.stderr.take());
-        Ok(Self { child, _scratch: scratch, stdin, stdout, line: Vec::new(), last_words, read: 0, next: 0, era })
+        Ok(Self { child, _scratch: scratch, stdin, stdout, line: Vec::new(), last_words, starts: started_by(command), read: 0, next: 0, era })
     }
 
     /// Whether the program is not running any more, a moment left for it to be so.
@@ -477,10 +493,14 @@ impl Program {
         asked.map_err(|e| unanswered(method, e))
     }
 
-    /// Why it says no more. One that never ran has done nothing, and that is certain only where the sandbox says so itself.
+    /// Why it says no more. One that never ran has done nothing, and that is certain only where the shell that was to start
+    /// it says so itself: its own name first, then the program's, and the two ends it has for this (126: it may not be
+    /// run, 127: it is not there). Its other words are in the system's language. Windows' shell has no such ends.
     async fn ended(&mut self) -> Error {
         let said = self.last_words.now().await;
-        if self.read == 0 && ["bwrap: execvp ", "sandbox-exec: execvp"].iter().any(|its| said.starts_with(its)) {
+        let code = tokio::time::timeout(Duration::from_millis(300), self.child.wait()).await.ok().and_then(|s| s.ok()?.code());
+        let by_the_shell = self.starts.as_ref().is_some_and(|its| said.starts_with("/bin/sh: ") && said.contains(&format!(": {its}: ")));
+        if self.read == 0 && by_the_shell && matches!(code, Some(126 | 127)) {
             return Error::NotFound("The server could not be started, so nothing was done: its program is not here any more, or may not be run. Tools shows how it is started.".into());
         }
         Error::Invalid("The server ended without answering.".into())
@@ -560,7 +580,7 @@ mod tests {
     fn by_sh(script: &str) -> Program {
         let piped = std::process::Stdio::piped;
         let child = tokio::process::Command::new("sh").args(["-c", script]).stdin(piped()).stdout(piped()).stderr(piped()).kill_on_drop(true).spawn().unwrap();
-        Program::of(child, None, Era::Modern).unwrap()
+        Program::of(child, None, Era::Modern, script).unwrap()
     }
 
     /// What came of a request, or `None` when nothing did for a good while.
@@ -602,18 +622,45 @@ mod tests {
         assert_eq!(within(&mut p, json!({}), None).await.expect("answered").unwrap(), Ok(json!({ "ok": true })));
     }
 
-    /// A program that was taken off the computer: its tool did nothing, and "it is not known" would be wrong.
+    /// A program that was taken off the computer: its tool did nothing, and "it is not known" would be wrong. Started as
+    /// the tools start one, with and without the sandbox: what the shell says is not made up here.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_server_that_never_ran_did_nothing() {
-        let gone = "echo 'bwrap: execvp calendar-server: No such file or directory' >&2";
-        for script in [gone.to_string(), format!("exec 0<&-; {gone}; sleep 0.2")] {
-            let said = within(&mut by_sh(&script), json!({}), None).await.expect("it ended").unwrap_err();
-            assert!(matches!(&said, Error::NotFound(why) if why.contains("nothing was done")), "{script}: {said:?}");
+        let dir = crate::testing::TempDir::new("demido-never-ran");
+        std::fs::write(dir.join("a list.txt"), "no program").unwrap();
+        for sandbox in [crate::sandbox::Sandbox::find(), crate::sandbox::Sandbox::not_looked_for()] {
+            let ask = async |command: &str| {
+                let (child, scratch) = sandbox.start_piped(&dir, None, command).unwrap();
+                let mut p = Program::of(child, scratch, Era::Modern, command).unwrap();
+                within(&mut p, json!({}), None).await.expect("it ended").unwrap_err()
+            };
+            for command in ["demido-no-such-server --local", "KEY=1 demido-no-such-server", "/nowhere/server", "'./a list.txt' --local"] {
+                let said = ask(command).await;
+                assert!(matches!(&said, Error::NotFound(why) if why.contains("nothing was done")), "{command}: {said:?}");
+            }
+            // One that ran may have done its work, whatever it says and however it ends.
+            for command in ["sh -c 'exit 127'", "sh -c 'read asked; demido-no-such-server'", "echo ready; demido-no-such-server", "read asked; demido-no-such-server"] {
+                let said = ask(command).await;
+                assert!(matches!(said, Error::Unsure(_)), "{command}: {said:?}");
+            }
         }
-        // One that said something had begun, whatever it writes after it.
-        let said = within(&mut by_sh(&format!("echo ready; {gone}")), json!({}), None).await.expect("it ended").unwrap_err();
-        assert!(matches!(said, Error::Unsure(_)), "{said:?}");
+    }
+
+    #[test]
+    fn the_program_a_command_starts_is_its_first_word() {
+        for (command, its) in [
+            ("npx -y notes", Some("npx")),
+            ("  A=1 B=2 notes --x", Some("notes")),
+            ("'/no where/notes' a", Some("/no where/notes")),
+            ("A='1 2' notes", None),
+            ("'=é' notes", None),
+            ("A='x' 'b c' d", Some("b c")),
+            ("$HOME/notes", None),
+            ("", None),
+        ] {
+            assert_eq!(started_by(command).as_deref(), its, "{command}");
+        }
     }
 
     #[cfg(unix)]
